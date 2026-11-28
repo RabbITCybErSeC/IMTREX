@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/RabbITCybErSeC/IMTREX/db"
 )
 
 type taskLLMResolution struct {

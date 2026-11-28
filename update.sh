@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# ARTEX update script: (1) Docker update (pull a new image and recreate)  (2) local rebuild (rebuild the binary)
+# IMTREX update script: (1) Docker update (pull a new image and recreate)  (2) local rebuild (rebuild the binary)
 # The counterpart to install.sh: install handles the first deployment, update handles upgrading to a new version.
-# DB migrations need no manual step -- artex idempotently re-runs schema.sql on every start (using
+# DB migrations need no manual step -- imtrex idempotently re-runs schema.sql on every start (using
 # ADD COLUMN / CREATE INDEX IF NOT EXISTS), so "restart is migrate". Data (the pgdata volume, ./data, ./skills) is untouched.
 set -euo pipefail
 cd "$(cd "$(dirname "$0")" && pwd)"
@@ -27,27 +27,27 @@ update_docker(){
     || die "docker / docker compose not found; run ./install.sh to deploy first"
   [ -f .env ] || die ".env not found; run ./install.sh to complete the first deployment"
 
-  # Optional: upgrade to a specific version tag (leave empty to keep ARTEX_TAG from .env, defaulting to latest)
+  # Optional: upgrade to a specific version tag (leave empty to keep IMTREX_TAG from .env, defaulting to latest)
   local tag; tag="$(ask 'Target image tag (Enter to keep .env / latest)' '')"
   if [ -n "$tag" ]; then
-    if grep -q '^ARTEX_TAG=' .env; then
-      sed -i.bak "s|^ARTEX_TAG=.*|ARTEX_TAG=${tag}|" .env && rm -f .env.bak
+    if grep -q '^IMTREX_TAG=' .env; then
+      sed -i.bak "s|^IMTREX_TAG=.*|IMTREX_TAG=${tag}|" .env && rm -f .env.bak
     else
-      printf '\nARTEX_TAG=%s\n' "$tag" >> .env
+      printf '\nIMTREX_TAG=%s\n' "$tag" >> .env
     fi
-    ok "ARTEX_TAG set to ${tag}"
+    ok "IMTREX_TAG set to ${tag}"
   fi
 
-  # Only touch artex: postgres is pinned to 16-alpine and does not need upgrading (pulling it is a
-  # waste of bandwidth, and a major version change carries compatibility risk). artex declares
+  # Only touch imtrex: postgres is pinned to 16-alpine and does not need upgrading (pulling it is a
+  # waste of bandwidth, and a major version change carries compatibility risk). imtrex declares
   # depends_on postgres, so bringing it up by service name starts pg if it is down and leaves a
   # running one as is, without recreating it.
-  info "Pulling the new image (artex only)..."
-  docker compose pull artex
-  info "Recreating and starting (artex migrates the schema automatically on restart)..."
-  docker compose up -d artex
+  info "Pulling the new image (imtrex only)..."
+  docker compose pull imtrex
+  info "Recreating and starting (imtrex migrates the schema automatically on restart)..."
+  docker compose up -d imtrex
   ok "Update complete -> http://localhost:8787"
-  info "View logs: docker compose logs -f artex"
+  info "View logs: docker compose logs -f imtrex"
   info "Clean up old images (optional): docker image prune -f"
 }
 
@@ -62,17 +62,17 @@ update_local(){
     ( cd web && npm ci && npm run build:static )
     rm -rf server/webui/dist && cp -r web/out server/webui/dist
     info "Rebuilding the single binary with the frontend embedded..."
-    CGO_ENABLED=0 go build -tags embedui -trimpath -o artex ./cmd/artex
+    CGO_ENABLED=0 go build -tags embedui -trimpath -o imtrex ./cmd/imtrex
   else
     warn "npm not found: building a backend **without the frontend embedded** (run npm run dev separately for the frontend)"
-    CGO_ENABLED=0 go build -o artex ./cmd/artex
+    CGO_ENABLED=0 go build -o imtrex ./cmd/imtrex
   fi
-  ok "Build complete -> ./artex"
-  warn "Restart the running artex process for it to take effect (the schema migrates automatically on restart)"
+  ok "Build complete -> ./imtrex"
+  warn "Restart the running imtrex process for it to take effect (the schema migrates automatically on restart)"
 }
 
 echo "=============================="
-echo "  ARTEX update"
+echo "  IMTREX update"
 echo "  1) Docker update (pull a new image and recreate)"
 echo "  2) Local update (rebuild with go)"
 echo "=============================="

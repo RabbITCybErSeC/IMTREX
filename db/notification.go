@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/notify"
+	"github.com/RabbITCybErSeC/IMTREX/notify"
 )
 
 // This file holds the channel configuration and event layer of IM notifications. Claiming delivery

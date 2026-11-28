@@ -32,9 +32,9 @@ const nextConfig = {
           images: { unoptimized: true },
         }
       : {
-          // Development: proxy /api/* to the Go backend (:8787 by default, override with AUTOPENTEST_API).
+          // Development: proxy /api/* to the Go backend (:8787 by default, override with IMTREX_API).
           async rewrites() {
-            const backend = process.env.AUTOPENTEST_API ?? "http://localhost:8787";
+            const backend = process.env.IMTREX_API ?? "http://localhost:8787";
             return [{ source: "/api/:path*", destination: `${backend}/api/:path*` }];
           },
         }),

@@ -8,8 +8,8 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"github.com/RabbITCybErSeC/IMTREX/agent"
+	"github.com/RabbITCybErSeC/IMTREX/db"
 )
 
 const maxBatchControlIDs = 100

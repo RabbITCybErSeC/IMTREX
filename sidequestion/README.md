@@ -1,4 +1,4 @@
-# ARTEX `/btw`
+# IMTREX `/btw`
 
 Ordinary chat, a task's MainAgent and the current task's own workers all support independent side questions. Type `/btw <question>` in the main input box to submit one; an empty `/btw` or the "Side question" button opens the history. The desktop uses a resizable side panel, mobile uses a drawer.
 
@@ -63,4 +63,4 @@ A question is capped at 4000 characters. No snapshot, a changed model configurat
 
 Automated checks, real model usage and known limitations are in [VALIDATION.md](VALIDATION.md).
 
-The independent request design follows [Grok CLI's side-question.ts (pinned commit)](https://github.com/superagent-ai/grok-cli/blob/fb97af83f06dca873281d60168430f06c8de6324/src/utils/side-question.ts), and run isolation follows [OpenCode (pinned commit)](https://github.com/anomalyco/opencode/tree/b3f1a96c6dd7adeb28b36dd11add1998fc84d67b). ARTEX's context uses norma's structured messages rather than stitching text together from frontend logs.
+The independent request design follows [Grok CLI's side-question.ts (pinned commit)](https://github.com/superagent-ai/grok-cli/blob/fb97af83f06dca873281d60168430f06c8de6324/src/utils/side-question.ts), and run isolation follows [OpenCode (pinned commit)](https://github.com/anomalyco/opencode/tree/b3f1a96c6dd7adeb28b36dd11add1998fc84d67b). IMTREX's context uses norma's structured messages rather than stitching text together from frontend logs.

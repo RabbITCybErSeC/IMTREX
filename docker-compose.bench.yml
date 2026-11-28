@@ -1,5 +1,5 @@
-# ARTEX Tencent TSec Benchmark evaluation image -- local one-shot build + run.
-# Independent of the production docker-compose.yml (multi-service: artex+postgres).
+# IMTREX Tencent TSec Benchmark evaluation image -- local one-shot build + run.
+# Independent of the production docker-compose.yml (multi-service: imtrex+postgres).
 # Usage:
 #   cp bench/.env.example bench/.env   # set LLM_API_KEY / BENCHMARK_TOKEN etc.
 #   docker compose -f docker-compose.bench.yml up --build      # build and run in the foreground (watch the logs)
@@ -9,12 +9,12 @@
 # Browser: http://localhost:8787 (log in with ADMIN_PASSWORD)
 
 services:
-  artex-bench:
+  imtrex-bench:
     build:
       context: .
       dockerfile: Dockerfile.bench
-    image: artex-bench:latest
-    container_name: artex-bench
+    image: imtrex-bench:latest
+    container_name: imtrex-bench
     env_file:
       - bench/.env
     # Share the host network: the container uses the host network stack directly and can
@@ -26,4 +26,4 @@ services:
     restart: "no"
 
 volumes:
-  artex_bench_data:
+  imtrex_bench_data:

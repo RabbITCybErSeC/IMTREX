@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/RabbITCybErSeC/IMTREX/db"
 )
 
 // The ICP value in the fixture below stays Chinese on purpose: an ICP filing number is a Chinese

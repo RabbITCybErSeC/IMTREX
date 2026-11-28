@@ -10,12 +10,12 @@ Fixed on 2026-09-11. The original implementation treated the character count of 
 - [OpenCode session compaction](https://github.com/anomalyco/opencode/blob/b3f1a96c6dd7adeb28b36dd11add1998fc84d67b/packages/core/src/session/compaction.ts): estimates the whole request, reserves output/buffer, keeps recent content plus a rolling summary, and makes tool-free summary requests; that implementation defaults to a recent budget of 8000 and a summary output cap of 4096 tokens.
 - [OpenCode overflow recovery](https://github.com/anomalyco/opencode/blob/b3f1a96c6dd7adeb28b36dd11add1998fc84d67b/packages/core/src/session/runner/llm.ts): overflow recovery is only attempted before assistant output has started, and the recovered call does not re-enter the same overflow recovery path.
 
-ARTEX borrows the independent output budget, recent content plus a rolling summary, and bounded recovery. It keeps norma v0.3.6's structured messages and tool pairing rather than copying Grok's text extraction, and it does not write OpenCode's main-session compaction events into ARTEX's main transcript.
+IMTREX borrows the independent output budget, recent content plus a rolling summary, and bounded recovery. It keeps norma v0.3.6's structured messages and tool pairing rather than copying Grok's text extraction, and it does not write OpenCode's main-session compaction events into IMTREX's main transcript.
 
 ## Request budget and execution
 
 - Messages reuse norma's per-content-block UTF-8 byte estimate with a 4/3 margin, plus the overhead of the system prompt, tool schemas and message wrapping. The estimate is not an exact model token count.
-- Side-question output defaults to at most 8192 tokens and never exceeds the output cap already set in the main configuration. The service environment variable `ARTEX_BTW_MAX_OUTPUT_TOKENS` sets a cap between 256 and 32768; it never changes the product's default model or the main task parameters.
+- Side-question output defaults to at most 8192 tokens and never exceeds the output cap already set in the main configuration. The service environment variable `IMTREX_BTW_MAX_OUTPUT_TOKENS` sets a cap between 256 and 32768; it never changes the product's default model or the main task parameters.
 - The input budget is the context window minus the output cap and a safety margin; an unknown window uses the platform default of 200K. The safety margin is 5% of the window, with a minimum of 128 and a maximum of 8192 tokens.
 - Successful question/answer pairs are loaded by increasing ordinal, at most 20 per batch. At most 20 pairs are kept verbatim, with a token budget of at most a quarter of the input budget and no more than 16K.
 - Pairs beyond that are folded into the rolling summary. The summary carries its historical source and context time; a historical assistant answer is not the same as new tool evidence, and on a conflict the latest main snapshot wins.
@@ -48,9 +48,9 @@ Verification commands (using a dedicated test database only):
 
 ```sh
 go test -race ./sidequestion ./db ./server -run 'TestSide|TestCheckpoint|TestSnapshot|TestBuildRequest|TestService|TestMainSide|TestTaskArchive' -count=1
-go build ./cmd/artex
+go build ./cmd/imtrex
 npx tsc --noEmit
 npm run build -- --webpack
 ```
 
-The frontend production build uses a separate copy so the `.next` currently being previewed is not overwritten. The candidate service lives at `/private/tmp/artex-btw-budget-candidate`, has been copied to `/private/tmp/artex-btw-preview/artex` and started; the original binary is backed up as `artex.before-context-budget` in the same directory.
+The frontend production build uses a separate copy so the `.next` currently being previewed is not overwritten. The candidate service lives at `/private/tmp/imtrex-btw-budget-candidate`, has been copied to `/private/tmp/imtrex-btw-preview/imtrex` and started; the original binary is backed up as `imtrex.before-context-budget` in the same directory.

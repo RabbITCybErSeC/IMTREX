@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/notify"
+	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/notify"
 )
 
 // Global setting keys (stored in the settings key-value table, so no new table is needed).
@@ -18,7 +18,7 @@ const (
 	// bleeding during maintenance, not as the feature's enablement condition -- the real condition is "is a channel configured".
 	settingNotifyEnabled = "notify_enabled"
 	// settingNotifyPublicBaseURL is the externally reachable address used to build finding detail back-links
-	// (such as https://artex.example.com). Left empty, messages carry no back-link button.
+	// (such as https://imtrex.example.com). Left empty, messages carry no back-link button.
 	// The project has no reusable external-address setting, so this one is added here.
 	settingNotifyPublicBaseURL = "notify_public_base_url"
 	// settingNotifyDigestMinutes is the digest mode's period (minutes).

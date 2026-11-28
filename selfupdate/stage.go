@@ -37,7 +37,7 @@ const (
 // during the download phase (0-100); other phases pass -1.
 type Progress func(ph Phase, pct int, msg string)
 
-// Stage downloads the release package for the current platform from the given Release, verifies it and stages the new binary as artex.new.
+// Stage downloads the release package for the current platform from the given Release, verifies it and stages the new binary as imtrex.new.
 //
 // It goes through the full zip rather than a bare binary for two reasons: the existing Releases'
 // SHA256SUMS only cover the zips, so using the zip needs no CI change and stays compatible with
@@ -225,7 +225,7 @@ func get(ctx context.Context, c *http.Client, rawURL string) (io.ReadCloser, err
 	if err := checkURL(req.URL); err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "artex-selfupdate")
+	req.Header.Set("User-Agent", "imtrex-selfupdate")
 	resp, err := c.Do(req)
 	if err != nil {
 		return nil, err
@@ -237,15 +237,15 @@ func get(ctx context.Context, c *http.Client, rawURL string) (io.ReadCloser, err
 	return resp.Body, nil
 }
 
-// extractBinary pulls the artex executable out of the release package.
+// extractBinary pulls the imtrex executable out of the release package.
 //
-// The layout inside the package is artex-<version>-<os>-<arch>/artex, but matching is done on the
+// The layout inside the package is imtrex-<version>-<os>-<arch>/imtrex, but matching is done on the
 // **base name** rather than assembling the full path: the version appears in the package name, one
 // wrong character would fail the whole upgrade, and matching by base name is more robust.
 func extractBinary(zipPath, dst string) error {
-	want := "artex"
+	want := "imtrex"
 	if runtime.GOOS == "windows" {
-		want = "artex.exe"
+		want = "imtrex.exe"
 	}
 	zr, err := zip.OpenReader(zipPath)
 	if err != nil {
@@ -287,7 +287,7 @@ func extractBinary(zipPath, dst string) error {
 // checkWritable confirms up front that the directory is writable. Without this step, running as a
 // non-root user or keeping the binary in a system directory would only fail at swap time, after tens of MB have been downloaded.
 func checkWritable(dir string) error {
-	probe, err := os.CreateTemp(dir, ".artex-update-probe-*")
+	probe, err := os.CreateTemp(dir, ".imtrex-update-probe-*")
 	if err != nil {
 		return fmt.Errorf("the program directory %s is not writable, automatic update is impossible (check the permissions or upgrade manually): %w", dir, err)
 	}

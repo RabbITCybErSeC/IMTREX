@@ -1,23 +1,23 @@
 {
-  "_comment": "Copy to config.json (or point ARTEX_CONFIG at another path). This file contains only database and skill_dir; everything else, including the LLM, is configured via environment variables or in-app settings, not here.",
+  "_comment": "Copy to config.json (or point IMTREX_CONFIG at another path). This file contains only database and skill_dir; everything else, including the LLM, is configured via environment variables or in-app settings, not here.",
 
-  "_comment_database": "PostgreSQL connection. Precedence: environment variable ARTEX_PG_DSN > the database section in this file. Pick one of two forms: (A) fill in the individual fields below; (B) set only database.dsn to a full connection string.",
+  "_comment_database": "PostgreSQL connection. Precedence: environment variable IMTREX_PG_DSN > the database section in this file. Pick one of two forms: (A) fill in the individual fields below; (B) set only database.dsn to a full connection string.",
   "database": {
     "host": "127.0.0.1",
     "port": 5433,
-    "user": "artex",
+    "user": "imtrex",
     "password": "",
-    "dbname": "artex",
+    "dbname": "imtrex",
     "sslmode": "disable"
   },
 
   "_comment_database_dsn": "Form (B): delete the database section above and use a full DSN instead. When dsn is non-empty, the individual fields are ignored.",
   "_example_database_dsn": {
     "database": {
-      "dsn": "postgres://user:pass@db.example.com:5432/artex?sslmode=require"
+      "dsn": "postgres://user:pass@db.example.com:5432/imtrex?sslmode=require"
     }
   },
 
-  "_comment_skill_dir": "Skill root directory (one skill per subdirectory, each containing SKILL.md). Precedence: environment variable ARTEX_SKILL_DIR > this field > the default (skills/ next to the executable). Leave empty or delete this field to use the default. Relative paths are resolved against the current working directory.",
-  "skill_dir": "/opt/artex/skills"
+  "_comment_skill_dir": "Skill root directory (one skill per subdirectory, each containing SKILL.md). Precedence: environment variable IMTREX_SKILL_DIR > this field > the default (skills/ next to the executable). Leave empty or delete this field to use the default. Relative paths are resolved against the current working directory.",
+  "skill_dir": "/opt/imtrex/skills"
 }

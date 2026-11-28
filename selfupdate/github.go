@@ -13,7 +13,7 @@ import (
 // Repo is the release source. Hard-coded rather than configurable: a configurable update source is a
 // remote code execution channel for anyone who can edit the config, and that is not a hole a
 // penetration testing platform can afford to open.
-const Repo = "Autumn-27/artex"
+const Repo = "RabbITCybErSeC/IMTREX"
 
 // latestURL is GitHub's "latest release" endpoint. It automatically skips prereleases and drafts.
 const latestURL = "https://api.github.com/repos/" + Repo + "/releases/latest"
@@ -95,7 +95,7 @@ func FetchLatest(ctx context.Context, c *http.Client) (*Release, error) {
 		return nil, err
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("User-Agent", "artex-selfupdate")
+	req.Header.Set("User-Agent", "imtrex-selfupdate")
 
 	resp, err := c.Do(req)
 	if err != nil {
@@ -124,9 +124,9 @@ func FetchLatest(ctx context.Context, c *http.Client) (*Release, error) {
 }
 
 // AssetName returns the release package name for the current platform, matching build.sh's package_binary:
-// artex-<version>-<os>-<arch>.zip (the version carries no v prefix).
+// imtrex-<version>-<os>-<arch>.zip (the version carries no v prefix).
 func AssetName(tag, goos, goarch string) string {
-	return fmt.Sprintf("artex-%s-%s-%s.zip", strings.TrimPrefix(tag, "v"), goos, goarch)
+	return fmt.Sprintf("imtrex-%s-%s-%s.zip", strings.TrimPrefix(tag, "v"), goos, goarch)
 }
 
 // FindAsset looks up an asset in a Release by name.
