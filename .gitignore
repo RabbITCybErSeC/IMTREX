@@ -36,19 +36,19 @@ Thumbs.db
 # claude code local state
 .claude/
 
-# Single-binary artifact with the frontend embedded (artex.exe on Windows)
-/artex
-/artex.exe
+# Single-binary artifact with the frontend embedded (imtrex.exe on Windows)
+/imtrex
+/imtrex.exe
 # Intermediates the one-click update leaves next to the executable (staged file / backup / failed version / upgrade marker)
-/artex.new
-/artex.new.sha256
-/artex.old
-/artex.failed
-/artex.upgrade.json
-/artex.exe.new
-/artex.exe.new.sha256
-/artex.exe.old
-/artex.exe.failed
+/imtrex.new
+/imtrex.new.sha256
+/imtrex.old
+/imtrex.failed
+/imtrex.upgrade.json
+/imtrex.exe.new
+/imtrex.exe.new.sha256
+/imtrex.exe.old
+/imtrex.exe.failed
 /server/webui/dist/
 /dist/
 

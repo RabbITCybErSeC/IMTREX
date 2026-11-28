@@ -1,4 +1,4 @@
-// Package selfupdate implements ARTEX's one-click update from the UI: it fetches the new binary
+// Package selfupdate implements IMTREX's one-click update from the UI: it fetches the new binary
 // from a GitHub Release, verifies it, stages it, and swaps it in atomically on the next start.
 //
 // Division of labour (see start.sh / start.bat):
@@ -13,13 +13,13 @@
 //
 // A complete upgrade spans three process starts:
 //
-//	(1) the old server receives /api/update/apply -> download and verify -> stage artex.new -> exit 75
-//	(2) the script restarts the old version -> Bootstrap finds artex.new -> verify + smoke test -> swap -> exit 75
+//	(1) the old server receives /api/update/apply -> download and verify -> stage imtrex.new -> exit 75
+//	(2) the script restarts the old version -> Bootstrap finds imtrex.new -> verify + smoke test -> swap -> exit 75
 //	(3) the script restarts, now on the new version -> Bootstrap records an attempt -> the marker is cleared once the start succeeds
 //
 // A failure at any step falls back to the old version: if (2) does not verify, the staged file is
 // deleted and the old version keeps running; if (3) fails to survive long enough to clear the marker
-// 3 times in a row (i.e. it crashes on start), artex.old is swapped back automatically.
+// 3 times in a row (i.e. it crashes on start), imtrex.old is swapped back automatically.
 package selfupdate
 
 import (
@@ -46,11 +46,11 @@ const maxAttempts = 3
 // else, which would put the staged file somewhere unexpected and break the swap logic entirely.
 type Paths struct {
 	Dir     string // directory containing the executable
-	Current string // the binary currently running        artex      / artex.exe
-	New     string // the staged new version              artex.new  / artex.new.exe
-	Sum     string // the new version's sha256 (hex)      artex.new.sha256 / artex.new.exe.sha256
-	Old     string // the old version backed up before the swap   artex.old  / artex.old.exe
-	Marker  string // the upgrade state marker            artex.upgrade.json
+	Current string // the binary currently running        imtrex      / imtrex.exe
+	New     string // the staged new version              imtrex.new  / imtrex.new.exe
+	Sum     string // the new version's sha256 (hex)      imtrex.new.sha256 / imtrex.new.exe.sha256
+	Old     string // the old version backed up before the swap   imtrex.old  / imtrex.old.exe
+	Marker  string // the upgrade state marker            imtrex.upgrade.json
 }
 
 // ResolvePaths derives every upgrade path from the current executable.
@@ -111,7 +111,7 @@ func writeMarker(path string, m marker) error {
 }
 
 // cleanStaged removes the staged file. A successful swap, a failed verification and a user
-// cancellation all go through it, so a leftover artex.new is never retried on the next start.
+// cancellation all go through it, so a leftover imtrex.new is never retried on the next start.
 func cleanStaged(p Paths) {
 	_ = os.Remove(p.New)
 	_ = os.Remove(p.Sum)

@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/Autumn-27/artex/agent"
-	"github.com/Autumn-27/artex/db"
+	"github.com/RabbITCybErSeC/IMTREX/agent"
+	"github.com/RabbITCybErSeC/IMTREX/db"
 )
 
 // The task-level timeout coordinator (see docs/task-timeout-and-wrapup-design.md SS4/SS8.5).

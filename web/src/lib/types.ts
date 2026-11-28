@@ -1,4 +1,4 @@
-// ARTEX domain model — types used across the UI.
+// IMTREX domain model — types used across the UI.
 // Derived from the functional spec (section 7: key data shapes).
 
 export type TaskStatus = "created" | "queued" | "running" | "paused" | "done" | "failed" | "timeout";
@@ -1574,7 +1574,7 @@ export interface UpdateCheck {
   os: string;
   arch: string;
   repo: string;
-  /** Whether a previous version is available for rollback (artex.old). */
+  /** Whether a previous version is available for rollback (imtrex.old). */
   has_backup: boolean;
   /** Conclusion of the self-update bootstrap at this startup (swap failed / rolled back, etc.); empty when nothing happened. */
   boot_notice?: string;

@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/RabbITCybErSeC/IMTREX/db"
 )
 
 // The manual CRUD endpoints of the overview's "constraint management" + resolution of the injection scope switches. Operating constraints (allow/deny) are written into

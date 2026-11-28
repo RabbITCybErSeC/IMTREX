@@ -3,14 +3,14 @@
 # Runtime image (nothing is compiled in the image): installs the common tooling and drops in a
 # **prebuilt single Linux binary**.
 # The binary is cross-compiled by CI's binaries job (pure Go, no QEMU) and placed in the build
-# context at dist/<TARGETARCH>/artex. That way a multi-arch build only has to emulate the apt layer
+# context at dist/<TARGETARCH>/imtrex. That way a multi-arch build only has to emulate the apt layer
 # on arm64 instead of the Next/Go build, which is far faster.
 #
 # To build the image by hand locally, prepare the binary yourself first:
 #   cd web && npm run build:static && cd ..
 #   cp -r web/out server/webui/dist
-#   CGO_ENABLED=0 GOARCH=amd64 go build -tags embedui -o dist/amd64/artex ./cmd/artex
-#   docker build -t artex:local .
+#   CGO_ENABLED=0 GOARCH=amd64 go build -tags embedui -o dist/amd64/imtrex ./cmd/imtrex
+#   docker build -t imtrex:local .
 FROM python:3.12-slim-bookworm
 ARG TARGETARCH
 # Common tooling: ripgrep / curl / vim, plus a set of recon staples (adjust as needed).
@@ -31,14 +31,14 @@ RUN npm install -g @playwright/mcp@latest @playwright/cli@latest playwright@late
     && playwright install --with-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
-# Prebuilt binary for the matching architecture (dist/amd64/artex or dist/arm64/artex)
-COPY dist/${TARGETARCH}/artex /app/artex
+# Prebuilt binary for the matching architecture (dist/amd64/imtrex or dist/arm64/imtrex)
+COPY dist/${TARGETARCH}/imtrex /app/imtrex
 # Supervisor start script: when the process exits, the exit code decides whether it is restarted;
 # the one-click update in the UI relies on it to swap the binary. It is also responsible for
-# forwarding SIGTERM to artex -- docker stop only signals PID 1, and without forwarding, artex
+# forwarding SIGTERM to imtrex -- docker stop only signals PID 1, and without forwarding, imtrex
 # never receives it, cannot shut down gracefully, and is hard-killed by SIGKILL after 10 seconds.
 COPY start.sh /app/start.sh
-RUN chmod +x /app/artex /app/start.sh
+RUN chmod +x /app/imtrex /app/start.sh
 COPY skills/ /app/skills/
 # Persistence point for data/ (SQLite + jwt.key)
 VOLUME ["/app/data"]

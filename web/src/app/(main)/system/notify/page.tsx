@@ -318,7 +318,7 @@ export default function NotifyPage() {
             <Label htmlFor="n-base">Link-back base URL</Label>
             <Input
               id="n-base"
-              placeholder="https://artex.example.com"
+              placeholder="https://imtrex.example.com"
               value={baseURL}
               onChange={(e) => setBaseURL(e.target.value)}
             />

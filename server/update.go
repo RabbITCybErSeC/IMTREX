@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/artex/selfupdate"
+	"github.com/RabbITCybErSeC/IMTREX/selfupdate"
 )
 
 // The HTTP face of the one-click update from the UI. The real download/verify/swap logic all lives in the selfupdate package,
@@ -122,7 +122,7 @@ type updateProgress struct {
 // updateHub holds one upgrade's progress and broadcasts it to SSE subscribers.
 //
 // running doubles as the mutex: a second POST /api/update/apply during an upgrade gets a plain 409,
-// so two goroutines cannot write the same artex.new at once.
+// so two goroutines cannot write the same imtrex.new at once.
 type updateHub struct {
 	mu      sync.Mutex
 	running bool
@@ -311,7 +311,7 @@ func (s *Server) updateApply(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 202, map[string]any{"ok": true, "target": rel.TagName})
 }
 
-// updateRollback deliberately goes back to the previous version (the artex.old backed up before the swap).
+// updateRollback deliberately goes back to the previous version (the imtrex.old backed up before the swap).
 func (s *Server) updateRollback(w http.ResponseWriter, r *http.Request) {
 	if _, running := updHub.snapshot(); running {
 		writeErr(w, 409, "an update is in progress, so it cannot roll back")

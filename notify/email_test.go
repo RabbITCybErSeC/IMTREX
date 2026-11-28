@@ -141,7 +141,7 @@ func emailCfg(t *testing.T, f *fakeSMTP, extra map[string]any) map[string]any {
 	cfg := map[string]any{
 		"host": host,
 		"port": float64(port),
-		"from": "artex@example.com",
+		"from": "imtrex@example.com",
 		"to":   []any{"a@example.com", "b@example.com"},
 	}
 	for k, v := range extra {
@@ -153,13 +153,13 @@ func emailCfg(t *testing.T, f *fakeSMTP, extra map[string]any) map[string]any {
 func TestEmailSendDeliversFullMessage(t *testing.T) {
 	f := newFakeSMTP(t)
 	f.advertiseAuth = true
-	cfg := emailCfg(t, f, map[string]any{"username": "artex", "password": "pw"})
+	cfg := emailCfg(t, f, map[string]any{"username": "imtrex", "password": "pw"})
 
 	if _, err := (emailChannel{}).Send(context.Background(), cfg, singleMsg()); err != nil {
 		t.Fatalf("delivery failed: %v", err)
 	}
 	// The envelope stage must be reached: sender, both recipients, DATA.
-	for _, want := range []string{"MAIL FROM:<artex@example.com>", "RCPT TO:<a@example.com>", "RCPT TO:<b@example.com>", "DATA", "AUTH", "QUIT"} {
+	for _, want := range []string{"MAIL FROM:<imtrex@example.com>", "RCPT TO:<a@example.com>", "RCPT TO:<b@example.com>", "DATA", "AUTH", "QUIT"} {
 		if !f.sawCommand(want) {
 			t.Errorf("the SMTP session is missing %q; the actual commands were: %v", want, f.commands)
 		}
@@ -240,7 +240,7 @@ func TestEmailSendRefusesPlaintextCredentials(t *testing.T) {
 		"port":     float64(port),
 		"from":     "a@example.com",
 		"to":       []any{"b@example.com"},
-		"username": "artex",
+		"username": "imtrex",
 		"password": "pw",
 	}
 	_, err := (emailChannel{}).Send(context.Background(), cfg, singleMsg())

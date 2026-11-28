@@ -74,7 +74,7 @@ export function UpdateCard() {
   // Poll /api/health until the version changes.
   //
   // The criterion must be "the version changed", not "it is reachable": during the swap
-  // the old version briefly comes back up once (only to swap in artex.new and exit
+  // the old version briefly comes back up once (only to swap in imtrex.new and exit
   // immediately), so checking reachability alone would falsely report success.
   const waitForNewVersion = React.useCallback(async (fromVersion: string) => {
     setRestarting(true);
@@ -98,7 +98,7 @@ export function UpdateCard() {
     }
     setRestarting(false);
     toast.error(
-      "Timed out waiting for the service to restart. Check the backend logs, or make sure artex was started via start.sh / start.bat.",
+      "Timed out waiting for the service to restart. Check the backend logs, or make sure imtrex was started via start.sh / start.bat.",
     );
   }, []);
 
@@ -280,7 +280,7 @@ export function UpdateCard() {
             nmap, etc.) inside the image; moreover,
             <span className="font-mono"> docker compose up -d </span>
             rebuilds the container and reverts to the version bundled with the image. To upgrade the image as well, run
-            <span className="font-mono"> docker compose pull artex &amp;&amp; docker compose up -d artex</span>.
+            <span className="font-mono"> docker compose pull imtrex &amp;&amp; docker compose up -d imtrex</span>.
           </p>
         )}
 
@@ -317,9 +317,9 @@ export function UpdateCard() {
         </div>
 
         <p className="text-xs text-muted-foreground">
-          The one-click update relies on the guard script to restart the program. Start ARTEX via{" "}
+          The one-click update relies on the guard script to restart the program. Start IMTREX via{" "}
           <span className="font-mono">start.sh</span> (on Windows,
-          <span className="font-mono"> start.bat</span>); if you run the artex binary directly, it will not be
+          <span className="font-mono"> start.bat</span>); if you run the imtrex binary directly, it will not be
           relaunched automatically after it exits.
         </p>
       </CardContent>

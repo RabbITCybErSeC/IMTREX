@@ -2989,7 +2989,7 @@ export const trafficDetail: TrafficDetail = {
   req: `GET /v1/orders?id=1002 HTTP/1.1
 Host: api.acme.com
 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9...
-User-Agent: ARTEX-worker/1.0
+User-Agent: IMTREX-worker/1.0
 Accept: application/json
 
 `,
@@ -3246,16 +3246,16 @@ const promptVersions: PromptVersion[] = [
     version: 3,
     ts: T("2026-07-25T10:00:00Z"),
     note: "Stronger authorization-probing guidance",
-    template_text: "You are ARTEX's planner…",
+    template_text: "You are IMTREX's planner…",
   },
-  { version: 2, ts: T("2026-07-20T10:00:00Z"), note: "Initial tweak", template_text: "You are ARTEX's planner (v2)…" },
+  { version: 2, ts: T("2026-07-20T10:00:00Z"), note: "Initial tweak", template_text: "You are IMTREX's planner (v2)…" },
 ];
 
 export function agentDetail(key: string): AgentDetail {
   const a = agents.find((x) => x.key === key) ?? agents[1];
   return {
     agent: a,
-    prompt: `You are ARTEX's "${a.name}".\nGoal: {{.Goal}}\nAsset overview: {{.AssetSummary}}\nRoute hint: {{.RouteHint}}\nAdvance the exploration based on the above and write results back to the graph via your tools.`,
+    prompt: `You are IMTREX's "${a.name}".\nGoal: {{.Goal}}\nAsset overview: {{.AssetSummary}}\nRoute hint: {{.RouteHint}}\nAdvance the exploration based on the above and write results back to the graph via your tools.`,
     variables: promptVars,
     versions: promptVersions,
     visibility: { mcp: [1, 2], skill: ["api-recon", "playwright-cli"] },

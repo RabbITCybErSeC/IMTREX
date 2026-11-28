@@ -8,8 +8,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/artex/db"
-	"github.com/Autumn-27/artex/notify"
+	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/notify"
 )
 
 // This file is the notification feature's HTTP interface. Every route is mounted behind requireAuth (see Handler()),
@@ -448,8 +448,8 @@ func notifyTestMessage(baseURL string) notify.Message {
 			Name:      "Test message - the channel configuration works",
 			VulnClass: "connectivity test",
 			Severity:  "low",
-			Summary:   "This is a test message from an ARTEX notification channel; receiving it means the channel is configured correctly.",
-			Assets:    []string{"artex.example.com"},
+			Summary:   "This is a test message from an IMTREX notification channel; receiving it means the channel is configured correctly.",
+			Assets:    []string{"imtrex.example.com"},
 			DetailURL: baseURL,
 		}},
 		HomeURL: baseURL,

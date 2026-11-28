@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/Autumn-27/artex/notify"
+	"github.com/RabbITCybErSeC/IMTREX/notify"
 )
 
 // Every case in this file really connects to PostgreSQL (and is skipped without a database). The SQL

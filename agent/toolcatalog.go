@@ -32,7 +32,7 @@ type ToolSeed struct {
 // LS/Glob/Grep/Bash): every agent always has them, there is no "which agent gets it" trade-off, and most
 // of their documentation lives in Prompt() (this table only overrides Description(), which would be
 // half an override and misleading). Not seeded -> no DB row -> ToolResolve passes them through
-// unchanged, behaving exactly as before. Only artex's own domain tools enter the table and become manageable.
+// unchanged, behaving exactly as before. Only imtrex's own domain tools enter the table and become manageable.
 func builtinToolsByAgent() map[string][]actool.CoreTool {
 	ts := NewToolSet(nil, "")
 	return map[string][]actool.CoreTool{

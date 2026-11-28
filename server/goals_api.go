@@ -6,7 +6,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/artex/db"
+	"github.com/RabbITCybErSeC/IMTREX/db"
 )
 
 // The manual CRUD endpoints of the overview's "goal management". They write the same goal nodes as the agent-side set_goals tool,

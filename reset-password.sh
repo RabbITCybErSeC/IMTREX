@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
 # =============================================================================
-# ARTEX admin password reset script
+# IMTREX admin password reset script
 #
-# The login username is always ARTEX; the password is stored as a bcrypt hash under the
+# The login username is always IMTREX; the password is stored as a bcrypt hash under the
 # auth.password_hash key in the database settings table. This script connects to the database,
 # generates the bcrypt hash in-database with pgcrypto and writes it back to that key -- fully
 # compatible with the backend's login check (golang.org/x/crypto/bcrypt).
 #
 # Two deployment modes:
 #   local  (default) -- connect to the database with psql on the host. Connection details are
-#                    resolved in this order: command-line flags > --dsn/$ARTEX_PG_DSN > database.* in config.json
+#                    resolved in this order: command-line flags > --dsn/$IMTREX_PG_DSN > database.* in config.json
 #   docker        -- run psql inside the postgres container via `docker compose exec` (or
 #                    `docker exec`); compose does not expose 5432 to the host by default, hence in-container.
 #
 # Examples:
 #   ./reset-password.sh                          # local, reads config.json/environment, prompts for the new password
 #   ./reset-password.sh -p 'NewPass!'            # local, new password given directly
-#   ./reset-password.sh --dsn postgres://u:p@h:5432/artex
-#   ./reset-password.sh -H 127.0.0.1 -P 5433 -U autopentest -W pass -d artex
+#   ./reset-password.sh --dsn postgres://u:p@h:5432/imtrex
+#   ./reset-password.sh -H 127.0.0.1 -P 5433 -U imtrex -W pass -d imtrex
 #   ./reset-password.sh -m docker                # docker deployment (reads POSTGRES_* from .env)
 #   ./reset-password.sh -m docker -c pg-container-name --exec docker
 #
@@ -114,7 +114,7 @@ apply_config_fields() {
 
 # ---- auto-detect the mode -------------------------------------------------
 if [[ -z "$MODE" ]]; then
-  if [[ -n "$DSN$HOST$USER$DBNAME" || -n "${ARTEX_PG_DSN:-}" || -f "${CONFIG:-config.json}" ]]; then
+  if [[ -n "$DSN$HOST$USER$DBNAME" || -n "${IMTREX_PG_DSN:-}" || -f "${CONFIG:-config.json}" ]]; then
     MODE="local"
   elif command -v docker >/dev/null 2>&1 && [[ -f docker-compose.yml ]]; then
     MODE="docker"
@@ -126,7 +126,7 @@ info "Deployment mode: $MODE"
 
 # ---- collect the new password ---------------------------------------------
 if [[ -z "$NEWPASS" ]]; then
-  read -r -s -p "Enter the new password (the username is always ARTEX): " NEWPASS; echo >&2
+  read -r -s -p "Enter the new password (the username is always IMTREX): " NEWPASS; echo >&2
   [[ -n "$NEWPASS" ]] || die "the password must not be empty"
   read -r -s -p "Enter it again to confirm: " NEWPASS2; echo >&2
   [[ "$NEWPASS" == "$NEWPASS2" ]] || die "the two entries do not match"
@@ -134,14 +134,14 @@ fi
 [[ -n "$NEWPASS" ]] || die "the password must not be empty"
 
 # Hand the password to psql through an environment variable (read with \getenv, never in argv/ps)
-export ARTEX_RESET_NEWPASS="$NEWPASS"
+export IMTREX_RESET_NEWPASS="$NEWPASS"
 
 # Generate the bcrypt hash in-database and upsert it; the password is escaped automatically with
 # :'newpw'. CREATE EXTENSION is idempotent; if the database role may not create extensions it fails
 # here (see the failure branch of run below for the hint).
 SQL=$(cat <<SQL
 \\set ON_ERROR_STOP on
-\\getenv newpw ARTEX_RESET_NEWPASS
+\\getenv newpw IMTREX_RESET_NEWPASS
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 INSERT INTO settings(key, value)
 VALUES ('$PASS_KEY', crypt(:'newpw', gen_salt('bf', $BCRYPT_COST)))
@@ -151,9 +151,9 @@ SQL
 
 # ---- run ------------------------------------------------------------------
 if [[ "$MODE" == "local" ]]; then
-  # Connection precedence: command line > --dsn/$ARTEX_PG_DSN > config.json
+  # Connection precedence: command line > --dsn/$IMTREX_PG_DSN > config.json
   if [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]]; then
-    [[ -n "${ARTEX_PG_DSN:-}" ]] && DSN="$ARTEX_PG_DSN"
+    [[ -n "${IMTREX_PG_DSN:-}" ]] && DSN="$IMTREX_PG_DSN"
   fi
   if [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]]; then
     cfg="${CONFIG:-config.json}"
@@ -181,7 +181,7 @@ if [[ "$MODE" == "local" ]]; then
 
   info "Target database: $target"
   if [[ "$ASSUME_YES" -ne 1 ]]; then
-    read -r -p "Reset the ARTEX password in this database? [y/N] " ans
+    read -r -p "Reset the IMTREX password in this database? [y/N] " ans
     [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelled"
   fi
 
@@ -203,29 +203,29 @@ else
     fi
   fi
 
-  # psql credentials inside the container: command line first, then POSTGRES_* from .env, then the compose default (artex)
+  # psql credentials inside the container: command line first, then POSTGRES_* from .env, then the compose default (imtrex)
   if [[ -f .env ]]; then
     # shellcheck disable=SC1091
     set -a; . ./.env; set +a
   fi
-  DUSER="${USER:-${POSTGRES_USER:-artex}}"
-  DNAME="${DBNAME:-${POSTGRES_DB:-artex}}"
+  DUSER="${USER:-${POSTGRES_USER:-imtrex}}"
+  DNAME="${DBNAME:-${POSTGRES_DB:-imtrex}}"
   [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
   [[ -z "${PGPASSWORD:-}" && -n "${POSTGRES_PASSWORD:-}" ]] && export PGPASSWORD="$POSTGRES_PASSWORD"
 
   info "Target: psql -U $DUSER -d $DNAME inside container $CONTAINER (exec=$EXEC_KIND)"
   if [[ "$ASSUME_YES" -ne 1 ]]; then
-    read -r -p "Reset the ARTEX password in this container's database? [y/N] " ans
+    read -r -p "Reset the IMTREX password in this container's database? [y/N] " ans
     [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelled"
   fi
 
   # -e with a name and no value inherits from the current environment, so the password never appears in the docker argv.
   declare -a EXEC_CMD
   if [[ "$EXEC_KIND" == "compose" ]]; then
-    EXEC_CMD=(docker compose exec -T -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
+    EXEC_CMD=(docker compose exec -T -e IMTREX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
               psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
   else
-    EXEC_CMD=(docker exec -i -e ARTEX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
+    EXEC_CMD=(docker exec -i -e IMTREX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
               psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
   fi
 
@@ -234,5 +234,5 @@ else
   fi
 fi
 
-unset ARTEX_RESET_NEWPASS
-echo "OK: the ARTEX admin password has been reset. Log in with the username ARTEX and the new password (no service restart needed)."
+unset IMTREX_RESET_NEWPASS
+echo "OK: the IMTREX admin password has been reset. Log in with the username IMTREX and the new password (no service restart needed)."

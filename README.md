@@ -4,15 +4,19 @@
 
 AI-driven autonomous penetration testing system (Go backend + Next.js frontend)
 
-
-🌐 **Live demo**: [https://artex-demo.vercel.app/](https://artex-demo.vercel.app/)
-
 </div>
 
 ---
 
-## About this fork
+## About
 
+IMTREX is an AI-driven autonomous penetration testing system: a single Go binary with the Next.js
+frontend embedded, backed by PostgreSQL. LLM agents explore a dual-graph model of your scope,
+exchange execution traces between workers, and keep multi-step attack chains stable through a
+shared todolist. See [System architecture](#system-architecture) for how the pieces fit together
+and [License and disclaimer](#license-and-disclaimer) for the terms of use.
+
+The dedicated IMTREX Docker image is published to GitHub Container Registry:
 IMTREX is based on [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX). This branch ports English
 translations from [KbaHaxor/ARTEX-EN](https://github.com/KbaHaxor/ARTEX-EN) onto the newer 0.3.15
 code. The port is complete and enforced in CI (`tools/find_cjk.py --check`); see
@@ -20,12 +24,9 @@ code. The port is complete and enforced in CI (`tools/find_cjk.py --check`); see
 strings kept in Chinese. Licensing, copyright, and the original author's terms are inherited from
 upstream (see [License and disclaimer](#license-and-disclaimer)).
 
-> ⚠️ **The published Docker image is the upstream Chinese build.** `autumn27/artex` is built by
-> upstream's CI and has nothing to do with this translation, so `docker compose up -d` and the
-> prebuilt [Releases](https://github.com/Autumn-27/ARTEX/releases) archives will all give you the
-> **Chinese** interface. To run the English build you must **build from source**:
-> [Build on Windows](#option-4-build-on-windows) · [build a single binary](#option-5-build-a-single-binary-from-source-linux--macos) ·
-> [build your own Docker image](#option-6-build-your-own-docker-image-english) (**[full guide: DOCKER.md](DOCKER.md)**).
+```bash
+docker pull ghcr.io/rabbitcybersec/imtrex:latest
+```
 
 A few Chinese strings are kept deliberately, each listed with a reason in
 [`tools/cjk-allowlist.json`](tools/cjk-allowlist.json) and enforced by the CI gate — ICP filing numbers
@@ -38,7 +39,8 @@ whole purpose is to prove non-ASCII/GBK handling.
 
 ## Screenshots
 
-> For the full interactive experience, see the [live demo](https://artex-demo.vercel.app/).
+> The screenshots below were captured before the IMTREX branding pass and may still show the
+> previous name or logo.
 
 | Dashboard (overview / token usage / activity stream) | Task list |
 | :---: | :---: |
@@ -74,7 +76,7 @@ whole purpose is to prove non-ASCII/GBK handling.
 ## Approval record details
 
 The global "Approval records" page, the per-task "Interception approvals" view and the approval cards in chat can all be expanded to show full details. The presentation follows
-[AegisHook's approval detail component](https://github.com/RuoJi6/AegisHook/blob/main/web/src/components/CallDetail.vue), rendered with ARTEX's own components and theme:
+[AegisHook's approval detail component](https://github.com/RuoJi6/AegisHook/blob/main/web/src/components/CallDetail.vue), rendered with IMTREX's own components and theme:
 
 
 ## Asset sync (ScopeSentry)
@@ -83,7 +85,7 @@ Asset data can be synced straight from [ScopeSentry](https://github.com/Autumn-2
 
 - On the "**Asset sync**" page, enter the ScopeSentry address and API key to connect the data source;
 - Pick the targets and asset types to sync, scoped by **project** or by **task** (domain / subdomain / IP / port / site / endpoint...);
-- Import in one click. Assets are merged under the company asset scope and land directly in ARTEX's asset graph for agents to explore.
+- Import in one click. Assets are merged under the company asset scope and land directly in IMTREX's asset graph for agents to explore.
 
 ---
 
@@ -91,10 +93,10 @@ Asset data can be synced straight from [ScopeSentry](https://github.com/Autumn-2
 
 > Requires a **PostgreSQL** database; exploration requires an **LLM** (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, which can also be configured in the UI).
 
-> ⚠️ **Options 1-3 install the upstream Chinese build.** They pull the `autumn27/artex` image or a
-> Releases archive, neither of which contains this translation. For the English build use
-> **[Option 4 (Windows)](#option-4-build-on-windows)**, **[Option 5 (Linux/macOS)](#option-5-build-a-single-binary-from-source-linux--macos)**
-> or **[Option 6 (your own Docker image)](#option-6-build-your-own-docker-image-english)**.
+> Options 1-3 use the IMTREX image and release artifacts published by this repository. Building from
+> source remains available in **[Option 4 (Windows)](#option-4-build-on-windows)**,
+> **[Option 5 (Linux/macOS)](#option-5-build-a-single-binary-from-source-linux--macos)** and
+> **[Option 6 (your own Docker image)](#option-6-build-your-own-docker-image-local)**.
 
 ### Option 1: one-click install script (recommended)
 
@@ -117,7 +119,7 @@ Once installed, open **http://localhost:8787** (the first visit goes to `/setup`
 git clone https://github.com/RabbITCybErSeC/IMTREX.git
 cd IMTREX
 cp .env.example .env          # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
-docker compose up -d          # pulls the autumn27/artex image + postgres
+docker compose up -d          # pulls the IMTREX image + postgres
 # -> http://localhost:8787
 ```
 
@@ -127,19 +129,19 @@ For remote MCP you can pick `http` (Streamable HTTP) or `sse` (legacy SSE) in th
 
 ### Option 3: download a prebuilt binary (Releases)
 
-Download the zip for your platform from [Releases](https://github.com/Autumn-27/ARTEX/releases). Unpacking it gives you `artex` + `start.sh` (`start.bat` on Windows) + `skills/` + `config.example.json`:
+Download the zip for your platform from [Releases](https://github.com/RabbITCybErSeC/IMTREX/releases). Unpacking it gives you `imtrex` + `start.sh` (`start.bat` on Windows) + `skills/` + `config.example.json`:
 
 ```bash
 cp config.example.json config.json   # fill in the database connection
 ./start.sh                           # -> http://localhost:8787
 ```
 
-> Start with `start.sh` / `start.bat` rather than running `./artex` directly. It is a supervisor script: when the program exits, the exit code decides whether it is restarted, and **the [one-click update](#option-1-one-click-update-from-the-ui-recommended) in the UI relies on it to swap the binary**. If you run `./artex` directly, nothing restarts it after an update.
-> To keep it running in the background: `nohup ./start.sh >artex.log 2>&1 &`.
+> Start with `start.sh` / `start.bat` rather than running `./imtrex` directly. It is a supervisor script: when the program exits, the exit code decides whether it is restarted, and **the [one-click update](#option-1-one-click-update-from-the-ui-recommended) in the UI relies on it to swap the binary**. If you run `./imtrex` directly, nothing restarts it after an update.
+> To keep it running in the background: `nohup ./start.sh >imtrex.log 2>&1 &`.
 
 ### Option 4: build on Windows
 
-Produces a native `artex.exe` with the English frontend embedded. Requires **Go >= 1.26.3**,
+Produces a native `imtrex.exe` with the English frontend embedded. Requires **Go >= 1.26.3**,
 **Node >= 20**, **PostgreSQL** and **Git Bash** (shipped with Git for Windows).
 
 **In Git Bash:**
@@ -151,7 +153,7 @@ cd web && npm ci && npm run build:static && cd ..
 mkdir -p server/webui && rm -rf server/webui/dist
 cp -r web/out server/webui/dist
 # 3) build  (~1 min, ~50 MB)
-CGO_ENABLED=0 go build -tags embedui -o artex.exe ./cmd/artex
+CGO_ENABLED=0 go build -tags embedui -o imtrex.exe ./cmd/imtrex
 ```
 
 **In PowerShell**, `npm run build:static` fails: the script is `NEXT_EXPORT=1 next build`, which is
@@ -168,15 +170,15 @@ Remove-Item -Recurse -Force server\webui\dist -ErrorAction SilentlyContinue
 Copy-Item -Recurse web\out server\webui\dist
 
 $env:CGO_ENABLED="0"
-go build -tags embedui -o artex.exe .\cmd\artex
+go build -tags embedui -o imtrex.exe .\cmd\imtrex
 ```
 
 Then start a database, point `config.json` at it and run `start.bat`:
 
 ```bash
-docker run -d --name artex-pg -p 5433:5432 \
-  -e POSTGRES_USER=artex -e POSTGRES_PASSWORD=yourpass -e POSTGRES_DB=artex \
-  -v artex-pgdata:/var/lib/postgresql/data postgres:16-alpine
+docker run -d --name imtrex-pg -p 5433:5432 \
+  -e POSTGRES_USER=imtrex -e POSTGRES_PASSWORD=yourpass -e POSTGRES_DB=imtrex \
+  -v imtrex-pgdata:/var/lib/postgresql/data postgres:16-alpine
 
 cp config.example.json config.json   # fill in the password
 ```
@@ -188,9 +190,9 @@ start.bat
 -> **http://localhost:8787** (the first visit goes to `/setup` to set the admin password).
 
 > `config.example.json` defaults to port **5433**, which is why the `docker run` above maps 5433. Change
-> one or the other if your database listens on 5432. `ARTEX_PG_DSN` overrides the file entirely.
+> one or the other if your database listens on 5432. `IMTREX_PG_DSN` overrides the file entirely.
 >
-> Run `start.bat`, not `artex.exe` directly: it is the supervisor the one-click update relies on to
+> Run `start.bat`, not `imtrex.exe` directly: it is the supervisor the one-click update relies on to
 > restart the process and swap the binary. Extra flags pass straight through, e.g. `start.bat -addr :9000`.
 >
 > A native Windows build has **no bundled recon toolchain** (no nmap, no Playwright/chromium, no
@@ -205,7 +207,7 @@ cd web && npm ci && npm run build:static && cd ..
 # 2) copy it into the embed directory
 cp -r web/out server/webui/dist
 # 3) build (the frontend is only embedded with -tags embedui)
-CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
+CGO_ENABLED=0 go build -tags embedui -o imtrex ./cmd/imtrex
 ./start.sh
 ```
 
@@ -213,10 +215,11 @@ CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
 > time when it is missing. Without `-tags embedui` the binary builds fine but serves
 > *"the frontend is not embedded in this binary"* instead of the UI.
 
-### Option 6: build your own Docker image (English)
+### Option 6: build your own Docker image (local)
 
-**Recommended for this fork.** Unlike a native binary it keeps the image's recon toolchain (nmap,
-Playwright + chromium, dnsutils, whois, ...), which is what the agents reach for through `Bash`.
+Use a local image when modifying the toolchain. Unlike a native binary it keeps the image's recon
+toolchain (nmap, Playwright + chromium, dnsutils, whois, ...), which is what the agents reach for
+through `Bash`.
 
 The Dockerfile compiles nothing — it copies in a **Linux** binary you build first, so cross-compile
 it before `docker build` (this works from Git Bash on Windows too):
@@ -224,8 +227,8 @@ it before `docker build` (this works from Git Bash on Windows too):
 ```bash
 cd web && npm ci && npm run build:static && cd ..
 rm -rf server/webui/dist && cp -r web/out server/webui/dist
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embedui -o dist/amd64/artex ./cmd/artex
-docker build -t artex-en:latest .
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embedui -o dist/amd64/imtrex ./cmd/imtrex
+docker build -t imtrex-en:latest .
 ```
 
 Then point compose at your image and bring it up:
@@ -238,7 +241,7 @@ docker compose up -d
 
 > 📖 **[DOCKER.md](DOCKER.md)** covers this in full: how the build fits together, arm64 and multi-arch
 > with buildx, upgrading, what ships in the image, and the common errors
-> (`exec format error`, `pattern all:webui/dist: no matching files found`, a still-Chinese UI).
+> (`exec format error`, `pattern all:webui/dist: no matching files found`).
 
 ### Option 7: build cross-platform release archives
 
@@ -246,13 +249,13 @@ docker compose up -d
 
 ```bash
 ./build.sh --release
-# artifacts: dist/artex-0.3.3-*.zip
+# artifacts: dist/imtrex-<version>-<os>-<arch>.zip
 ```
 
-UPX self-extracting binaries can be incompatible with some Linux kernels, virtualized environments or security policies, so UPX is off by default. Use `ARTEX_TARGETS` to customize the targets; once you have confirmed the target environment is compatible, pass `--upx` explicitly to shrink the binary further:
+UPX self-extracting binaries can be incompatible with some Linux kernels, virtualized environments or security policies, so UPX is off by default. Use `IMTREX_TARGETS` to customize the targets; once you have confirmed the target environment is compatible, pass `--upx` explicitly to shrink the binary further:
 
 ```bash
-ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
+IMTREX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 ./build.sh --target linux/amd64 --upx
 ```
 
@@ -260,19 +263,19 @@ ARTEX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 
 ## Upgrading
 
-> An upgrade replaces the program only and leaves data alone: the Postgres volume `pgdata`, `./data` (jwt.key / SQLite etc.) and `./skills` are all preserved. **Database migrations need no manual step** - every time `artex` starts it idempotently re-runs `schema.sql` (which uses `ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`), i.e. "restart is migrate". Backing up `./data` and the database before upgrading is still recommended.
+> An upgrade replaces the program only and leaves data alone: the Postgres volume `pgdata`, `./data` (jwt.key / SQLite etc.) and `./skills` are all preserved. **Database migrations need no manual step** - every time `imtrex` starts it idempotently re-runs `schema.sql` (which uses `ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`), i.e. "restart is migrate". Backing up `./data` and the database before upgrading is still recommended.
 
 ### Option 1: one-click update from the UI (recommended)
 
 On the **System settings** page (sidebar "System settings" -> `/system/settings`), the **Version and updates** card lets you check for and install new versions without logging into the server.
 
-After you click "Update": the release package for the current platform is downloaded -> checked against the release's `SHA256SUMS` -> the new binary is smoke-tested with `-h` -> staged as `artex.new` -> the program exits and `start.sh` / `start.bat` restarts it, completing the swap. The page waits for the new version to come up and then refreshes.
+After you click "Update": the release package for the current platform is downloaded -> checked against the release's `SHA256SUMS` -> the new binary is smoke-tested with `-h` -> staged as `imtrex.new` -> the program exits and `start.sh` / `start.bat` restarts it, completing the swap. The page waits for the new version to come up and then refreshes.
 
-- **A failure never leaves a broken program behind**: if verification or the smoke test fails, the staged file is discarded and the current version keeps running; if the newly swapped-in version fails to start 3 times in a row, it automatically rolls back to `artex.old` (the failing binary is kept as `artex.failed` for diagnosis).
-- **You can roll back at any time**: the previous version is kept as `artex.old`, and the card has a "Roll back to the previous version" action. Note that the database schema is not rolled back.
+- **A failure never leaves a broken program behind**: if verification or the smoke test fails, the staged file is discarded and the current version keeps running; if the newly swapped-in version fails to start 3 times in a row, it automatically rolls back to `imtrex.old` (the failing binary is kept as `imtrex.failed` for diagnosis).
+- **You can roll back at any time**: the previous version is kept as `imtrex.old`, and the card has a "Roll back to the previous version" action. Note that the database schema is not rolled back.
 - **Updating interrupts running tasks** - an update is a restart, so do it when the system is idle.
 - **Development builds cannot be updated**: updating is disabled when the version is `dev` or when `git describe` carries a suffix, so that a release build never overwrites a locally built debug binary.
-- **Under Docker only the program is replaced, not the image**: toolchains baked into the image (playwright, nmap, ...) are not upgraded along with it, and recreating the container with `docker compose up -d` reverts to the version shipped in the image. To upgrade the image as well, still use `docker compose pull artex && docker compose up -d artex`.
+- **Under Docker only the program is replaced, not the image**: toolchains baked into the image (playwright, nmap, ...) are not upgraded along with it, and recreating the container with `docker compose up -d` reverts to the version shipped in the image. To upgrade the image as well, still use `docker compose pull imtrex && docker compose up -d imtrex`.
 - If reaching GitHub requires a proxy, configure the **global proxy** on the same page and the update path will use it. Updates are downloaded only from GitHub domains and always over HTTPS.
 
 ### Option 2: one-click update script
@@ -284,26 +287,26 @@ cd IMTREX
 
 The script optionally runs `git pull` first, then lets you choose **(1) Docker update** or **(2) local rebuild** (mirroring `install.sh`):
 
-- **(1) Docker**: optionally specify the target image tag (press Enter to keep `ARTEX_TAG` from `.env`, defaulting to `latest`) -> `docker compose pull` -> `docker compose up -d` (restarting on the new image migrates automatically).
-- **(2) Local**: rebuild the static frontend assets -> rebuild `./artex` (restart the process afterwards for it to take effect).
+- **(1) Docker**: optionally specify the target image tag (press Enter to keep `IMTREX_TAG` from `.env`, defaulting to `latest`) -> `docker compose pull` -> `docker compose up -d` (restarting on the new image migrates automatically).
+- **(2) Local**: rebuild the static frontend assets -> rebuild `./imtrex` (restart the process afterwards for it to take effect).
 
 ### Option 3: Docker Compose (manual)
 
 ```bash
 cd IMTREX
 git pull                       # update compose / scripts (optional)
-# To pin a version: set ARTEX_TAG=v0.2.0 in .env; otherwise latest is used
-docker compose pull artex
-docker compose up -d artex     # restart on the new image -> schema migrates automatically
+# To pin a version: set IMTREX_TAG=v0.2.0 in .env; otherwise latest is used
+docker compose pull imtrex
+docker compose up -d imtrex     # restart on the new image -> schema migrates automatically
 docker image prune -f          # clean up old images (optional)
 ```
 
 ### Option 4: prebuilt binary (Releases)
 
-Download the new zip from [Releases](https://github.com/Autumn-27/ARTEX/releases), stop the old process, overwrite `artex` and `skills/` (keeping your `config.json` and `data/`), then restart:
+Download the new zip from [Releases](https://github.com/RabbITCybErSeC/IMTREX/releases), stop the old process, overwrite `imtrex` and `skills/` (keeping your `config.json` and `data/`), then restart:
 
 ```bash
-cp -r <unpacked dir>/skills ./ && cp <unpacked dir>/artex ./
+cp -r <unpacked dir>/skills ./ && cp <unpacked dir>/imtrex ./
 ./start.sh
 ```
 
@@ -313,45 +316,44 @@ cp -r <unpacked dir>/skills ./ && cp <unpacked dir>/artex ./
 git pull
 cd web && npm ci && npm run build:static && cd ..
 cp -r web/out server/webui/dist
-CGO_ENABLED=0 go build -tags embedui -o artex ./cmd/artex
+CGO_ENABLED=0 go build -tags embedui -o imtrex ./cmd/imtrex
 # restart ./start.sh
 ```
 
-On Windows, rebuild `artex.exe` the same way and restart `start.bat`:
+On Windows, rebuild `imtrex.exe` the same way and restart `start.bat`:
 
 ```bash
 git pull
 cd web && npm ci && npm run build:static && cd ..
 rm -rf server/webui/dist && cp -r web/out server/webui/dist
-CGO_ENABLED=0 go build -tags embedui -o artex.exe ./cmd/artex
+CGO_ENABLED=0 go build -tags embedui -o imtrex.exe ./cmd/imtrex
 ```
 
-> Rebuilding from source is the **only** upgrade path for this translation. The one-click update in
-> the UI, `update.sh` and `docker compose pull` all fetch upstream's artifacts, which are the Chinese
-> build — using them would silently replace your English binary.
+> Local rebuilds are for source changes. Standard upgrades use the IMTREX releases published by this
+> repository: `update.sh`, `docker compose pull imtrex`, or the one-click update in the UI.
 
 ---
 
 ## Configuration
 
-**Database** (`config.json`, or override it with the `ARTEX_PG_DSN` environment variable):
+**Database** (`config.json`, or override it with the `IMTREX_PG_DSN` environment variable):
 
 ```json
 {
   "database": {
     "host": "127.0.0.1", "port": 5432,
-    "user": "artex", "password": "yourpass",
-    "dbname": "artex", "sslmode": "disable"
+    "user": "imtrex", "password": "yourpass",
+    "dbname": "imtrex", "sslmode": "disable"
   }
 }
 ```
 
 **LLM**: `export ANTHROPIC_API_KEY=sk-...` (or `OPENAI_API_KEY`); you can also fill it in on the "LLM configuration" page in the UI.
-Optional: `ARTEX_LLM_PROVIDER` / `ARTEX_LLM_MODEL` / `ARTEX_LLM_BASE_URL` / `ARTEX_LLM_PROXY`.
+Optional: `IMTREX_LLM_PROVIDER` / `IMTREX_LLM_MODEL` / `IMTREX_LLM_BASE_URL` / `IMTREX_LLM_PROXY`.
 
 **Concurrency**: the number of work agents per task is configured under "System settings" (default 3).
 
-**Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` serves the frontend + API, `-proxy` is the traffic recording proxy). The start script passes flags through to `artex` verbatim.
+**Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` serves the frontend + API, `-proxy` is the traffic recording proxy). The start script passes flags through to `imtrex` verbatim.
 
 ### Deploying behind a reverse proxy (HTTPS / only 443 exposed)
 
@@ -404,7 +406,7 @@ In this version the history is viewed through the finding detail page and its se
 ./dev.sh    # backend (:8787) + traffic proxy (:8788) + frontend next dev (:5173) -> http://localhost:5173
 ```
 
-- Backend: `go run ./cmd/artex` (without `-tags embedui` the frontend is not embedded)
+- Backend: `go run ./cmd/imtrex` (without `-tags embedui` the frontend is not embedded)
 - Frontend: `cd web && npm run dev` (`/api` is proxied to the backend, with hot reload)
 - Tests: `go test ./...`
 - Mock preview (no backend): `cd web && NEXT_PUBLIC_MOCK=1 npm run dev`
@@ -413,7 +415,7 @@ In this version the history is viewed through the finding detail page and its se
 
 ## System architecture
 
-ARTEX is an **autonomous penetration testing system driven by multiple LLM agents**: a single Go backend binary (with the Next.js frontend embedded) + PostgreSQL, with agent capabilities provided by the [`norma`](https://github.com/Autumn-27/norma) SDK (`agentcore` / `tool` / `permission` / `harness` / `memory` / `transcript`). At its core is a **dual-graph architecture**, plus the two autonomy mechanisms built around it: **process-level information exchange between workers** and a **multi-round shared todolist that keeps the planner's attack chain stable**.
+IMTREX is an **autonomous penetration testing system driven by multiple LLM agents**: a single Go backend binary (with the Next.js frontend embedded) + PostgreSQL, with agent capabilities provided by the [`norma`](https://github.com/Autumn-27/norma) SDK (`agentcore` / `tool` / `permission` / `harness` / `memory` / `transcript`). At its core is a **dual-graph architecture**, plus the two autonomy mechanisms built around it: **process-level information exchange between workers** and a **multi-round shared todolist that keeps the planner's attack chain stable**.
 
 ### Layers
 
@@ -577,7 +579,7 @@ flowchart TB
   R3["round 3 ((2) produced a fact) dispatch intent (3)"] --> T3
 ```
 
-The attack chain therefore keeps **progressing steadily, without repetition and without getting out of order**, even in an "event-driven, stateless session" environment - which is what lets ARTEX walk a multi-step exploitation chain on its own.
+The attack chain therefore keeps **progressing steadily, without repetition and without getting out of order**, even in an "event-driven, stateless session" environment - which is what lets IMTREX walk a multi-step exploitation chain on its own.
 
 ---
 
@@ -607,7 +609,7 @@ This means anyone is free to use, modify and distribute this project, but **deri
 
 > ⚠️ **Important**: an open source license does not itself restrict what the software may be used for. The "Permitted use" and "Disclaimer" sections below are additional terms and a formal statement from the author to users. Please observe them.
 
-**ARTEX is intended solely for personal study, source code research and local technical validation. It must not be used to launch actual tests against any online system or website.**
+**IMTREX is intended solely for personal study, source code research and local technical validation. It must not be used to launch actual tests against any online system or website.**
 
 ### Permitted use
 
