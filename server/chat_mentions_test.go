@@ -13,7 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 )

@@ -6,8 +6,8 @@ import (
 	"log"
 	"time"
 
-	"github.com/Autumn-27/norma/mcp"
-	actool "github.com/Autumn-27/norma/tool"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/mcp"
+	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/mcphttp"
 )

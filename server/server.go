@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/norma/llm"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
+	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/intercept"

@@ -3,7 +3,7 @@ package agent
 import (
 	"strings"
 
-	"github.com/Autumn-27/norma/harness"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/harness"
 )
 
 // The wrap-up (settlement) prompt: when an agent is terminated because [its steps ran out (MaxTurns)] or

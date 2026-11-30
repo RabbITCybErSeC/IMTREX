@@ -147,6 +147,22 @@
       "path": "skills/api-recon/reference.md",
       "line": "\\u672a\\u767b\\u5f55",
       "reason": "Reference grep command must match Chinese 'not logged in' wording on target pages."
+    },
+    {
+      "path": "internal/agentkit/noa/tokenize_test.go",
+      "reason": "Tokenizer tests verify CJK and kana rune counting against Latin text; CJK characters are the test input."
+    },
+    {
+      "path": "internal/agentkit/noa/edge_test.go",
+      "reason": "UTF-8 and multibyte truncation boundary tests intentionally use CJK text as test fixtures."
+    },
+    {
+      "path": "internal/agentkit/noa/fuzz_test.go",
+      "reason": "Fuzz seed corpus intentionally includes CJK inputs to exercise multibyte handling."
+    },
+    {
+      "path": "internal/agentkit/noaadapter/project_test.go",
+      "reason": "Message projection round-trip test intentionally includes multibyte CJK text."
     }
   ]
 }

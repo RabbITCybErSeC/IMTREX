@@ -20,11 +20,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/compaction"
-	"github.com/Autumn-27/norma/llm"
-	acperm "github.com/Autumn-27/norma/permission"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/compaction"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
 	"github.com/RabbITCybErSeC/IMTREX/llmrec"
 )
 
@@ -462,52 +460,66 @@ func clipBody(s string) string {
 // TestConnection makes a minimal real completion to verify the provider/model/
 // endpoint/key actually work. Returns the round-trip latency and the model's
 // reply text.
-func TestConnection(ctx context.Context, c Config) (time.Duration, string, error) {
-	prov, err := c.NewProvider()
+func TestConnection(ctx context.Context, config Config) (time.Duration, string, error) {
+	provider, err := config.NewProvider()
 	if err != nil {
 		return 0, "", err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	// Capture the raw wire messages: what a connection test most needs to show is what the gateway
-	// actually returned (the status code + the response body),
-	// which is lost once norma decodes the response into StreamEvents. quotaAwareTransport finds this
-	// Capture on the context and fills in the status code and body of every HTTP attempt.
-	ctx, capt := llmrec.NewCapture(ctx)
-	defer logTestConnection(c, capt)
-	// A connection test is a one-shot path that does not go through agentcore's session loop, so nobody
-	// attaches a session id to the context. For an endpoint configured with SessionHeaderKey (such as
-	// opencode zen, which requires the x-opencode-session header and returns 400 MissingSessionID without
-	// it) that produces the gap "chat works but clicking test returns 400". A one-off random session id is
-	// attached here so the test and a real conversation share the same header logic; an endpoint without
-	// SessionHeaderKey does not read it, so there is no side effect.
+	// Capture the raw wire messages so logs show the exact gateway status code and body
+	// before the provider decodes the response into StreamEvents.
+	ctx, capture := llmrec.NewCapture(ctx)
+	defer logTestConnection(config, capture)
+	// Attach a one-off session id so endpoints requiring SessionHeaderKey (e.g. x-opencode-session)
+	// receive the same header wiring as a real conversation without affecting endpoints that omit it.
 	ctx = transcript.WithSessionID(ctx, "conntest-"+transcript.NewSessionID())
-	start := time.Now()
-	// MaxTokens must be generous: a reasoning model (such as deepseek-v4-pro) produces a long stretch of
-	// thinking before giving an answer (measured at ~2900 tokens even for a single "ping"). With only 32,
-	// the model would still be "thinking" when it hits the output cap (finish=length), get truncated, and
-	// although the connection test would still pass (err=nil) it would display as a mess of
-	// "interrupted/length/resume". Give it enough budget to emit OK cleanly (finish=stop).
-	// EscalateMaxTokens stays false: do not raise the cap and retry on truncation, which avoids burning through a resume loop.
-	reply, err := agentcore.Run(ctx, agentcore.Options{
-		Provider:       prov,
-		SystemPrompt:   []string{"You are a connection test. Output exactly the two characters OK, with no thinking, no explanation and nothing else."},
-		PermissionMode: acperm.ModeBypass,
-		MaxTurns:       1,
-		MaxTokens:      8192,
-		NonStreaming:   !c.Stream, // run the connection test in this profile's real send/receive mode
-	}, "ping")
-	lat := time.Since(start)
-	if err != nil {
-		return lat, "", err
+	request := llm.CompletionRequest{
+		System:    []string{"You are a connection test. Output exactly the two characters OK, with no thinking, no explanation and nothing else."},
+		Messages:  []llm.Message{llm.UserText("ping")},
+		MaxTokens: 8192,
 	}
-	// err==nil is not enough: a request going through while the model emits not a single character really
-	// does happen (thinking burns the budget, the body is swallowed by a safety policy, a compatibility
-	// layer drops content). Such a configuration simply "does not reply" in a conversation while the test
-	// reports success -- exactly the gap this is meant to eliminate. No visible body always counts as a failure.
+	start := time.Now()
+	reply, err := runConnectionCheck(ctx, provider, request, config.Stream)
+	latency := time.Since(start)
+	if err != nil {
+		return latency, "", err
+	}
+	// HTTP 200 with no visible text (for example thinking burning the budget or a gateway dropping
+	// content) fails in real conversations, so empty output must fail the connection check too.
 	reply = strings.TrimSpace(reply)
 	if reply == "" {
-		return lat, "", fmt.Errorf("the model returned no content (the request went through but no text came back)")
+		return latency, "", fmt.Errorf("the model returned no content (the request went through but no text came back)")
 	}
-	return lat, reply, nil
+	return latency, reply, nil
+}
+
+func runConnectionCheck(ctx context.Context, provider llm.Provider, request llm.CompletionRequest, streaming bool) (string, error) {
+	if !streaming {
+		message, _, _, err := provider.Complete(ctx, request)
+		if err != nil {
+			return "", err
+		}
+		if toolUses := message.ToolUses(); len(toolUses) > 0 {
+			return "", fmt.Errorf("unexpected tool call %q during connection test", toolUses[0].Name)
+		}
+		return message.Text(), nil
+	}
+
+	var replyBuilder strings.Builder
+	for event, streamErr := range provider.Stream(ctx, request) {
+		if streamErr != nil {
+			return "", streamErr
+		}
+		if event.Type == llm.SEToolUseStart {
+			return "", fmt.Errorf("unexpected tool call %q during connection test", event.ToolName)
+		}
+		if event.Type == llm.SETextDelta {
+			replyBuilder.WriteString(event.Text)
+		}
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	return replyBuilder.String(), nil
 }

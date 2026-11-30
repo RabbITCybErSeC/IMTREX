@@ -7,11 +7,11 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/Autumn-27/norma/agentcore"
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/permission"
-	actool "github.com/Autumn-27/norma/tool"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/agentcore"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/permission"
+	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/intercept"
 )

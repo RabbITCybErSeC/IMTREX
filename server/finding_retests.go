@@ -12,7 +12,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/intercept"

@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/norma/hook"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/hook"
 	"github.com/RabbITCybErSeC/IMTREX/intercept"
 )
 

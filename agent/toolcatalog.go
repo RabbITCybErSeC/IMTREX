@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
-	actool "github.com/Autumn-27/norma/tool"
+	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 )
 
 // This file turns the "builtin tools" from pure code into a catalog that can be enumerated and overridden by the DB:

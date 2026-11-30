@@ -6,8 +6,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
-	"github.com/Autumn-27/norma/transcript"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/google/uuid"
 )

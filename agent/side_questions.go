@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/Autumn-27/norma/agentcore"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/agentcore"
 	"github.com/RabbITCybErSeC/IMTREX/sidequestion"
 )
 

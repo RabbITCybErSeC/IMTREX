@@ -5,7 +5,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/Autumn-27/norma/llm"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 )
 
 // Recognizing and continuing an empty turn (thinking only, no text and no tool); see steerHooks.Stop.

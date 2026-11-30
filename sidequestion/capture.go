@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/Autumn-27/norma/harness"
-	"github.com/Autumn-27/norma/llm"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/harness"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 )
 
 type Parent struct {
