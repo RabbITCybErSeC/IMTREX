@@ -4,30 +4,207 @@ import (
 	"crypto/rand"
 	"fmt"
 	"log"
+	"math"
 	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
+	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
 
 const (
-	jwtKeyFilename = "jwt.key"
-	authPassKey    = "auth.password_hash"
-	jwtTTL         = 7 * 24 * time.Hour
-	keyChars       = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	jwtKeyFilename      = "jwt.key"
+	authPassKey         = "auth.password_hash"
+	authTokenVersionKey = "auth.token_version"
+	jwtTTL              = 7 * 24 * time.Hour
+	keyChars            = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
 
 	// Match the minimum length checked by the setup UI, but enforce it on the server as well.
 	// The maximum is bcrypt's hard limit of 72 bytes; reject longer values up front.
 	// This produces a clear error rather than a password-hashing failure.
 	minPasswordRunes = 8
 	maxPasswordBytes = 72
+	maxAuthBodyBytes = 4 << 10
+
+	authRateLimit   = 10
+	authRateWindow  = 5 * time.Minute
+	authRateMaxKeys = 4096
 )
+
+type authRateLimiter struct {
+	mu       sync.Mutex
+	attempts map[string][]time.Time
+	limit    int
+	window   time.Duration
+	maxKeys  int
+}
+
+type tokenVersionEntry struct {
+	version int
+	loaded  bool
+}
+
+type tokenVersionStore struct {
+	mu      sync.Mutex
+	entries map[*Server]tokenVersionEntry
+}
+
+var (
+	// shortcut: in-memory per-IP limiter resets on restart and ignores X-Forwarded-For; upgrade when deploying behind a trusted reverse proxy or multiple replicas
+	defaultAuthLimiter   = newAuthRateLimiter(authRateLimit, authRateWindow, authRateMaxKeys)
+	defaultTokenVersions = newTokenVersionStore()
+)
+
+func newAuthRateLimiter(limit int, window time.Duration, maxKeys int) *authRateLimiter {
+	return &authRateLimiter{
+		attempts: make(map[string][]time.Time),
+		limit:    limit,
+		window:   window,
+		maxKeys:  maxKeys,
+	}
+}
+
+func (limiter *authRateLimiter) allow(clientIP string, now time.Time) (bool, time.Duration) {
+	limiter.mu.Lock()
+	defer limiter.mu.Unlock()
+
+	cutoff := now.Add(-limiter.window)
+	active := pruneTimestamps(limiter.attempts[clientIP], cutoff)
+	if len(active) >= limiter.limit {
+		limiter.attempts[clientIP] = active
+		retryAfter := active[0].Add(limiter.window).Sub(now)
+		if retryAfter < time.Second {
+			retryAfter = time.Second
+		}
+		return false, retryAfter
+	}
+
+	if len(active) == 0 && len(limiter.attempts) >= limiter.maxKeys {
+		limiter.evictExpiredOrOldest(cutoff)
+	}
+	limiter.attempts[clientIP] = append(active, now)
+	return true, 0
+}
+
+func (limiter *authRateLimiter) evictExpiredOrOldest(cutoff time.Time) {
+	oldestKey := ""
+	var oldestTime time.Time
+	for key, timestamps := range limiter.attempts {
+		active := pruneTimestamps(timestamps, cutoff)
+		if len(active) == 0 {
+			delete(limiter.attempts, key)
+			continue
+		}
+		limiter.attempts[key] = active
+		lastSeen := active[len(active)-1]
+		if oldestKey == "" || lastSeen.Before(oldestTime) {
+			oldestKey = key
+			oldestTime = lastSeen
+		}
+	}
+	if len(limiter.attempts) >= limiter.maxKeys && oldestKey != "" {
+		delete(limiter.attempts, oldestKey)
+	}
+}
+
+func (limiter *authRateLimiter) reset() {
+	limiter.mu.Lock()
+	defer limiter.mu.Unlock()
+	limiter.attempts = make(map[string][]time.Time)
+}
+
+func pruneTimestamps(timestamps []time.Time, cutoff time.Time) []time.Time {
+	kept := timestamps[:0]
+	for _, timestamp := range timestamps {
+		if timestamp.After(cutoff) {
+			kept = append(kept, timestamp)
+		}
+	}
+	return kept
+}
+
+func newTokenVersionStore() *tokenVersionStore {
+	return &tokenVersionStore{
+		entries: make(map[*Server]tokenVersionEntry),
+	}
+}
+
+func (store *tokenVersionStore) get(server *Server) (tokenVersionEntry, bool) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	entry, ok := store.entries[server]
+	return entry, ok
+}
+
+func (store *tokenVersionStore) set(server *Server, version int) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	store.entries[server] = tokenVersionEntry{version: version, loaded: true}
+}
+
+func (store *tokenVersionStore) delete(server *Server) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	delete(store.entries, server)
+}
+
+func clientIPFromRequest(request *http.Request) string {
+	remoteAddr := strings.TrimSpace(request.RemoteAddr)
+	host, _, err := net.SplitHostPort(remoteAddr)
+	if err == nil && host != "" {
+		return host
+	}
+	return remoteAddr
+}
+
+func enforceAuthRateLimit(writer http.ResponseWriter, request *http.Request) bool {
+	allowed, retryAfter := defaultAuthLimiter.allow(clientIPFromRequest(request), time.Now())
+	if allowed {
+		return true
+	}
+	retrySeconds := int(math.Ceil(retryAfter.Seconds()))
+	if retrySeconds < 1 {
+		retrySeconds = 1
+	}
+	writer.Header().Set("Retry-After", strconv.Itoa(retrySeconds))
+	writeErr(writer, http.StatusTooManyRequests, "Too many authentication attempts. Please try again later.")
+	return false
+}
+
+func isSSERoute(path string) bool {
+	switch path {
+	case "/api/logs/stream", "/api/update/stream", "/api/exploration/activity/stream":
+		return true
+	}
+	const sidePrefix = "/api/side-questions/"
+	const sideSuffix = "/events"
+	if len(path) <= len(sidePrefix)+len(sideSuffix) {
+		return false
+	}
+	if !strings.HasPrefix(path, sidePrefix) || !strings.HasSuffix(path, sideSuffix) {
+		return false
+	}
+	requestID := path[len(sidePrefix) : len(path)-len(sideSuffix)]
+	return !strings.Contains(requestID, "/")
+}
+
+func isPublicAPIRoute(path string) bool {
+	switch path {
+	case "/api/health", "/api/auth/status", "/api/auth/init", "/api/auth/login":
+		return true
+	default:
+		return false
+	}
+}
 
 // Shared error for failed password-related reads. These handlers must not confuse
 // a failed read with an unset password: that could allow an unauthenticated
@@ -83,44 +260,96 @@ func loadOrCreateJWTKey(keyDir, dataDir string) ([]byte, error) {
 	return buf, nil
 }
 
-// signJWT issues a 7-day HS256 token for user IMTREX.
+// signJWT issues a 7-day HS256 token for user IMTREX at token version 0.
 func signJWT(key []byte) (string, error) {
+	return signJWTForVersion(key, 0)
+}
+
+func signJWTForVersion(key []byte, version int) (string, error) {
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
+		ID:        strconv.Itoa(version),
 		Subject:   "IMTREX",
 		ExpiresAt: jwt.NewNumericDate(time.Now().Add(jwtTTL)),
 		IssuedAt:  jwt.NewNumericDate(time.Now()),
 	}).SignedString(key)
 }
 
-// verifyJWT returns true when tokenStr is a valid, non-expired HS256 token.
+// verifyJWT returns true when tokenStr is a valid, non-expired HS256 token at version 0.
 func verifyJWT(tokenStr string, key []byte) bool {
-	t, err := jwt.Parse(tokenStr, func(t *jwt.Token) (any, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+	return verifyJWTForVersion(tokenStr, key, 0)
+}
+
+func verifyJWTForVersion(tokenStr string, key []byte, expectedVersion int) bool {
+	var claims jwt.RegisteredClaims
+	token, err := jwt.ParseWithClaims(tokenStr, &claims, func(token *jwt.Token) (any, error) {
+		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method")
 		}
 		return key, nil
 	})
-	return err == nil && t.Valid
+	if err != nil || !token.Valid {
+		return false
+	}
+	tokenVersion := 0
+	if claims.ID != "" {
+		parsed, parseErr := strconv.Atoi(claims.ID)
+		if parseErr != nil {
+			return false
+		}
+		tokenVersion = parsed
+	}
+	return tokenVersion == expectedVersion
 }
 
-// extractToken reads the JWT from Authorization: Bearer header,
-// imtrex_token cookie, or ?token= query param (for SSE connections).
-func extractToken(r *http.Request) string {
-	if h := r.Header.Get("Authorization"); strings.HasPrefix(h, "Bearer ") {
-		return strings.TrimPrefix(h, "Bearer ")
+func (server *Server) currentTokenVersion() int {
+	if entry, ok := defaultTokenVersions.get(server); ok && entry.loaded {
+		return entry.version
 	}
-	if c, err := r.Cookie("imtrex_token"); err == nil && c.Value != "" {
-		return c.Value
+	if server.m == nil || server.m.PG() == nil {
+		return 0
 	}
-	return r.URL.Query().Get("token")
+	raw, found, err := server.m.PG().GetSetting(authTokenVersionKey)
+	if err != nil {
+		log.Printf("[auth] read token version: %v", err)
+		return 0
+	}
+	version := 0
+	if found && strings.TrimSpace(raw) != "" {
+		if parsed, parseErr := strconv.Atoi(strings.TrimSpace(raw)); parseErr == nil && parsed >= 0 {
+			version = parsed
+		}
+	}
+	defaultTokenVersions.set(server, version)
+	return version
 }
 
-// requireAuth wraps h with JWT validation.
-// /api/auth/* and /api/health are exempt.
+func (server *Server) bumpTokenVersion(pg *db.DB) {
+	nextVersion := server.currentTokenVersion() + 1
+	if err := pg.SetSetting(authTokenVersionKey, strconv.Itoa(nextVersion)); err != nil {
+		log.Printf("[auth] update token version: %v", err)
+	}
+	defaultTokenVersions.set(server, nextVersion)
+}
+
+// extractToken reads the JWT from Authorization: Bearer header, imtrex_token cookie,
+// or ?token= query param on SSE routes only (EventSource cannot send custom headers).
+func extractToken(request *http.Request) string {
+	if header := request.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
+		return strings.TrimPrefix(header, "Bearer ")
+	}
+	if cookie, err := request.Cookie("imtrex_token"); err == nil && cookie.Value != "" {
+		return cookie.Value
+	}
+	if isSSERoute(request.URL.Path) {
+		return request.URL.Query().Get("token")
+	}
+	return ""
+}
+
+// requireAuth wraps h with JWT validation for every route outside the explicit public allowlist.
 func (s *Server) requireAuth(h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		if strings.HasPrefix(p, "/api/auth/") || p == "/api/health" {
+		if isPublicAPIRoute(r.URL.Path) {
 			h.ServeHTTP(w, r)
 			return
 		}
@@ -129,7 +358,7 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 			writeErr(w, 401, "Unauthorized")
 			return
 		}
-		if !verifyJWT(tok, s.jwtKey) {
+		if !verifyJWTForVersion(tok, s.jwtKey, s.currentTokenVersion()) {
 			writeErr(w, 401, "Token is invalid or expired")
 			return
 		}
@@ -137,13 +366,21 @@ func (s *Server) requireAuth(h http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) authDataSource(w http.ResponseWriter) (*db.DB, bool) {
+	if s.m == nil || s.m.PG() == nil {
+		writeErr(w, 503, errDataSourceUnavailable)
+		return nil, false
+	}
+	return s.m.PG(), true
+}
+
 // GET /api/auth/status — reports whether the admin password has been initialised.
 // A failed read must return 503 rather than initialized:false. Otherwise,
 // the login UI redirects to /setup even when the password already exists,
 // allowing a database outage to expose an unsafe setup flow.
 func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
+	pg, ok := s.authDataSource(w)
+	if !ok {
 		return
 	}
 	hash, _, err := pg.GetSetting(authPassKey)
@@ -156,8 +393,11 @@ func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/auth/init — sets the password for the first time; rejected if already set.
 func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
+	if !enforceAuthRateLimit(w, r) {
+		return
+	}
+	pg, ok := s.authDataSource(w)
+	if !ok {
 		return
 	}
 	existing, _, err := pg.GetSetting(authPassKey)
@@ -169,6 +409,7 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 403, "Password has already been set")
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodyBytes)
 	var req struct {
 		Password string `json:"password"`
 	}
@@ -190,14 +431,15 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 	// Password hashing takes time and concurrent requests may win the race.
 	inserted, err := pg.InsertSettingIfAbsent(authPassKey, string(hash))
 	if err != nil {
-		writeErr(w, 500, "Failed to save: "+err.Error())
+		log.Printf("[auth] save initial password: %v", err)
+		writeErr(w, 500, "Failed to save password")
 		return
 	}
 	if !inserted {
 		writeErr(w, 403, "Password has already been set")
 		return
 	}
-	tok, err := signJWT(s.jwtKey)
+	tok, err := signJWTForVersion(s.jwtKey, s.currentTokenVersion())
 	if err != nil {
 		writeErr(w, 500, "Failed to generate token")
 		return
@@ -206,17 +448,17 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 }
 
 // POST /api/auth/change-password — changes the admin password. Requires a valid
-// token (this route is under /api/auth/* which requireAuth exempts, so the token
-// is validated here) AND the current password.
+// JWT AND the current password.
 func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	if !verifyJWT(extractToken(r), s.jwtKey) {
+	if !verifyJWTForVersion(extractToken(r), s.jwtKey, s.currentTokenVersion()) {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}
+	pg, ok := s.authDataSource(w)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodyBytes)
 	var req struct {
 		OldPassword string `json:"old_password"`
 		NewPassword string `json:"new_password"`
@@ -252,18 +494,24 @@ func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := pg.SetSetting(authPassKey, string(newHash)); err != nil {
-		writeErr(w, 500, "Failed to save: "+err.Error())
+		log.Printf("[auth] update password: %v", err)
+		writeErr(w, 500, "Failed to save password")
 		return
 	}
+	s.bumpTokenVersion(pg)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 // POST /api/auth/login — validates username/password and returns a JWT.
 func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
+	if !enforceAuthRateLimit(w, r) {
 		return
 	}
+	pg, ok := s.authDataSource(w)
+	if !ok {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodyBytes)
 	var req struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -289,7 +537,7 @@ func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 401, "Incorrect username or password")
 		return
 	}
-	tok, err := signJWT(s.jwtKey)
+	tok, err := signJWTForVersion(s.jwtKey, s.currentTokenVersion())
 	if err != nil {
 		writeErr(w, 500, "Failed to generate token")
 		return

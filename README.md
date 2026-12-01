@@ -37,42 +37,6 @@ whole purpose is to prove non-ASCII/GBK handling.
 
 ---
 
-## Screenshots
-
-> The screenshots below were captured before the IMTREX branding pass and may still show the
-> previous name or logo.
-
-| Dashboard (overview / token usage / activity stream) | Task list |
-| :---: | :---: |
-| ![Dashboard](screenshots/dashboard.png) | ![Tasks](screenshots/tasks.png) |
-
-| Task - execution trace (sessions / tool calls) | Exploration chain |
-| :---: | :---: |
-| ![Execution trace](screenshots/sessions.png) | ![Exploration chain](screenshots/graph.png) |
-
-| Findings | Assets |
-| :---: | :---: |
-| ![Findings](screenshots/findings.png) | ![Assets](screenshots/assets.png) |
-
-| Asset coverage graph (force-directed layout - tested nodes highlighted - collapsible nodes) |
-| :---: |
-| ![Asset coverage graph](screenshots/assets_test.png) |
-
-| Traffic recording | Human-in-the-loop chat |
-| :---: | :---: |
-| ![Traffic](screenshots/traffic.png) | ![Chat](screenshots/chat.png) |
-
-| Agent management | LLM configuration |
-| :---: | :---: |
-| ![Agent](screenshots/agents.png) | ![LLM](screenshots/llm.png) |
-
-| Interception approvals | Backend logs |
-| :---: | :---: |
-| ![Interception](screenshots/intercept.png) | ![Logs](screenshots/logs.png) |
-
-
----
-
 ## Approval record details
 
 The global "Approval records" page, the per-task "Interception approvals" view and the approval cards in chat can all be expanded to show full details. The presentation follows
@@ -94,9 +58,8 @@ Asset data can be synced straight from [ScopeSentry](https://github.com/Autumn-2
 > Requires a **PostgreSQL** database; exploration requires an **LLM** (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, which can also be configured in the UI).
 
 > Options 1-3 use the IMTREX image and release artifacts published by this repository. Building from
-> source remains available in **[Option 4 (Windows)](#option-4-build-on-windows)**,
-> **[Option 5 (Linux/macOS)](#option-5-build-a-single-binary-from-source-linux--macos)** and
-> **[Option 6 (your own Docker image)](#option-6-build-your-own-docker-image-local)**.
+> source remains available in **[Option 4 (Linux/macOS)](#option-4-build-a-single-binary-from-source-linux--macos)**
+> and **[Option 5 (your own Docker image)](#option-5-build-your-own-docker-image-local)**.
 
 ### Option 1: one-click install script (recommended)
 
@@ -129,77 +92,17 @@ For remote MCP you can pick `http` (Streamable HTTP) or `sse` (legacy SSE) in th
 
 ### Option 3: download a prebuilt binary (Releases)
 
-Download the zip for your platform from [Releases](https://github.com/RabbITCybErSeC/IMTREX/releases). Unpacking it gives you `imtrex` + `start.sh` (`start.bat` on Windows) + `skills/` + `config.example.json`:
+Download the zip for your platform from [Releases](https://github.com/RabbITCybErSeC/IMTREX/releases). Unpacking it gives you `imtrex` + `start.sh` + `skills/` + `config.example.json`:
 
 ```bash
 cp config.example.json config.json   # fill in the database connection
 ./start.sh                           # -> http://localhost:8787
 ```
 
-> Start with `start.sh` / `start.bat` rather than running `./imtrex` directly. It is a supervisor script: when the program exits, the exit code decides whether it is restarted, and **the [one-click update](#option-1-one-click-update-from-the-ui-recommended) in the UI relies on it to swap the binary**. If you run `./imtrex` directly, nothing restarts it after an update.
+> Start with `start.sh` rather than running `./imtrex` directly. It is a supervisor script: when the program exits, the exit code decides whether it is restarted, and **the [one-click update](#option-1-one-click-update-from-the-ui-recommended) in the UI relies on it to swap the binary**. If you run `./imtrex` directly, nothing restarts it after an update.
 > To keep it running in the background: `nohup ./start.sh >imtrex.log 2>&1 &`.
 
-### Option 4: build on Windows
-
-Produces a native `imtrex.exe` with the English frontend embedded. Requires **Go >= 1.26.3**,
-**Node >= 20**, **PostgreSQL** and **Git Bash** (shipped with Git for Windows).
-
-**In Git Bash:**
-
-```bash
-# 1) static export of the frontend  (~3-4 min)
-cd web && npm ci && npm run build:static && cd ..
-# 2) copy it into the embed directory
-mkdir -p server/webui && rm -rf server/webui/dist
-cp -r web/out server/webui/dist
-# 3) build  (~1 min, ~50 MB)
-CGO_ENABLED=0 go build -tags embedui -o imtrex.exe ./cmd/imtrex
-```
-
-**In PowerShell**, `npm run build:static` fails: the script is `NEXT_EXPORT=1 next build`, which is
-Unix env-var syntax. Set the variable separately instead:
-
-```powershell
-cd web
-npm ci
-$env:NEXT_EXPORT="1"; npx next build
-cd ..
-
-New-Item -ItemType Directory -Force server\webui | Out-Null
-Remove-Item -Recurse -Force server\webui\dist -ErrorAction SilentlyContinue
-Copy-Item -Recurse web\out server\webui\dist
-
-$env:CGO_ENABLED="0"
-go build -tags embedui -o imtrex.exe .\cmd\imtrex
-```
-
-Then start a database, point `config.json` at it and run `start.bat`:
-
-```bash
-docker run -d --name imtrex-pg -p 5433:5432 \
-  -e POSTGRES_USER=imtrex -e POSTGRES_PASSWORD=yourpass -e POSTGRES_DB=imtrex \
-  -v imtrex-pgdata:/var/lib/postgresql/data postgres:16-alpine
-
-cp config.example.json config.json   # fill in the password
-```
-
-```cmd
-start.bat
-```
-
--> **http://localhost:8787** (the first visit goes to `/setup` to set the admin password).
-
-> `config.example.json` defaults to port **5433**, which is why the `docker run` above maps 5433. Change
-> one or the other if your database listens on 5432. `IMTREX_PG_DSN` overrides the file entirely.
->
-> Run `start.bat`, not `imtrex.exe` directly: it is the supervisor the one-click update relies on to
-> restart the process and swap the binary. Extra flags pass straight through, e.g. `start.bat -addr :9000`.
->
-> A native Windows build has **no bundled recon toolchain** (no nmap, no Playwright/chromium, no
-> dnsutils) — the agent only gets whatever is already on your `PATH`. For the full toolchain, use
-> Option 6 instead.
-
-### Option 5: build a single binary from source (Linux / macOS)
+### Option 4: build a single binary from source (Linux / macOS)
 
 ```bash
 # 1) static export of the frontend
@@ -215,14 +118,14 @@ CGO_ENABLED=0 go build -tags embedui -o imtrex ./cmd/imtrex
 > time when it is missing. Without `-tags embedui` the binary builds fine but serves
 > *"the frontend is not embedded in this binary"* instead of the UI.
 
-### Option 6: build your own Docker image (local)
+### Option 5: build your own Docker image (local)
 
 Use a local image when modifying the toolchain. Unlike a native binary it keeps the image's recon
 toolchain (nmap, Playwright + chromium, dnsutils, whois, ...), which is what the agents reach for
 through `Bash`.
 
 The Dockerfile compiles nothing — it copies in a **Linux** binary you build first, so cross-compile
-it before `docker build` (this works from Git Bash on Windows too):
+it before `docker build`:
 
 ```bash
 cd web && npm ci && npm run build:static && cd ..
@@ -243,9 +146,9 @@ docker compose up -d
 > with buildx, upgrading, what ships in the image, and the common errors
 > (`exec format error`, `pattern all:webui/dist: no matching files found`).
 
-### Option 7: build cross-platform release archives
+### Option 6: build cross-platform release archives
 
-`build.sh` builds and embeds the frontend, strips debug information via the Go linker, and zips the release files. In release mode it produces zips for Linux amd64/arm64, macOS amd64/arm64 and Windows amd64 by default:
+`build.sh` builds and embeds the frontend, strips debug information via the Go linker, and zips the release files. In release mode it produces zips for Linux amd64/arm64 and macOS amd64/arm64 by default:
 
 ```bash
 ./build.sh --release
@@ -255,7 +158,7 @@ docker compose up -d
 UPX self-extracting binaries can be incompatible with some Linux kernels, virtualized environments or security policies, so UPX is off by default. Use `IMTREX_TARGETS` to customize the targets; once you have confirmed the target environment is compatible, pass `--upx` explicitly to shrink the binary further:
 
 ```bash
-IMTREX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
+IMTREX_TARGETS=linux/amd64,darwin/arm64 ./build.sh --release
 ./build.sh --target linux/amd64 --upx
 ```
 
@@ -269,7 +172,7 @@ IMTREX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
 
 On the **System settings** page (sidebar "System settings" -> `/system/settings`), the **Version and updates** card lets you check for and install new versions without logging into the server.
 
-After you click "Update": the release package for the current platform is downloaded -> checked against the release's `SHA256SUMS` -> the new binary is smoke-tested with `-h` -> staged as `imtrex.new` -> the program exits and `start.sh` / `start.bat` restarts it, completing the swap. The page waits for the new version to come up and then refreshes.
+After you click "Update": the release package for the current platform is downloaded -> checked against the release's `SHA256SUMS` -> the new binary is smoke-tested with `-h` -> staged as `imtrex.new` -> the program exits and `start.sh` restarts it, completing the swap. The page waits for the new version to come up and then refreshes.
 
 - **A failure never leaves a broken program behind**: if verification or the smoke test fails, the staged file is discarded and the current version keeps running; if the newly swapped-in version fails to start 3 times in a row, it automatically rolls back to `imtrex.old` (the failing binary is kept as `imtrex.failed` for diagnosis).
 - **You can roll back at any time**: the previous version is kept as `imtrex.old`, and the card has a "Roll back to the previous version" action. Note that the database schema is not rolled back.
@@ -318,15 +221,6 @@ cd web && npm ci && npm run build:static && cd ..
 cp -r web/out server/webui/dist
 CGO_ENABLED=0 go build -tags embedui -o imtrex ./cmd/imtrex
 # restart ./start.sh
-```
-
-On Windows, rebuild `imtrex.exe` the same way and restart `start.bat`:
-
-```bash
-git pull
-cd web && npm ci && npm run build:static && cd ..
-rm -rf server/webui/dist && cp -r web/out server/webui/dist
-CGO_ENABLED=0 go build -tags embedui -o imtrex.exe ./cmd/imtrex
 ```
 
 > Local rebuilds are for source changes. Standard upgrades use the IMTREX releases published by this
@@ -401,6 +295,18 @@ On first start, a newer backend seeds an editable "Finding retest" (`retester`) 
 In this version the history is viewed through the finding detail page and its sessions; it is not yet included in finding report exports or task archive bundles, and it is not automatically linked to traffic captures. Demo mode only generates clearly labelled simulated records and never contacts a real target.
 
 ### Running and testing locally
+
+Containerized development (automatically uses macOS native `container` on Darwin, or `docker` on Linux/other OS; override with `CONTAINER_CLI=docker`):
+
+```bash
+make development           # PostgreSQL (:5433) + Go backend (:8787/:8788) + Next.js (:5173)
+make development-backend   # restart only the Go backend container
+make development-frontend  # restart only the Next.js frontend container
+make development-logs      # show recent backend & frontend container logs
+make development-down      # stop and remove dev containers (keeps volumes)
+```
+
+Or run directly on the host:
 
 ```bash
 ./dev.sh    # backend (:8787) + traffic proxy (:8788) + frontend next dev (:5173) -> http://localhost:5173
@@ -580,18 +486,6 @@ flowchart TB
 ```
 
 The attack chain therefore keeps **progressing steadily, without repetition and without getting out of order**, even in an "event-driven, stateless session" environment - which is what lets IMTREX walk a multi-step exploitation chain on its own.
-
----
-
-## Community
-
-Follow the WeChat official account **SecSentry** by scanning the QR code, then send a direct message to the account to be added to the discussion group.
-
-<div align="center">
-
-<img src="screenshots/wx.png" alt="WeChat official account SecSentry" width="480" />
-
-</div>
 
 ---
 ## References

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -77,12 +78,13 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := filepath.Join(s.m.dir, sub, id, "uploads")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		writeErr(w, 500, "failed to create the directory: "+err.Error())
+		log.Printf("[chatupload] mkdir %s: %v", dir, err)
+		writeErr(w, 500, "failed to create the upload directory")
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxChatUpload)
 	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		writeErr(w, 400, "failed to parse the upload, or it exceeds the size limit: "+err.Error())
+		writeErr(w, 400, "failed to parse the upload, or it exceeds the size limit")
 		return
 	}
 	files := r.MultipartForm.File["file"]
@@ -90,6 +92,7 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "the uploaded file is missing (form field file)")
 		return
 	}
+	includeAbs := sub == "drafts"
 	out := make([]chatAttachment, 0, len(files))
 	for _, hdr := range files {
 		name := filepath.Base(hdr.Filename) // strip any path component
@@ -98,11 +101,16 @@ func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
 		}
 		dest := uniqueUploadPath(dir, name)
 		if err := saveUpload(hdr, dest); err != nil {
-			writeErr(w, 500, "failed to save: "+err.Error())
+			log.Printf("[chatupload] save %s: %v", dest, err)
+			writeErr(w, 500, "failed to save uploaded file")
 			return
 		}
 		base := filepath.Base(dest)
-		out = append(out, chatAttachment{Name: base, Path: "uploads/" + base, Size: hdr.Size, Abs: dest})
+		attachment := chatAttachment{Name: base, Path: "uploads/" + base, Size: hdr.Size}
+		if includeAbs {
+			attachment.Abs = dest
+		}
+		out = append(out, attachment)
 	}
 	writeJSON(w, 200, map[string]any{"attachments": out})
 }

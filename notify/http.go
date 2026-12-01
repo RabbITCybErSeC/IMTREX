@@ -57,14 +57,14 @@ func isBlockedDialIP(ip net.IP) bool {
 		ip.IsInterfaceLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast()
 }
 
-// blockInternalDial is the Control hook of the http.Transport dialer, checking the target address
+// BlockInternalDial is the Control hook of an http.Transport dialer, checking the target address
 // **when the connection is established**.
 //
 // Why it sits at the dial stage rather than only validating on save: this is the point where it
 // actually takes effect. It covers both ways around a save-time check -- DNS rebinding (resolving to a
 // public IP at validation time and an internal one at connection time) and redirects (we already
 // reject cross-host hops, but a same-host hop can still point the path elsewhere).
-func blockInternalDial(_, address string, _ syscall.RawConn) error {
+func BlockInternalDial(_, address string, _ syscall.RawConn) error {
 	if allowLocalTargets() {
 		return nil
 	}
@@ -82,6 +82,18 @@ func blockInternalDial(_, address string, _ syscall.RawConn) error {
 	return nil
 }
 
+// CheckSameHostRedirect limits redirects to 5 hops and rejects cross-host hops so credentials
+// attached to the initial request are never forwarded to an attacker-controlled redirect target.
+func CheckSameHostRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 5 {
+		return errors.New("too many redirects")
+	}
+	if len(via) > 0 && req.URL.Host != via[0].URL.Host {
+		return fmt.Errorf("refusing a cross-host redirect (%s -> %s)", via[0].URL.Host, req.URL.Host)
+	}
+	return nil
+}
+
 // notifyTransport adds only a dial guard on top of the default Transport.
 // Clone keeps all the default tuning (connection pool, HTTP/2, timeouts, proxy and so on), so adding one check does not change any other behaviour.
 var notifyTransport = func() *http.Transport {
@@ -90,7 +102,7 @@ var notifyTransport = func() *http.Transport {
 		return &http.Transport{}
 	}
 	clone := t.Clone()
-	clone.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: blockInternalDial}).DialContext
+	clone.DialContext = (&net.Dialer{Timeout: 10 * time.Second, Control: BlockInternalDial}).DialContext
 	return clone
 }()
 
@@ -106,17 +118,9 @@ var notifyTransport = func() *http.Transport {
 // (DingTalk's access_token, WeCom's key, Telegram's bot token) are **in the URL**, so following a
 // cross-host hop would hand the credential to the redirect target. Same-host hops (adding a trailing slash) are still allowed.
 var httpClient = &http.Client{
-	Timeout:   15 * time.Second,
-	Transport: notifyTransport,
-	CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("too many redirects")
-		}
-		if len(via) > 0 && req.URL.Host != via[0].URL.Host {
-			return fmt.Errorf("refusing a cross-host redirect (%s -> %s)", via[0].URL.Host, req.URL.Host)
-		}
-		return nil
-	},
+	Timeout:       15 * time.Second,
+	Transport:     notifyTransport,
+	CheckRedirect: CheckSameHostRedirect,
 }
 
 // respBodyLimit caps how much of the response body is read. A misbehaving peer can return something

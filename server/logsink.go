@@ -5,6 +5,8 @@ import (
 	"io"
 	"log"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -43,7 +45,16 @@ type logSinkT struct {
 	dbCh   chan dbWriteReq // buffered async channel; nil until SetDB is called
 }
 
-var logSink = &logSinkT{cap: 3000, subs: map[chan LogLine]struct{}{}, out: os.Stderr}
+type logPathPrefix struct {
+	dir         string
+	replacement string
+}
+
+var (
+	logSink                  = &logSinkT{cap: 3000, subs: map[chan LogLine]struct{}{}, out: os.Stderr}
+	logURLCredentialsPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@:]+:[^/\s@]*@)`)
+	logPathPrefixes          = detectLogPathPrefixes()
+)
 
 // StartLogCapture redirects the standard log package through the in-memory sink
 // (still writing to stderr). Call once at startup, as early as possible.
@@ -75,7 +86,7 @@ func (s *logSinkT) SetDB(ctx context.Context, pg *db.DB) {
 					TS:    l.CreatedAt.Format(time.RFC3339),
 					Level: l.Level,
 					Tag:   l.Tag,
-					Text:  l.Text,
+					Text:  sanitizeLogLine(l.Text),
 				})
 			}
 			// Prepend history before any in-memory startup logs already in ring.
@@ -201,6 +212,7 @@ func parseLog(line string) LogLine {
 	if len(msg) >= 20 && msg[4] == '/' && msg[7] == '/' && msg[10] == ' ' {
 		msg = strings.TrimSpace(msg[19:])
 	}
+	msg = sanitizeLogLine(msg)
 	tag := ""
 	if strings.HasPrefix(msg, "[") {
 		if i := strings.IndexByte(msg, ']'); i > 1 {
@@ -208,6 +220,35 @@ func parseLog(line string) LogLine {
 		}
 	}
 	return LogLine{TS: time.Now().Format(time.RFC3339), Level: levelOf(msg), Tag: tag, Text: msg}
+}
+
+func detectLogPathPrefixes() []logPathPrefix {
+	var prefixes []logPathPrefix
+	if workingDir, err := os.Getwd(); err == nil {
+		workingDir = filepath.Clean(workingDir)
+		if len(workingDir) > 1 {
+			prefixes = append(prefixes, logPathPrefix{dir: workingDir, replacement: "<app>"})
+		}
+	}
+	if homeDir, err := os.UserHomeDir(); err == nil {
+		homeDir = filepath.Clean(homeDir)
+		if len(homeDir) > 1 {
+			prefixes = append(prefixes, logPathPrefix{dir: homeDir, replacement: "~"})
+		}
+	}
+	// Replace the longer prefix first so a workspace inside home becomes <app>, not ~/...
+	if len(prefixes) == 2 && len(prefixes[1].dir) > len(prefixes[0].dir) {
+		prefixes[0], prefixes[1] = prefixes[1], prefixes[0]
+	}
+	return prefixes
+}
+
+func sanitizeLogLine(line string) string {
+	line = logURLCredentialsPattern.ReplaceAllString(line, "${1}***@")
+	for _, entry := range logPathPrefixes {
+		line = strings.ReplaceAll(line, entry.dir, entry.replacement)
+	}
+	return line
 }
 
 func levelOf(msg string) string {

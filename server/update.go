@@ -18,7 +18,7 @@ import (
 // and this only handles the authentication boundary, concurrency exclusion, progress broadcasting, and telling main "it is time to exit".
 //
 // The restart is not performed by this process: once the new version is staged, the process exits with selfupdate.ExitRestart
-// and the supervisor script (start.sh / start.bat, the ENTRYPOINT under Docker) starts it again.
+// and the supervisor script (start.sh, the ENTRYPOINT under Docker) starts it again.
 
 // restartCh is closed once an upgrade is ready or a rollback is complete, and main then exits with ExitRestart.
 var (

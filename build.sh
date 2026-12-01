@@ -35,18 +35,18 @@ Usage:
   ./build.sh --release               build and package every supported target
 
 Options:
-  --release              build the amd64/arm64 targets for Linux, macOS and Windows and produce zips
-  --target OS/ARCH       set a single target, e.g. windows/amd64
+  --release              build the amd64/arm64 targets for Linux and macOS and produce zips
+  --target OS/ARCH       set a single target, e.g. darwin/arm64
   --upx                  force UPX compression of the binary (may affect compatibility in some Linux environments)
   --no-compress          skip UPX; only strip via the Go linker and compress the zip
   --help                 show this help
 
 The multi-target list can be overridden with IMTREX_TARGETS, e.g.:
-  IMTREX_TARGETS=linux/amd64,windows/amd64 ./build.sh --release
+  IMTREX_TARGETS=linux/amd64,darwin/arm64 ./build.sh --release
 EOF
 }
 
-RELEASE_TARGETS_DEFAULT="linux/amd64,linux/arm64,darwin/amd64,darwin/arm64,windows/amd64"
+RELEASE_TARGETS_DEFAULT="linux/amd64,linux/arm64,darwin/amd64,darwin/arm64"
 IMTREX_RELEASE="${IMTREX_RELEASE:-0}"
 IMTREX_COMPRESS="${IMTREX_COMPRESS:-off}"
 IMTREX_PACKAGE="${IMTREX_PACKAGE:-0}"
@@ -175,13 +175,9 @@ package_binary() {
   cp "$binary" "$package_root/"
   # The supervisor start script is the official entry point: the one-click update in the UI relies
   # on it to restart the process after it exits. Running imtrex directly means it never comes back
-  # up after an update. Only the script matching the target OS is bundled.
-  if [ "$goos" = "windows" ]; then
-    cp start.bat "$package_root/"
-  else
-    cp start.sh "$package_root/"
-    chmod +x "$package_root/start.sh"
-  fi
+  # up after an update.
+  cp start.sh "$package_root/"
+  chmod +x "$package_root/start.sh"
   cp -R skills "$package_root/"
   cp config.example.json "$package_root/"
   if [ -f README.md ]; then cp README.md "$package_root/"; fi
@@ -199,12 +195,11 @@ build_target() {
   goos="${target%%/*}"
   goarch="${target##*/}"
   case "$goos" in
-    linux|darwin|windows) ;;
-    *) die "unsupported OS: $goos (supported: linux, darwin, windows)" ;;
+    linux|darwin) ;;
+    *) die "unsupported OS: $goos (supported: linux, darwin)" ;;
   esac
 
   binary_name="imtrex"
-  [ "$goos" = "windows" ] && binary_name="imtrex.exe"
   if [ -n "${IMTREX_OUTPUT:-}" ] && [ "$IMTREX_RELEASE" != "1" ]; then
     output="$IMTREX_OUTPUT"
   else

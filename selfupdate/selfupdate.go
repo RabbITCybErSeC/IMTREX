@@ -1,15 +1,14 @@
 // Package selfupdate implements IMTREX's one-click update from the UI: it fetches the new binary
 // from a GitHub Release, verifies it, stages it, and swaps it in atomically on the next start.
 //
-// Division of labour (see start.sh / start.bat):
+// Division of labour (see start.sh):
 //
 //	the start script = a dumb supervisor loop whose only job is "after the process exits, decide from the exit code whether to restart it"
 //	this package     = all the error-prone logic (download / SHA256 verification / smoke test / swap / rollback on failure)
 //
-// The swap lives in Go rather than in the script because the sha256 check and the smoke test would
-// have to be written twice for sh and bat (sha256sum / shasum / certutil), and that is exactly the
-// part that must never go wrong -- swap in a binary that cannot start and the supervisor will
-// faithfully restart it over and over, leaving the user to rescue the machine by hand.
+// The swap lives in Go rather than in the script because the sha256 check and smoke test are the
+// exact parts that must never go wrong -- swap in a binary that cannot start and the supervisor
+// will faithfully restart it over and over, leaving the user to rescue the machine by hand.
 //
 // A complete upgrade spans three process starts:
 //

@@ -137,7 +137,7 @@ func (c emailChannel) Send(ctx context.Context, cfg map[string]any, m Message) (
 // read primitive; the timing difference between "connection refused" and "timeout" could also be used
 // to probe ports. The dial stage is where it actually takes effect, and it covers DNS rebinding too.
 func emailDial(ctx context.Context, addr, host string, implicitTLS bool) (*smtp.Client, error) {
-	d := &net.Dialer{Timeout: emailDialTimeout, Control: blockInternalDial}
+	d := &net.Dialer{Timeout: emailDialTimeout, Control: BlockInternalDial}
 	var conn net.Conn
 	var err error
 	if implicitTLS {

@@ -26,29 +26,24 @@ web/next-env.d.ts
 
 # docs (upstream keeps this directory local-only; the files below are tracked by this fork)
 /docs/*
+!/docs/api-endpoints.md
 !/docs/translation-plan.md
 !/docs/vulnerability-traffic-evidence.md
 
 # os
 .DS_Store
-Thumbs.db
 
 # claude code local state
 .claude/
 
-# Single-binary artifact with the frontend embedded (imtrex.exe on Windows)
+# Single-binary artifact with the frontend embedded
 /imtrex
-/imtrex.exe
 # Intermediates the one-click update leaves next to the executable (staged file / backup / failed version / upgrade marker)
 /imtrex.new
 /imtrex.new.sha256
 /imtrex.old
 /imtrex.failed
 /imtrex.upgrade.json
-/imtrex.exe.new
-/imtrex.exe.new.sha256
-/imtrex.exe.old
-/imtrex.exe.failed
 /server/webui/dist/
 /dist/
 
@@ -69,3 +64,8 @@ docker-compose.override.yml
 /bench/
 /Dockerfile.bench
 /Dockerfile.bench.v2
+
+# Beads / Dolt files (added by bd init)
+.dolt/
+.beads-credential-key
+.beads/proxieddb/

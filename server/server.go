@@ -27,6 +27,7 @@ import (
 	"github.com/RabbITCybErSeC/IMTREX/intercept"
 	"github.com/RabbITCybErSeC/IMTREX/llmpool"
 	"github.com/RabbITCybErSeC/IMTREX/llmrec"
+	"github.com/RabbITCybErSeC/IMTREX/notify"
 	"github.com/RabbITCybErSeC/IMTREX/report"
 	"github.com/RabbITCybErSeC/IMTREX/traffic"
 )
@@ -942,13 +943,17 @@ func (s *Server) Handler() http.Handler {
 	root := http.NewServeMux()
 	root.Handle("/api/", api)
 	root.Handle("/", s.webuiHandler())
-	return root
+	return securityHeaders(root)
 }
 
 // --- handlers ---
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"ok": true, "service": "imtrex", "version": BuildVersion})
+	if len(s.jwtKey) > 0 && verifyJWTForVersion(extractToken(r), s.jwtKey, s.currentTokenVersion()) {
+		writeJSON(w, 200, map[string]any{"ok": true, "service": "imtrex", "version": BuildVersion})
+		return
+	}
+	writeJSON(w, 200, map[string]any{"ok": true})
 }
 
 func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
@@ -1298,7 +1303,7 @@ func (s *Server) getLLM(w http.ResponseWriter, r *http.Request) {
 		"provider":         s.llmCfg.Provider(),
 		"model":            s.llmCfg.Model,
 		"base_url":         s.llmCfg.BaseURL,
-		"proxy":            s.llmCfg.Proxy,
+		"proxy":            maskProxyURL(s.llmCfg.Proxy),
 		"key_set":          s.llmCfg.APIKey != "",
 		"rate_per_second":  s.llmCfg.RatePerSecond,
 		"rate_per_minute":  s.llmCfg.RatePerMinute,
@@ -1336,10 +1341,15 @@ func (s *Server) setLLM(w http.ResponseWriter, r *http.Request) {
 		}
 		cfg.ContextWindowK = k
 	}
+	s.cfgMu.Lock()
+	existingAPIKey := s.llmCfg.APIKey
+	existingProxy := s.llmCfg.Proxy
+	s.cfgMu.Unlock()
 	if cfg.APIKey == "" {
-		s.cfgMu.Lock()
-		cfg.APIKey = s.llmCfg.APIKey // keep existing key if not re-entered
-		s.cfgMu.Unlock()
+		cfg.APIKey = existingAPIKey // keep existing key if not re-entered
+	}
+	if cfg.Proxy != "" && isMaskedProxyURL(cfg.Proxy) && cfg.Proxy == maskProxyURL(existingProxy) {
+		cfg.Proxy = existingProxy
 	}
 	if cfg.APIKey == "" {
 		writeErr(w, 400, "api_key required")
@@ -1400,26 +1410,49 @@ func (s *Server) testLLM(w http.ResponseWriter, r *http.Request) {
 	// see TestConnection). An endpoint such as opencode zen that requires x-opencode-session returns a
 	// plain 400 without it, so the test path has to send it as well, or you get "chat works, the test 400s".
 	cfg.SessionHeaderKey = req.SessionHeaderKey
+	usingStoredKey := cfg.APIKey == ""
+	var storedBaseURL, storedProxy string
 	// API key resolution order: the form input > the key stored on the named profile > the key in the global configuration.
 	// A stored profile's key is never sent back to the browser, so the form is empty when testing a stored configuration and the key has to come from the DB.
 	// The session header name works the same way: when the form omits it, the stored profile's value is used.
-	if req.ProfileID != nil && (cfg.APIKey == "" || cfg.SessionHeaderKey == "") {
-		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
+	if req.ProfileID != nil && s.m != nil && s.m.pg != nil && (cfg.APIKey == "" || cfg.SessionHeaderKey == "") {
+		if profile, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && profile != nil {
 			if cfg.APIKey == "" {
-				cfg.APIKey = p.APIKey
+				cfg.APIKey = profile.APIKey
+				storedBaseURL = agent.ConfigFrom(req.Provider, "", profile.BaseURL, "", "").BaseURL
+				storedProxy = strings.TrimSpace(profile.Proxy)
 			}
 			if cfg.SessionHeaderKey == "" {
-				cfg.SessionHeaderKey = p.SessionHeaderKey
+				cfg.SessionHeaderKey = profile.SessionHeaderKey
 			}
 		}
 	}
 	if cfg.APIKey == "" {
 		s.cfgMu.Lock()
 		cfg.APIKey = s.llmCfg.APIKey
+		storedBaseURL = s.llmCfg.BaseURL
+		storedProxy = strings.TrimSpace(s.llmCfg.Proxy)
 		s.cfgMu.Unlock()
 	}
 	if cfg.APIKey == "" {
 		writeJSON(w, 200, map[string]any{"ok": false, "error": "no API key was provided"})
+		return
+	}
+	if usingStoredKey {
+		if cfg.Proxy != "" && isMaskedProxyURL(cfg.Proxy) && cfg.Proxy == maskProxyURL(storedProxy) {
+			cfg.Proxy = storedProxy
+		}
+		if (cfg.BaseURL != "" && cfg.BaseURL != storedBaseURL) || (cfg.Proxy != "" && cfg.Proxy != storedProxy) {
+			writeErr(w, http.StatusBadRequest, "cannot override base_url or proxy when reusing a stored API key")
+			return
+		}
+	}
+	if err := validateEgressURL(r.Context(), cfg.BaseURL, false); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid base_url: "+err.Error())
+		return
+	}
+	if err := validateEgressURL(r.Context(), cfg.Proxy, true); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid proxy: "+err.Error())
 		return
 	}
 	// The retry parameters are deliberately **not** carried into the connection test: the test has a hard
@@ -3308,8 +3341,8 @@ func (s *Server) settingsPayload() map[string]any {
 		"web_search_backend":       backend,
 		"brave_key_set":            strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
-		"web_search_proxy":         proxy,                       // the separate egress proxy (http/https/socks5), empty = a direct connection
-		"global_proxy":             s.m.GlobalProxy(),           // the global egress proxy (http/https/socks5) that all target traffic goes through, empty = a direct connection
+		"web_search_proxy":         maskProxyURL(proxy),                // the separate egress proxy (http/https/socks5), empty = a direct connection
+		"global_proxy":             maskProxyURL(s.m.GlobalProxy()),    // the global egress proxy (http/https/socks5) that all target traffic goes through, empty = a direct connection
 		"python_interpreter":       strings.TrimSpace(pyStored), // the value set by the user or automatically (empty = use runtime detection)
 		"workers":                  s.m.Workers(),               // the number of concurrent work agents (3 by default); it applies to tasks started afterwards
 		"task_concurrency_enabled": concOn,                      // the task concurrency cap switch (off by default)
@@ -3530,23 +3563,34 @@ func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
 		changed = true
 	}
 	if req.GlobalProxy != nil {
-		// Validation failure (bad scheme/host) is a client error, not a 500.
-		if err := s.m.SetGlobalProxy(*req.GlobalProxy); err != nil {
-			writeErr(w, 400, err.Error())
-			return
+		incomingProxy := strings.TrimSpace(*req.GlobalProxy)
+		existingProxy := s.m.GlobalProxy()
+		if incomingProxy == "" || !isMaskedProxyURL(incomingProxy) || incomingProxy != maskProxyURL(existingProxy) {
+			// Validation failure (bad scheme/host) is a client error, not a 500.
+			if err := s.m.SetGlobalProxy(*req.GlobalProxy); err != nil {
+				writeErr(w, 400, err.Error())
+				return
+			}
+			changed = true // capture-off egress is baked into agents at build time → rebuild
 		}
-		changed = true // capture-off egress is baked into agents at build time → rebuild
 	}
 	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.WebSearchProxy != nil {
 		// Fill unspecified fields from current state so a partial PUT doesn't reset them.
-		on, backend, _, _, _ := s.m.WebSearch()
+		on, backend, _, _, storedWebSearchProxy := s.m.WebSearch()
 		if req.WebSearchEnabled != nil {
 			on = *req.WebSearchEnabled
 		}
 		if req.WebSearchBackend != nil {
 			backend = *req.WebSearchBackend
 		}
-		if err := s.m.SetWebSearch(on, backend, req.BraveKey, req.TavilyKey, req.WebSearchProxy); err != nil {
+		webSearchProxy := req.WebSearchProxy
+		if webSearchProxy != nil {
+			incomingProxy := strings.TrimSpace(*webSearchProxy)
+			if incomingProxy != "" && isMaskedProxyURL(incomingProxy) && incomingProxy == maskProxyURL(storedWebSearchProxy) {
+				webSearchProxy = nil
+			}
+		}
+		if err := s.m.SetWebSearch(on, backend, req.BraveKey, req.TavilyKey, webSearchProxy); err != nil {
 			writeErr(w, 500, err.Error())
 			return
 		}
@@ -3584,13 +3628,17 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	_, backend, storedBraveKey, storedTavilyKey, _ := s.m.WebSearch()
+	_, backend, storedBraveKey, storedTavilyKey, storedProxy := s.m.WebSearch()
 	if strings.TrimSpace(req.Backend) != "" {
 		backend = req.Backend
 	}
+	storedProxy = strings.TrimSpace(storedProxy)
 	// Proxy is taken from the form as-is (empty = direct), so testing reflects exactly
 	// what's shown — including an intentional "clear proxy to test direct" before saving.
 	proxy := strings.TrimSpace(req.Proxy)
+	if proxy != "" && isMaskedProxyURL(proxy) && proxy == maskProxyURL(storedProxy) {
+		proxy = storedProxy
+	}
 	// API keys are secrets the form omits when already saved, so fall back to stored.
 	braveKey := storedBraveKey
 	if strings.TrimSpace(req.BraveKey) != "" {
@@ -3599,6 +3647,23 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	tavilyKey := storedTavilyKey
 	if strings.TrimSpace(req.TavilyKey) != "" {
 		tavilyKey = req.TavilyKey
+	}
+	usingStoredSecret := false
+	switch strings.ToLower(strings.TrimSpace(backend)) {
+	case "brave-free":
+		usingStoredSecret = strings.TrimSpace(req.BraveKey) == "" && strings.TrimSpace(storedBraveKey) != ""
+	case "tavily":
+		usingStoredSecret = strings.TrimSpace(req.TavilyKey) == "" && strings.TrimSpace(storedTavilyKey) != ""
+	case deepSeekWebSearchBackend:
+		usingStoredSecret = true
+	}
+	if usingStoredSecret && proxy != "" && proxy != storedProxy {
+		writeErr(w, http.StatusBadRequest, "cannot override proxy when reusing a stored API key")
+		return
+	}
+	if err := validateEgressURL(r.Context(), proxy, true); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid proxy: "+err.Error())
+		return
 	}
 	cfg := actool.WebSearchConfig{Backend: backend, BraveAPIKey: braveKey, TavilyAPIKey: tavilyKey, Proxy: proxy}
 	// Hard cap so a slow/blocked proxy can't hang the request.
@@ -3610,6 +3675,10 @@ func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
 	probeQuery := "test"
 	if strings.TrimSpace(backend) == deepSeekWebSearchBackend {
 		cfg.DeepSeekBaseURL, cfg.DeepSeekAPIKey, cfg.DeepSeekModel = s.m.deepSeekSearchCreds()
+		if err := validateEgressURL(r.Context(), cfg.DeepSeekBaseURL, false); err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid base_url: "+err.Error())
+			return
+		}
 		wall = 120 * time.Second
 		// The search terms are chosen by the model on DeepSeek's side, and something as vague as "test" would make it skip the search and answer directly.
 		probeQuery = "DeepSeek company official website"
@@ -3892,13 +3961,126 @@ func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
 
 // --- utils ---
 
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+const redactedProxyPassword = "***"
+
+func maskProxyURL(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.User == nil {
+		return trimmed
+	}
+	username := parsed.User.Username()
+	_, hasPassword := parsed.User.Password()
+	parsed.User = nil
+	// Format userinfo directly so "***" is not percent-encoded as "%2A%2A%2A" by url.Userinfo.String.
+	maskedUser := redactedProxyPassword
+	if hasPassword {
+		maskedUser = url.User(username).String() + ":" + redactedProxyPassword
+	}
+	prefix := parsed.Scheme + "://"
+	return prefix + maskedUser + "@" + strings.TrimPrefix(parsed.String(), prefix)
+}
+
+func isMaskedProxyURL(raw string) bool {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.User == nil {
+		return false
+	}
+	if password, hasPassword := parsed.User.Password(); hasPassword {
+		return password == redactedProxyPassword
+	}
+	return parsed.User.Username() == redactedProxyPassword
+}
+
+func validateEgressURL(ctx context.Context, rawURL string, allowSocks bool) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return nil
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Hostname() == "" {
+		return fmt.Errorf("malformed URL")
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	switch scheme {
+	case "http", "https":
+	case "socks5":
+		if !allowSocks {
+			return fmt.Errorf("unsupported URL scheme %q", parsed.Scheme)
+		}
+	default:
+		return fmt.Errorf("unsupported URL scheme %q", parsed.Scheme)
+	}
+	host := parsed.Hostname()
+	if ip := net.ParseIP(host); ip != nil {
+		return notify.BlockInternalDial("", net.JoinHostPort(ip.String(), "80"), nil)
+	}
+	lowerHost := strings.ToLower(host)
+	if lowerHost == "localhost" || strings.HasSuffix(lowerHost, ".localhost") {
+		return notify.BlockInternalDial("", net.JoinHostPort("127.0.0.1", "80"), nil)
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupIPAddr(lookupCtx, host)
+	if err != nil {
+		return nil
+	}
+	for _, addr := range addrs {
+		if dialErr := notify.BlockInternalDial("", net.JoinHostPort(addr.IP.String(), "80"), nil); dialErr != nil {
+			return dialErr
+		}
+	}
+	return nil
+}
+
+func isAllowedCORSOrigin(origin string) bool {
+	origin = strings.TrimSpace(origin)
+	if origin == "" {
+		return false
+	}
+	for _, allowed := range strings.Split(os.Getenv("IMTREX_CORS_ORIGINS"), ",") {
+		if strings.TrimSpace(allowed) == origin {
+			return true
+		}
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.User != nil || parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+		return false
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	return host == "localhost" || host == "127.0.0.1"
+}
+
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if isAllowedCORSOrigin(origin) {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Add("Vary", "Origin")
+		}
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
 		if r.Method == http.MethodOptions {
-			w.WriteHeader(204)
+			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		next.ServeHTTP(w, r)
