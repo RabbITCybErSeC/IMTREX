@@ -44,7 +44,6 @@ downloads them into `dist/amd64` and `dist/arm64` before building.
 | Go | >= 1.26.3 | see `go.mod` |
 | Node | >= 20 | Playwright requires it; the image installs 20.x itself |
 | Docker | with Compose v2 | `docker compose version` must work |
-| Git Bash | Windows only | the npm script uses Unix env-var syntax |
 
 ---
 
@@ -66,18 +65,8 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embedui -o dist/amd64/imtre
 docker build -t imtrex-en:latest .
 ```
 
-On **Windows** run exactly the same commands in **Git Bash**. In PowerShell, step 1 fails —
-`npm run build:static` is `NEXT_EXPORT=1 next build`, which is Unix syntax. Use this instead and keep
-the rest identical:
-
-```powershell
-cd web; npm ci; $env:NEXT_EXPORT="1"; npx next build; cd ..
-$env:CGO_ENABLED="0"; $env:GOOS="linux"; $env:GOARCH="amd64"
-go build -tags embedui -o dist/amd64/imtrex ./cmd/imtrex
-```
-
-> `GOOS=linux` is not optional. The image copies a Linux ELF binary; building without it on Windows
-> produces a PE executable and the container exits immediately with `exec format error`.
+> `GOOS=linux` is not optional. The image copies a Linux ELF binary; building without it on macOS
+> produces a Mach-O binary and the container exits immediately with `exec format error`.
 
 ---
 

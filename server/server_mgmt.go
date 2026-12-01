@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,10 +24,11 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/skill"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/skill"
+	"github.com/RabbITCybErSeC/IMTREX/notify"
 )
 
 // validSkillName checks the agentskills.io name constraints, widened so a skill can
@@ -844,20 +846,100 @@ func (s *Server) pgResetTool(w http.ResponseWriter, r *http.Request) {
 
 // ---------- mcp ----------
 
+var sensitiveEnvSubstrings = []string{
+	"auth", "token", "secret", "key", "pass", "cookie", "credential", "bearer",
+}
+
+func isSensitiveEnvEntry(key, value string) bool {
+	if value == "" {
+		return false
+	}
+	lowerKey := strings.ToLower(key)
+	for _, needle := range sensitiveEnvSubstrings {
+		if strings.Contains(lowerKey, needle) {
+			return true
+		}
+	}
+	lowerVal := strings.ToLower(strings.TrimSpace(value))
+	return strings.HasPrefix(lowerVal, "bearer ") || strings.HasPrefix(lowerVal, "basic ")
+}
+
+func maskMCPEnv(raw json.RawMessage) json.RawMessage {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return raw
+	}
+	var env map[string]string
+	if err := json.Unmarshal(raw, &env); err != nil || len(env) == 0 {
+		return raw
+	}
+	masked := make(map[string]string, len(env))
+	for key, value := range env {
+		if isSensitiveEnvEntry(key, value) {
+			masked[key] = notify.MaskedValue(value)
+		} else {
+			masked[key] = value
+		}
+	}
+	encoded, err := json.Marshal(masked)
+	if err != nil {
+		return json.RawMessage("{}")
+	}
+	return encoded
+}
+
+// mergeMCPEnv restores stored env values for any incoming key that still holds
+// a masked placeholder so UI edits do not overwrite real secrets.
+func mergeMCPEnv(stored, incoming json.RawMessage) json.RawMessage {
+	var incomingMap map[string]string
+	if err := json.Unmarshal(incoming, &incomingMap); err != nil || len(incomingMap) == 0 {
+		return incoming
+	}
+	hasMasked := false
+	for _, value := range incomingMap {
+		if notify.IsMasked(value) {
+			hasMasked = true
+			break
+		}
+	}
+	if !hasMasked {
+		return incoming
+	}
+	var storedMap map[string]string
+	_ = json.Unmarshal(stored, &storedMap)
+	for key, value := range incomingMap {
+		if !notify.IsMasked(value) {
+			continue
+		}
+		if orig, ok := storedMap[key]; ok {
+			incomingMap[key] = orig
+		} else {
+			delete(incomingMap, key)
+		}
+	}
+	encoded, err := json.Marshal(incomingMap)
+	if err != nil {
+		return incoming
+	}
+	return encoded
+}
+
 func (s *Server) pgListMCP(w http.ResponseWriter, r *http.Request) {
 	pg := s.pg(w)
 	if pg == nil {
 		return
 	}
-	ms, err := pg.ListMCP()
+	servers, err := pg.ListMCP()
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
 	}
-	if ms == nil {
-		ms = []*db.MCPServer{}
+	masked := make([]db.MCPServer, 0, len(servers))
+	for _, srv := range servers {
+		copyServer := *srv
+		copyServer.Env = maskMCPEnv(srv.Env)
+		masked = append(masked, copyServer)
 	}
-	writeJSON(w, 200, map[string]any{"servers": ms})
+	writeJSON(w, 200, map[string]any{"servers": masked})
 }
 
 func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
@@ -865,13 +947,26 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 	if pg == nil {
 		return
 	}
-	var m db.MCPServer
-	if err := decode(r, &m); err != nil {
+	var serverCfg db.MCPServer
+	if err := decode(r, &serverCfg); err != nil {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	isNew := m.ID == 0
-	id, err := pg.SaveMCP(&m)
+	isNew := serverCfg.ID == 0
+	if !isNew {
+		existingList, err := pg.ListMCP()
+		if err != nil {
+			writeErr(w, 500, err.Error())
+			return
+		}
+		for _, existing := range existingList {
+			if existing.ID == serverCfg.ID {
+				serverCfg.Env = mergeMCPEnv(existing.Env, serverCfg.Env)
+				break
+			}
+		}
+	}
+	id, err := pg.SaveMCP(&serverCfg)
 	if err != nil {
 		writeErr(w, 500, err.Error())
 		return
@@ -879,11 +974,11 @@ func (s *Server) pgSaveMCP(w http.ResponseWriter, r *http.Request) {
 	// On initial add, auto-discover + cache the tool list so the UI shows it right
 	// away (bounded so a slow/broken server can't hang the request). Skipped on
 	// plain updates (e.g. enable toggles) to avoid re-spawning the server each time.
-	if isNew && m.Enabled {
-		m.ID = id
+	if isNew && serverCfg.Enabled {
+		serverCfg.ID = id
 		ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
-		if derr := s.discoverAndCacheMCP(ctx, &m); derr != nil {
-			log.Printf("[mcp] tool discovery failed after adding %s: %v", m.Name, derr)
+		if derr := s.discoverAndCacheMCP(ctx, &serverCfg); derr != nil {
+			log.Printf("[mcp] tool discovery failed after adding %s: %v", serverCfg.Name, derr)
 		}
 		cancel()
 	}
@@ -1467,7 +1562,8 @@ func (s *Server) fsDeleteSkill(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.RemoveAll(filepath.Join(s.skillDir, name)); err != nil {
-		writeErr(w, 500, err.Error())
+		log.Printf("[skills] delete skill %s: %v", name, err)
+		writeErr(w, 500, "failed to delete skill")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"deleted": name})
@@ -1539,22 +1635,105 @@ func skillRelPath(file string) (string, string) {
 	return clean, ""
 }
 
-// walkSkillFiles returns all files under root (relative to root), sorted,
-// including files in subdirectories (scripts/, references/, assets/, etc.).
+// maxSkillFileWrite caps JSON request bodies on skill file writes.
+const maxSkillFileWrite = 2 << 20
+
+// resolveSkillRoot validates skillName and verifies the skill directory does not
+// escape s.skillDir via symlinks.
+func (s *Server) resolveSkillRoot(skillName string) (string, string, string) {
+	if !validSkillName(skillName) {
+		return "", "", "invalid skill name"
+	}
+	baseDir := filepath.Clean(s.skillDir)
+	evalBase, err := filepath.EvalSymlinks(baseDir)
+	if err != nil {
+		evalBase = baseDir
+	}
+	skillRoot := filepath.Clean(filepath.Join(baseDir, skillName))
+	if !isWithinDir(skillRoot, baseDir) {
+		return "", "", "invalid skill name"
+	}
+	if _, lerr := os.Lstat(skillRoot); lerr == nil {
+		resolved, rerr := filepath.EvalSymlinks(skillRoot)
+		if rerr != nil || !isWithinDir(resolved, evalBase) {
+			return "", "", "invalid path"
+		}
+		return skillRoot, resolved, ""
+	}
+	return skillRoot, filepath.Join(evalBase, skillName), ""
+}
+
+// resolveSkillPath validates skillName + rel and ensures the target (and its
+// nearest existing ancestor for writes/mkdirs) stays confined under evalSkillRoot.
+func (s *Server) resolveSkillPath(skillName, rel string) (string, string) {
+	skillRoot, evalSkillRoot, errMsg := s.resolveSkillRoot(skillName)
+	if errMsg != "" {
+		return "", errMsg
+	}
+	cleanRel, errMsg := skillRelPath(rel)
+	if errMsg != "" {
+		return "", errMsg
+	}
+	fullPath := filepath.Clean(filepath.Join(skillRoot, cleanRel))
+	if !isWithinDir(fullPath, skillRoot) {
+		return "", "invalid path"
+	}
+	// Reject symlinks resolving outside the skill root, including dangling symlinks.
+	if info, lerr := os.Lstat(fullPath); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		resolved, rerr := filepath.EvalSymlinks(fullPath)
+		if rerr != nil || !isWithinDir(resolved, evalSkillRoot) {
+			return "", "invalid path"
+		}
+		return fullPath, ""
+	}
+	// If the skill directory itself does not exist, let the caller return 404.
+	if _, serr := os.Lstat(skillRoot); os.IsNotExist(serr) {
+		return fullPath, ""
+	}
+	// Walk up to the nearest existing ancestor so writes/mkdirs through symlinked parents stay confined.
+	probe := fullPath
+	for {
+		if _, serr := os.Lstat(probe); serr == nil {
+			resolved, rerr := filepath.EvalSymlinks(probe)
+			if rerr != nil || !isWithinDir(resolved, evalSkillRoot) {
+				return "", "invalid path"
+			}
+			break
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "", "invalid path"
+		}
+		probe = parent
+	}
+	return fullPath, ""
+}
+
 // walkSkillFiles returns all entries under root relative to root.
 // Directories are included with a trailing "/" so the frontend can distinguish
-// them from files and render empty folders in the tree.
+// them from files and render empty folders in the tree. Symlinks pointing outside
+// the skill root (or dangling) are skipped.
 func walkSkillFiles(root string) ([]string, error) {
+	evalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		evalRoot = filepath.Clean(root)
+	}
 	var entries []string
-	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(entryPath string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return nil // skip unreadable entries
 		}
-		rel, relErr := filepath.Rel(root, path)
+		rel, relErr := filepath.Rel(root, entryPath)
 		if relErr != nil || rel == "." {
 			return nil
 		}
-		if d.IsDir() {
+		if entry.Type()&os.ModeSymlink != 0 {
+			resolved, rerr := filepath.EvalSymlinks(entryPath)
+			if rerr != nil || !isWithinDir(resolved, evalRoot) {
+				return nil
+			}
+		}
+		if entry.IsDir() {
 			entries = append(entries, rel+"/")
 		} else {
 			entries = append(entries, rel)
@@ -1566,18 +1745,19 @@ func walkSkillFiles(root string) ([]string, error) {
 
 func (s *Server) fsListFiles(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !validSkillName(name) {
-		writeErr(w, 400, "invalid skill name")
+	dirPath, _, errMsg := s.resolveSkillRoot(name)
+	if errMsg != "" {
+		writeErr(w, 400, errMsg)
 		return
 	}
-	dirPath := filepath.Join(s.skillDir, name)
 	if _, err := os.Stat(dirPath); os.IsNotExist(err) {
 		writeErr(w, 404, "skill not found")
 		return
 	}
 	files, err := walkSkillFiles(dirPath)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		log.Printf("[skills] list files %s: %v", name, err)
+		writeErr(w, 500, "failed to list skill files")
 		return
 	}
 	if files == nil {
@@ -1588,43 +1768,38 @@ func (s *Server) fsListFiles(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) fsReadFile(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !validSkillName(name) {
-		writeErr(w, 400, "invalid skill name")
-		return
-	}
-	file, errMsg := skillRelPath(r.PathValue("file"))
+	fullPath, errMsg := s.resolveSkillPath(name, r.PathValue("file"))
 	if errMsg != "" {
 		writeErr(w, 400, errMsg)
 		return
 	}
-	data, err := os.ReadFile(filepath.Join(s.skillDir, name, file))
+	file, _ := filepath.Rel(filepath.Join(s.skillDir, name), fullPath)
+	data, err := os.ReadFile(fullPath)
 	if os.IsNotExist(err) {
 		writeErr(w, 404, "file not found")
 		return
 	}
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		log.Printf("[skills] read file %s/%s: %v", name, file, err)
+		writeErr(w, 500, "failed to read skill file")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"content": string(data), "file": file})
+	writeJSON(w, 200, map[string]any{"content": string(data), "file": filepath.ToSlash(file)})
 }
 
 func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !validSkillName(name) {
-		writeErr(w, 400, "invalid skill name")
-		return
-	}
-	file, errMsg := skillRelPath(r.PathValue("file"))
+	fullPath, errMsg := s.resolveSkillPath(name, r.PathValue("file"))
 	if errMsg != "" {
 		writeErr(w, 400, errMsg)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxSkillFileWrite)
 	var body struct {
 		Content string `json:"content"`
 	}
 	if err := decode(r, &body); err != nil {
-		writeErr(w, 400, err.Error())
+		writeErr(w, 400, "invalid request body")
 		return
 	}
 	skillPath := filepath.Join(s.skillDir, name)
@@ -1632,14 +1807,15 @@ func (s *Server) fsWriteFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 404, "skill not found")
 		return
 	}
-	fullPath := filepath.Join(skillPath, file)
 	// create parent subdirectory if needed (e.g. scripts/, references/, assets/)
 	if err := os.MkdirAll(filepath.Dir(fullPath), 0o755); err != nil {
-		writeErr(w, 500, err.Error())
+		log.Printf("[skills] mkdir %s: %v", name, err)
+		writeErr(w, 500, "failed to create skill directory")
 		return
 	}
 	if err := os.WriteFile(fullPath, []byte(body.Content), 0o644); err != nil {
-		writeErr(w, 500, err.Error())
+		log.Printf("[skills] write file %s: %v", name, err)
+		writeErr(w, 500, "failed to write skill file")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -1658,44 +1834,43 @@ func (s *Server) fsCreateDir(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
-	dir, errMsg := skillRelPath(body.Path)
+	fullPath, errMsg := s.resolveSkillPath(name, body.Path)
 	if errMsg != "" {
 		writeErr(w, 400, errMsg)
 		return
 	}
+	dir, _ := filepath.Rel(filepath.Join(s.skillDir, name), fullPath)
 	skillPath := filepath.Join(s.skillDir, name)
 	if _, err := os.Stat(skillPath); os.IsNotExist(err) {
 		writeErr(w, 404, "skill not found")
 		return
 	}
-	if err := os.MkdirAll(filepath.Join(skillPath, dir), 0o755); err != nil {
-		writeErr(w, 500, err.Error())
+	if err := os.MkdirAll(fullPath, 0o755); err != nil {
+		log.Printf("[skills] create dir %s/%s: %v", name, dir, err)
+		writeErr(w, 500, "failed to create skill directory")
 		return
 	}
-	writeJSON(w, 201, map[string]any{"dir": dir})
+	writeJSON(w, 201, map[string]any{"dir": filepath.ToSlash(dir)})
 }
 
 func (s *Server) fsDeletePath(w http.ResponseWriter, r *http.Request) {
 	name := r.PathValue("name")
-	if !validSkillName(name) {
-		writeErr(w, 400, "invalid skill name")
-		return
-	}
-	file, errMsg := skillRelPath(r.PathValue("file"))
+	fullPath, errMsg := s.resolveSkillPath(name, r.PathValue("file"))
 	if errMsg != "" {
 		writeErr(w, 400, errMsg)
 		return
 	}
-	fullPath := filepath.Join(s.skillDir, name, file)
-	if _, err := os.Stat(fullPath); os.IsNotExist(err) {
+	file, _ := filepath.Rel(filepath.Join(s.skillDir, name), fullPath)
+	if _, err := os.Lstat(fullPath); os.IsNotExist(err) {
 		writeErr(w, 404, "not found")
 		return
 	}
 	if err := os.RemoveAll(fullPath); err != nil {
-		writeErr(w, 500, err.Error())
+		log.Printf("[skills] delete path %s/%s: %v", name, file, err)
+		writeErr(w, 500, "failed to delete skill path")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"deleted": file})
+	writeJSON(w, 200, map[string]any{"deleted": filepath.ToSlash(file)})
 }
 
 // ---------- skill visibility ----------
@@ -1817,6 +1992,14 @@ func (s *Server) pgSaveProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Format != "openai" || p.MaxTokensField != llm.MaxTokensFieldCompletion {
 		p.MaxTokensField = ""
+	}
+	if p.ID > 0 && strings.Contains(p.Proxy, "***@") {
+		existing, err := pg.ProfileByID(p.ID)
+		if err != nil || existing == nil || !proxyMatchesRedacted(p.Proxy, existing.Proxy) {
+			writeErr(w, 400, "proxy URL contains a redacted placeholder that does not match the stored proxy")
+			return
+		}
+		p.Proxy = existing.Proxy
 	}
 	id, err := pg.SaveProfile(&p)
 	if err != nil {
@@ -1972,6 +2155,22 @@ func (s *Server) pgLLMPoolReset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, s.llmPoolStatus())
 }
 
+// proxyMatchesRedacted reports whether an incoming proxy containing "***@" refers
+// to the same scheme/host/path as the stored proxy so redacted UI echoes can be preserved.
+func proxyMatchesRedacted(incoming, stored string) bool {
+	if !strings.Contains(incoming, "***@") || strings.TrimSpace(stored) == "" {
+		return false
+	}
+	inURL, errIn := url.Parse(strings.TrimSpace(incoming))
+	storedURL, errStored := url.Parse(strings.TrimSpace(stored))
+	if errIn != nil || errStored != nil || inURL.Host == "" {
+		return false
+	}
+	return strings.EqualFold(inURL.Scheme, storedURL.Scheme) &&
+		strings.EqualFold(inURL.Host, storedURL.Host) &&
+		inURL.Path == storedURL.Path
+}
+
 // pgListModels fetches available models from the provider's API endpoint.
 // Supports OpenAI-format (GET /models) and Anthropic-format (GET /v1/models); for
 // Anthropic-compatible third parties (e.g. DeepSeek) whose model list lives only on
@@ -1988,11 +2187,34 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, err.Error())
 		return
 	}
+	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
+	proxyRaw := strings.TrimSpace(req.Proxy)
+
 	// Resolve API key: form input > profile stored key.
+	// When using a stored profile key, disallow overriding base_url or proxy so the
+	// stored credential cannot be redirected to an attacker-controlled host.
 	apiKey := strings.TrimSpace(req.APIKey)
-	if apiKey == "" && req.ProfileID != nil {
-		if p, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && p != nil {
-			apiKey = p.APIKey
+	if apiKey == "" && req.ProfileID != nil && s.m != nil && s.m.pg != nil {
+		if profile, err := s.m.pg.ProfileByID(*req.ProfileID); err == nil && profile != nil {
+			storedBase := strings.TrimRight(strings.TrimSpace(profile.BaseURL), "/")
+			if baseURL == "" {
+				baseURL = storedBase
+			} else if baseURL != storedBase {
+				writeErr(w, 400, "cannot override base_url when using a stored profile API key")
+				return
+			}
+			storedProxy := strings.TrimSpace(profile.Proxy)
+			if proxyRaw == "" {
+				proxyRaw = storedProxy
+			} else if proxyRaw != storedProxy {
+				if proxyMatchesRedacted(proxyRaw, storedProxy) {
+					proxyRaw = storedProxy
+				} else {
+					writeErr(w, 400, "cannot override proxy when using a stored profile API key")
+					return
+				}
+			}
+			apiKey = profile.APIKey
 		}
 	}
 	if apiKey == "" {
@@ -2000,7 +2222,6 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	baseURL := strings.TrimRight(strings.TrimSpace(req.BaseURL), "/")
 	provider := strings.TrimSpace(req.Provider)
 
 	// Candidate endpoints to try in order. Some Anthropic-compatible providers
@@ -2049,14 +2270,35 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Build HTTP client with optional proxy.
-	transport := &http.Transport{}
-	if p := strings.TrimSpace(req.Proxy); p != "" {
-		if pu, err := url.Parse(p); err == nil {
-			transport.Proxy = http.ProxyURL(pu)
+	for _, cand := range candidates {
+		parsedURL, err := url.Parse(cand.url)
+		if err != nil || (parsedURL.Scheme != "http" && parsedURL.Scheme != "https") || parsedURL.Host == "" {
+			writeErr(w, 400, "invalid base_url: only http and https URLs are allowed")
+			return
 		}
 	}
-	client := &http.Client{Transport: transport, Timeout: 30 * time.Second}
+
+	// Build HTTP client with SSRF dial guard, same-host redirect policy, and optional proxy.
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout: 10 * time.Second,
+			Control: notify.BlockInternalDial,
+		}).DialContext,
+	}
+	if proxyRaw != "" {
+		proxyURL, err := url.Parse(proxyRaw)
+		if err != nil || proxyURL.Host == "" ||
+			(proxyURL.Scheme != "http" && proxyURL.Scheme != "https" && proxyURL.Scheme != "socks5" && proxyURL.Scheme != "socks5h") {
+			writeErr(w, 400, "invalid proxy URL")
+			return
+		}
+		transport.Proxy = http.ProxyURL(proxyURL)
+	}
+	client := &http.Client{
+		Transport:     transport,
+		Timeout:       30 * time.Second,
+		CheckRedirect: notify.CheckSameHostRedirect,
+	}
 
 	// Try each candidate; return the first that yields a non-empty model list.
 	var lastErr string
@@ -2064,19 +2306,24 @@ func (s *Server) pgListModels(w http.ResponseWriter, r *http.Request) {
 	for _, c := range candidates {
 		httpReq, err := http.NewRequestWithContext(r.Context(), http.MethodGet, c.url, nil)
 		if err != nil {
-			lastErr = "failed to build the request: " + err.Error()
+			lastErr = "failed to build the request: " + notify.OneLine(err.Error(), 200)
 			continue
 		}
 		httpReq.Header = c.hdr
 		resp, err := client.Do(httpReq)
 		if err != nil {
-			lastErr = "the request failed: " + err.Error()
+			lastErr = "the request failed: " + notify.OneLine(err.Error(), 200)
 			continue
 		}
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 		resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			lastErr = fmt.Sprintf("the API returned %d: %s", resp.StatusCode, string(body[:min(len(body), 512)]))
+			snippet := notify.OneLine(string(body), 160)
+			if snippet != "" {
+				lastErr = fmt.Sprintf("the API returned %d: %s", resp.StatusCode, snippet)
+			} else {
+				lastErr = fmt.Sprintf("the API returned %d", resp.StatusCode)
+			}
 			continue
 		}
 		// Both OpenAI and Anthropic return {"data": [{"id": "..."},...]}.

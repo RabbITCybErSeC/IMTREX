@@ -13,10 +13,10 @@
 #   other  crash                         -> rerun after a backoff (1->2->4... capped at 60 seconds)
 #
 # Downloading, SHA256 verification and swapping the binary are deliberately not done here: that
-# logic would have to be written twice (sh and bat), and it is exactly the part that must never go
-# wrong -- once a binary that cannot start is swapped in, this script would faithfully restart it
-# over and over and the user would have to rescue the machine by hand. So verification and swapping
-# all live in Go (the selfupdate package) and are done by imtrex itself at startup; this script stays dumb.
+# logic is the exact part that must never go wrong -- once a binary that cannot start is swapped
+# in, this script would faithfully restart it over and over and the user would have to rescue the
+# machine by hand. So verification and swapping all live in Go (the selfupdate package) and are
+# done by imtrex itself at startup; this script stays dumb.
 set -u
 
 cd "$(dirname "$0")" || exit 1

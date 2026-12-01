@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"io"
+	"log"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -15,24 +16,64 @@ import (
 
 // Workspace file manager — browse / view / edit / download / upload / delete the
 // shared work dir (s.m.dir), where all agents write their artifacts. Every path is
-// confined to the work dir root (traversal via ".." is neutralised). All routes sit
-// behind requireAuth (see Handler()).
+// confined to the work dir root (traversal via ".." and symlinks is neutralised)
+// and internal CA material under traffic/_ca is excluded.
 
 const (
 	maxWorkspaceRead   = 2 << 20   // 2 MiB: files bigger than this aren't inlined for view/edit (download instead)
+	maxWorkspaceWrite  = 4 << 20   // 4 MiB: JSON body cap for inline text edits
 	maxWorkspaceUpload = 512 << 20 // 512 MiB per upload request
 )
 
+func isProtectedWorkspacePath(clean string) bool {
+	return clean == "/traffic/_ca" || strings.HasPrefix(clean, "/traffic/_ca/")
+}
+
+func isWithinDir(target, base string) bool {
+	return target == base || strings.HasPrefix(target, base+string(os.PathSeparator))
+}
+
 // wsResolve maps a user-supplied relative path to an absolute path INSIDE the work
-// dir. It returns ok=false if the path would escape the root. filepath.Clean on a
-// rooted copy collapses any ".." so nothing can climb above the root.
+// dir. It blocks lexical traversal, symlink escapes outside base, and internal CA files.
 func (s *Server) wsResolve(rel string) (string, bool) {
 	base := filepath.Clean(s.m.dir)
 	rel = strings.TrimPrefix(strings.TrimSpace(rel), "/")
 	clean := filepath.Clean("/" + rel) // e.g. "/a/../../etc" → "/etc" (still rooted at "/")
-	abs := filepath.Clean(filepath.Join(base, clean))
-	if abs != base && !strings.HasPrefix(abs, base+string(os.PathSeparator)) {
+	if isProtectedWorkspacePath(clean) {
 		return "", false
+	}
+	abs := filepath.Clean(filepath.Join(base, clean))
+	if !isWithinDir(abs, base) {
+		return "", false
+	}
+
+	evalBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		evalBase = base
+	}
+	// Reject symlinks that resolve outside the workspace root (including dangling symlinks).
+	if info, lerr := os.Lstat(abs); lerr == nil && info.Mode()&os.ModeSymlink != 0 {
+		resolved, rerr := filepath.EvalSymlinks(abs)
+		if rerr != nil || !isWithinDir(resolved, evalBase) {
+			return "", false
+		}
+		return abs, true
+	}
+	// Walk up to the nearest existing ancestor so writes/mkdirs through symlinked parents stay confined.
+	probe := abs
+	for {
+		if _, serr := os.Lstat(probe); serr == nil {
+			resolved, rerr := filepath.EvalSymlinks(probe)
+			if rerr != nil || !isWithinDir(resolved, evalBase) {
+				return "", false
+			}
+			break
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			return "", false
+		}
+		probe = parent
 	}
 	return abs, true
 }
@@ -73,18 +114,23 @@ func (s *Server) wsList(w http.ResponseWriter, r *http.Request) {
 	}
 	ents, err := os.ReadDir(abs)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		log.Printf("[workspace] read dir %s: %v", abs, err)
+		writeErr(w, 500, "failed to read directory")
 		return
 	}
 	out := make([]wsEntry, 0, len(ents))
 	for _, e := range ents {
+		relPath := s.wsRel(filepath.Join(abs, e.Name()))
+		if isProtectedWorkspacePath("/" + relPath) {
+			continue
+		}
 		info, err := e.Info()
 		if err != nil {
 			continue
 		}
 		out = append(out, wsEntry{
 			Name:  e.Name(),
-			Path:  s.wsRel(filepath.Join(abs, e.Name())),
+			Path:  relPath,
 			Dir:   e.IsDir(),
 			Size:  info.Size(),
 			MTime: info.ModTime().UnixMilli(),
@@ -123,7 +169,8 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 	}
 	data, err := os.ReadFile(abs)
 	if err != nil {
-		writeErr(w, 500, err.Error())
+		log.Printf("[workspace] read file %s: %v", abs, err)
+		writeErr(w, 500, "failed to read file")
 		return
 	}
 	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
@@ -135,12 +182,13 @@ func (s *Server) wsRead(w http.ResponseWriter, r *http.Request) {
 
 // POST /api/workspace/write  {path, content} — create/overwrite a text file.
 func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxWorkspaceWrite)
 	var req struct {
 		Path    string `json:"path"`
 		Content string `json:"content"`
 	}
 	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, err.Error())
+		writeErr(w, 400, "invalid request body")
 		return
 	}
 	abs, ok := s.wsResolve(req.Path)
@@ -153,11 +201,13 @@ func (s *Server) wsWrite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
-		writeErr(w, 500, err.Error())
+		log.Printf("[workspace] mkdir %s: %v", filepath.Dir(abs), err)
+		writeErr(w, 500, "failed to create parent directory")
 		return
 	}
 	if err := os.WriteFile(abs, []byte(req.Content), 0o644); err != nil {
-		writeErr(w, 500, err.Error())
+		log.Printf("[workspace] write file %s: %v", abs, err)
+		writeErr(w, 500, "failed to write file")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "path": s.wsRel(abs)})
@@ -169,7 +219,7 @@ func (s *Server) wsMkdir(w http.ResponseWriter, r *http.Request) {
 		Path string `json:"path"`
 	}
 	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, err.Error())
+		writeErr(w, 400, "invalid request body")
 		return
 	}
 	abs, ok := s.wsResolve(req.Path)
@@ -178,7 +228,8 @@ func (s *Server) wsMkdir(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.MkdirAll(abs, 0o755); err != nil {
-		writeErr(w, 500, err.Error())
+		log.Printf("[workspace] mkdir %s: %v", abs, err)
+		writeErr(w, 500, "failed to create directory")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true, "path": s.wsRel(abs)})
@@ -201,7 +252,8 @@ func (s *Server) wsDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.RemoveAll(abs); err != nil {
-		writeErr(w, 500, err.Error())
+		log.Printf("[workspace] delete %s: %v", abs, err)
+		writeErr(w, 500, "failed to delete path")
 		return
 	}
 	writeJSON(w, 200, map[string]any{"ok": true})
@@ -257,7 +309,8 @@ func (s *Server) wsUpload(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if err := saveUpload(hdr, destAbs); err != nil {
-			writeErr(w, 500, err.Error())
+			log.Printf("[workspace] save upload %s: %v", destAbs, err)
+			writeErr(w, 500, "failed to save upload")
 			return
 		}
 		saved++

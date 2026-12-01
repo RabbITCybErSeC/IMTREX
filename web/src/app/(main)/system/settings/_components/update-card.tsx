@@ -82,7 +82,11 @@ export function UpdateCard() {
     while (Date.now() < deadline) {
       await sleep(2000);
       try {
-        const r = await fetch("/api/health", { cache: "no-store" });
+        const token = typeof window !== "undefined" ? localStorage.getItem("imtrex_token") : null;
+        const r = await fetch("/api/health", {
+          cache: "no-store",
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        });
         if (r.ok) {
           const j = (await r.json()) as { version?: string };
           if (j.version && j.version !== fromVersion) {
@@ -98,7 +102,7 @@ export function UpdateCard() {
     }
     setRestarting(false);
     toast.error(
-      "Timed out waiting for the service to restart. Check the backend logs, or make sure imtrex was started via start.sh / start.bat.",
+      "Timed out waiting for the service to restart. Check the backend logs, or make sure imtrex was started via start.sh.",
     );
   }, []);
 
@@ -318,9 +322,8 @@ export function UpdateCard() {
 
         <p className="text-xs text-muted-foreground">
           The one-click update relies on the guard script to restart the program. Start IMTREX via{" "}
-          <span className="font-mono">start.sh</span> (on Windows,
-          <span className="font-mono"> start.bat</span>); if you run the imtrex binary directly, it will not be
-          relaunched automatically after it exits.
+          <span className="font-mono">start.sh</span>; if you run the imtrex binary directly, it will not be relaunched
+          automatically after it exits.
         </p>
       </CardContent>
     </Card>

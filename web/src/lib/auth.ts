@@ -10,6 +10,10 @@ export interface CurrentUser {
   role: string;
 }
 
+function secureCookieFlag(): string {
+  return typeof window !== "undefined" && window.location.protocol === "https:" ? "; Secure" : "";
+}
+
 export const auth = {
   getToken(): string | null {
     if (typeof window === "undefined") return null;
@@ -19,13 +23,13 @@ export const auth = {
 
   setToken(token: string): void {
     localStorage.setItem(TOKEN_KEY, token);
-    // Also writes a cookie so Next.js middleware can read it server-side
-    document.cookie = `${TOKEN_KEY}=${encodeURIComponent(token)}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax`;
+    // shortcut: client-set cookie is not HttpOnly because auth still reads localStorage; upgrade when auth moves off localStorage to server-set HttpOnly cookies
+    document.cookie = `${TOKEN_KEY}=${encodeURIComponent(token)}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax${secureCookieFlag()}`;
   },
 
   clearToken(): void {
     localStorage.removeItem(TOKEN_KEY);
-    document.cookie = `${TOKEN_KEY}=; path=/; max-age=0`;
+    document.cookie = `${TOKEN_KEY}=; path=/; max-age=0; SameSite=Lax${secureCookieFlag()}`;
   },
 
   // Parses the current user from the JWT payload's sub field; display only, no signature verification.
