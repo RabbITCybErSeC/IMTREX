@@ -13,9 +13,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 )
 
 func TestChatMentionParsing(t *testing.T) {
@@ -155,12 +155,7 @@ func TestChatMentionWorkerReceivesServerDetails(t *testing.T) {
 	})
 	send := func(message string) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(map[string]string{"message": message, "request_id": "worker-mention-test"})
-		r := httptest.NewRequest("POST", "/", strings.NewReader(string(body)))
-		r.SetPathValue("id", task.ID)
-		r.SetPathValue("iid", fmt.Sprint(iid))
-		w := httptest.NewRecorder()
-		s.sendWorkerMessage(w, r)
-		return w
+		return serveAPI(s, "POST", fmt.Sprintf("/api/tasks/%s/intents/%d/messages", task.ID, iid), string(body))
 	}
 	if w := send("@[Finding#9223372036854775807]"); w.Code != 400 {
 		t.Fatalf("invalid ref accepted: %d %s", w.Code, w.Body)

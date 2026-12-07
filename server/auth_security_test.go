@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RabbITCybErSeC/IMTREX/server/api"
+	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -85,9 +87,12 @@ func TestAuthQueryTokenRestrictedToSSERoutes(t *testing.T) {
 		t.Fatalf("sign jwt: %v", err)
 	}
 
-	protected := srv.requireAuth(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		writer.WriteHeader(http.StatusOK)
-	}))
+	gin.SetMode(gin.ReleaseMode)
+	protected := gin.New()
+	protected.Use(api.RequireAuth(srv))
+	protected.Any("/*path", func(ginCtx *gin.Context) {
+		ginCtx.Status(http.StatusOK)
+	})
 
 	cases := []struct {
 		name       string
@@ -134,9 +139,12 @@ func TestAuthTokenVersionRevokesOldTokens(t *testing.T) {
 	srv := &Server{jwtKey: []byte("0123456789abcdef0123456789abcdef")}
 	t.Cleanup(func() { defaultTokenVersions.delete(srv) })
 
-	protected := srv.requireAuth(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		writer.WriteHeader(http.StatusOK)
-	}))
+	gin.SetMode(gin.ReleaseMode)
+	protected := gin.New()
+	protected.Use(api.RequireAuth(srv))
+	protected.Any("/*path", func(ginCtx *gin.Context) {
+		ginCtx.Status(http.StatusOK)
+	})
 
 	tokenV0, err := signJWT(srv.jwtKey)
 	if err != nil {

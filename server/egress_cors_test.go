@@ -10,6 +10,8 @@ import (
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/notify"
+	"github.com/RabbITCybErSeC/IMTREX/server/api"
+	"github.com/gin-gonic/gin"
 )
 
 func TestMaskProxyURL(t *testing.T) {
@@ -109,9 +111,12 @@ func TestMaskProxyURL(t *testing.T) {
 func TestCORSOriginRestriction(t *testing.T) {
 	t.Setenv("IMTREX_CORS_ORIGINS", "https://ui.example.com, https://admin.example.com")
 
-	handler := cors(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusOK)
-	}))
+	gin.SetMode(gin.ReleaseMode)
+	handler := gin.New()
+	handler.Use(api.CORSMiddleware(isAllowedCORSOrigin))
+	handler.Any("/*path", func(ginCtx *gin.Context) {
+		ginCtx.Status(http.StatusOK)
+	})
 
 	cases := []struct {
 		name       string
@@ -287,11 +292,14 @@ func TestEgressWebSearchTestGuards(t *testing.T) {
 		},
 	}
 
+	engine := gin.New()
+	api.RegisterCommandsSettingsRoutes(engine, NewCommandsSettingsService(srv))
+
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/settings/web-search/test", strings.NewReader(testCase.body))
 			rec := httptest.NewRecorder()
-			srv.testWebSearch(rec, req)
+			engine.ServeHTTP(rec, req)
 
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())

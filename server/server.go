@@ -19,17 +19,18 @@ import (
 	"sync"
 	"time"
 
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
-	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/intercept"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
 	"github.com/RabbITCybErSeC/IMTREX/llmpool"
 	"github.com/RabbITCybErSeC/IMTREX/llmrec"
 	"github.com/RabbITCybErSeC/IMTREX/notify"
 	"github.com/RabbITCybErSeC/IMTREX/report"
+	"github.com/RabbITCybErSeC/IMTREX/server/api"
 	"github.com/RabbITCybErSeC/IMTREX/traffic"
+	"github.com/gin-gonic/gin"
 )
 
 // BuildVersion is the backend application version, injected from cmd/imtrex at
@@ -651,395 +652,124 @@ func (s *Server) chatAgentRef() *agent.ChatAgent {
 	return s.chatAgent
 }
 
+// registerAPIHandlers mounts the dedicated server/api handlers. Tests reuse it
+// to exercise real routes without the auth middleware.
+func (s *Server) registerAPIHandlers(engine *gin.Engine) {
+	api.NewAuthHandler(newAuthService(s)).RegisterRoutes(engine)
+	api.NewSystemHandler(newSystemService(s)).RegisterRoutes(engine)
+	api.NewWorkspaceHandler(newWorkspaceService(s)).RegisterRoutes(engine)
+	api.NewAssetHandler(newAssetService(s)).RegisterRoutes(engine)
+	api.RegisterCommandsSettingsRoutes(engine, NewCommandsSettingsService(s))
+	api.RegisterNotifyRoutes(engine, NewNotifyService(s))
+	api.RegisterInterceptRoutes(engine, NewInterceptService(s))
+	api.NewTaskAuxHandler(NewTaskAuxService(s)).RegisterRoutes(engine)
+	api.NewTaskHandler(newTaskService(s)).RegisterRoutes(engine)
+	api.NewFindingHandler(newFindingService(s)).RegisterRoutes(engine)
+	api.NewExplorationHandler(NewExplorationService(s)).RegisterRoutes(engine)
+}
+
 func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
-	s.registerSideRoutes(mux)
+	engine := api.NewRouter(api.RouterConfig{
+		AuthVerifier:    s,
+		IsAllowedOrigin: isAllowedCORSOrigin,
+		WebUIHandler:    s.webuiHandler(),
+	})
+	s.registerSideRoutes(engine)
 
-	// Auth routes — exempt from JWT check (handled in requireAuth)
-	mux.HandleFunc("GET /api/auth/status", s.authStatus)
-	mux.HandleFunc("POST /api/auth/init", s.authInit)
-	mux.HandleFunc("POST /api/auth/login", s.authLogin)
-	mux.HandleFunc("POST /api/auth/change-password", s.authChangePassword)
+	s.registerAPIHandlers(engine)
 
-	mux.HandleFunc("GET /api/health", s.health)
-	mux.HandleFunc("GET /api/stats", s.stats)
-	mux.HandleFunc("GET /api/logs", s.getLogs)
-	mux.HandleFunc("GET /api/logs/history", s.getLogsHistory)
-	mux.HandleFunc("GET /api/logs/stream", s.streamLogs)
+	api.MountLegacy(engine, http.MethodGet, "/api/llm", s.getLLM)
+	api.MountLegacy(engine, http.MethodPost, "/api/llm", s.setLLM)
+	api.MountLegacy(engine, http.MethodPost, "/api/llm/test", s.testLLM)
 
-	// The one-click update from the UI. It uses the default JWT authentication (auth.go only lets
-	// /api/auth/* and /api/health through), so these endpoints that modify the program itself naturally require a login.
-	mux.HandleFunc("GET /api/update/check", s.updateCheck)
-	mux.HandleFunc("POST /api/update/apply", s.updateApply)
-	mux.HandleFunc("POST /api/update/rollback", s.updateRollback)
-	mux.HandleFunc("GET /api/update/stream", s.updateStream)
-
-	mux.HandleFunc("GET /api/tasks", s.listTasks)
-	mux.HandleFunc("POST /api/tasks", s.createTask)
-	mux.HandleFunc("GET /api/task-categories", s.pgListTaskCategories)
-	mux.HandleFunc("POST /api/task-categories", s.pgCreateTaskCategory)
-	mux.HandleFunc("PATCH /api/task-categories/{id}", s.pgRenameTaskCategory)
-	mux.HandleFunc("DELETE /api/task-categories/{id}", s.pgDeleteTaskCategory)
-	mux.HandleFunc("POST /api/tasks/category/batch", s.updateTasksCategoryBatch)
-	mux.HandleFunc("GET /api/task-templates", s.pgListTaskTemplates)
-	mux.HandleFunc("POST /api/task-templates", s.pgCreateTaskTemplate)
-	mux.HandleFunc("PATCH /api/task-templates/{id}", s.pgUpdateTaskTemplate)
-	mux.HandleFunc("DELETE /api/task-templates/{id}", s.pgDeleteTaskTemplate)
-	mux.HandleFunc("GET /api/tasks/{id}", s.getTask)
-	mux.HandleFunc("PATCH /api/tasks/{id}", s.updateTaskMetadata)
-	mux.HandleFunc("PATCH /api/tasks/{id}/category", s.updateTaskCategory)
-	// Task-level asset block/allow rules
-	mux.HandleFunc("GET /api/tasks/{id}/intercept-rules", s.taskInterceptListRules)
-	mux.HandleFunc("POST /api/tasks/{id}/intercept-rules", s.taskInterceptCreateRule)
-	mux.HandleFunc("PUT /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptUpdateRule)
-	mux.HandleFunc("DELETE /api/tasks/{id}/intercept-rules/{rid}", s.taskInterceptDeleteRule)
-	mux.HandleFunc("POST /api/tasks/{id}/intercept-rules/{rid}/toggle", s.taskInterceptToggleRule)
-	mux.HandleFunc("POST /api/tasks/control/batch", s.controlTasksBatch)
-	mux.HandleFunc("GET /api/task-archives", s.listTaskArchives)
-	mux.HandleFunc("GET /api/task-archives/{id}", s.getTaskArchive)
-	mux.HandleFunc("POST /api/tasks/{id}/archive", s.queueTaskArchive)
-	mux.HandleFunc("POST /api/tasks/archive/batch", s.queueTaskArchivesBatch)
-	mux.HandleFunc("POST /api/task-archives/{id}/restore", s.queueTaskArchiveRestore)
-	mux.HandleFunc("POST /api/task-archives/restore/batch", s.restoreTaskArchivesBatch)
-	mux.HandleFunc("DELETE /api/task-archives/{id}", s.queueTaskArchiveDelete)
-	mux.HandleFunc("POST /api/task-archives/delete/batch", s.deleteTaskArchivesBatch)
-	mux.HandleFunc("GET /api/tasks/{id}/coverage", s.taskCoverage)
-	mux.HandleFunc("GET /api/tasks/{id}/coverage-graph", s.taskCoverageGraph)
-	mux.HandleFunc("GET /api/tasks/{id}/asset-refs", s.taskAssetRefs)
-	mux.HandleFunc("POST /api/tasks/{id}/assets", s.attachTaskAssets)
-	mux.HandleFunc("DELETE /api/tasks/{id}/assets/{assetID}", s.detachTaskAsset)
-	mux.HandleFunc("GET /api/tasks/{id}/intent-assets", s.taskIntentAssets)
-
-	// The workspace file manager (scoped to workDir)
-	mux.HandleFunc("GET /api/workspace/list", s.wsList)
-	mux.HandleFunc("GET /api/workspace/read", s.wsRead)
-	mux.HandleFunc("POST /api/workspace/write", s.wsWrite)
-	mux.HandleFunc("POST /api/workspace/mkdir", s.wsMkdir)
-	mux.HandleFunc("DELETE /api/workspace/delete", s.wsDelete)
-	mux.HandleFunc("GET /api/workspace/download", s.wsDownload)
-	mux.HandleFunc("POST /api/workspace/upload", s.wsUpload)
-	mux.HandleFunc("GET /api/tasks/{id}/scope", s.taskScopeList)
-	mux.HandleFunc("POST /api/tasks/{id}/scope", s.taskScopeAdd)
-	mux.HandleFunc("DELETE /api/tasks/{id}/scope/{sid}", s.taskScopeDelete)
-	mux.HandleFunc("GET /api/tasks/{id}/goals", s.listGoals)                       // goal management: list every goal of this task
-	mux.HandleFunc("POST /api/tasks/{id}/goals", s.addGoal)                        // goal management: add a goal by hand (revives the task)
-	mux.HandleFunc("PATCH /api/tasks/{id}/goals/{gid}", s.editGoal)                // goal management: edit a goal (revives the task)
-	mux.HandleFunc("DELETE /api/tasks/{id}/goals/{gid}", s.deleteGoal)             // goal management: hard-delete a goal (does not revive)
-	mux.HandleFunc("GET /api/tasks/{id}/constraints", s.listConstraints)           // constraint management: list this task's operating constraints
-	mux.HandleFunc("POST /api/tasks/{id}/constraints", s.addConstraint)            // constraint management: add a constraint (does not notify the planner)
-	mux.HandleFunc("PATCH /api/tasks/{id}/constraints/{cid}", s.editConstraint)    // constraint management: edit a constraint
-	mux.HandleFunc("DELETE /api/tasks/{id}/constraints/{cid}", s.deleteConstraint) // constraint management: delete a constraint
-	mux.HandleFunc("POST /api/tasks/{id}/control", s.control)
-	mux.HandleFunc("PUT /api/tasks/{id}/llm", s.updateTaskLLMProfiles)
-	mux.HandleFunc("GET /api/tasks/{id}/llm/resolution", s.taskLLMResolutionHandler)
-	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/control", s.controlIntent)
-	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/messages", s.sendWorkerMessage)
-	mux.HandleFunc("POST /api/tasks/{id}/intents/{iid}/rerun", s.rerunIntent)    // rerun one blocked/exhausted/stopped intent
-	mux.HandleFunc("POST /api/tasks/{id}/intents/rerun-blocked", s.rerunBlocked) // rerun every blocked intent of this task in bulk
-	mux.HandleFunc("POST /api/active", s.setActive)
-
-	mux.HandleFunc("GET /api/llm", s.getLLM)
-	mux.HandleFunc("POST /api/llm", s.setLLM)
-	mux.HandleFunc("POST /api/llm/test", s.testLLM)
-
-	// asset system
-	mux.HandleFunc("GET /api/assets", s.listAssets)
-	mux.HandleFunc("GET /api/assets/counts", s.assetCounts)
-	mux.HandleFunc("POST /api/assets", s.insertAssets)
-	mux.HandleFunc("DELETE /api/assets", s.deleteAssets)
-
-	// company system
-	mux.HandleFunc("GET /api/companies", s.listCompanies)
-	mux.HandleFunc("POST /api/companies", s.createCompany)
-	mux.HandleFunc("GET /api/companies/{id}", s.getCompany)
-	mux.HandleFunc("DELETE /api/companies/{id}", s.deleteCompany)
-	mux.HandleFunc("POST /api/companies/{id}/scope", s.addCompanyScope)
-	mux.HandleFunc("POST /api/companies/reattribute", s.reattribute)
-
-	mux.HandleFunc("GET /api/exploration/frontier", s.frontier)
-	mux.HandleFunc("GET /api/exploration/findings", s.findings)
-	mux.HandleFunc("GET /api/exploration/findings/groups", s.findingGroups)
-	mux.HandleFunc("GET /api/exploration/findings/asset-tree", s.findingAssetTree)
-	mux.HandleFunc("GET /api/exploration/findings/stats", s.findingStats)
-	mux.HandleFunc("GET /api/exploration/findings/export", s.findingsExport)
-	s.registerFindingTraffic(mux)
-	mux.HandleFunc("GET /api/exploration/findings/{id}", s.getFinding)
-	mux.HandleFunc("GET /api/exploration/findings/{id}/lineage", s.findingLineage)
-	mux.HandleFunc("POST /api/exploration/findings/{id}/deepen", s.deepenFinding)
-	mux.HandleFunc("GET /api/exploration/findings/{id}/retests", s.listFindingRetests)
-	mux.HandleFunc("GET /api/exploration/findings/retests/active", s.listActiveFindingRetests)
-	mux.HandleFunc("POST /api/exploration/findings/{id}/retests", s.startFindingRetest)
-	mux.HandleFunc("PATCH /api/exploration/findings/{id}", s.patchFinding)
-	mux.HandleFunc("DELETE /api/exploration/findings/{id}", s.deleteFinding)
-	mux.HandleFunc("GET /api/exploration/intents", s.intents)
-	mux.HandleFunc("GET /api/exploration/graph", s.explorationGraph)
-	mux.HandleFunc("GET /api/exploration/nodes", s.explorationNodes)
-	mux.HandleFunc("GET /api/exploration/activity", s.activity)
-	mux.HandleFunc("GET /api/exploration/activity/history", s.activityHistory)
-	mux.HandleFunc("GET /api/exploration/main-sessions", s.mainSessions)
-	mux.HandleFunc("POST /api/exploration/main-session/new", s.newMainSession)
-	mux.HandleFunc("GET /api/exploration/activity/stream", s.streamActivity)
-	mux.HandleFunc("GET /api/exploration/activity/{seq}", s.activityDetail)
-	mux.HandleFunc("GET /api/exploration/tokens", s.tokenStats)
-	mux.HandleFunc("GET /api/tokens/daily", s.tokenDailyStats)
-	mux.HandleFunc("GET /api/tokens/conversations", s.conversationTokens)
-	mux.HandleFunc("GET /api/tokens/usage", s.pgUsageStats) // the global llm_usage aggregate (the new dashboard view)
-
-	mux.HandleFunc("GET /api/audit", s.getAudit)
-	mux.HandleFunc("POST /api/gc", s.gc)
-	mux.HandleFunc("GET /api/traffic", s.getTraffic)
-	mux.HandleFunc("GET /api/traffic/hosts", s.getTrafficHosts)
-	mux.HandleFunc("DELETE /api/traffic", s.deleteTraffic)
-	mux.HandleFunc("DELETE /api/traffic/hosts", s.deleteTrafficHosts)
-	mux.HandleFunc("DELETE /api/traffic/all", s.deleteAllTraffic)
-	mux.HandleFunc("GET /api/traffic/exchange", s.getTrafficExchange)
-	mux.HandleFunc("GET /api/traffic/blob", s.getTrafficBlob)
-	mux.HandleFunc("GET /api/commands", s.pgListCommands)
-	mux.HandleFunc("GET /api/commands/stats", s.pgToolStats) // call counts aggregated per tool
-	mux.HandleFunc("GET /api/llm/records", s.pgListLLMRecords)
-	mux.HandleFunc("DELETE /api/llm/records", s.pgDeleteLLMRecords)
-	mux.HandleFunc("GET /api/llm/records/tasks", s.pgLLMTasks)
-	mux.HandleFunc("GET /api/llm/records/by-model", s.pgTokenByModel) // this task's token usage aggregated per model
-	mux.HandleFunc("GET /api/llm/records/{id}", s.pgGetLLMRecord)
-	mux.HandleFunc("GET /api/settings", s.getSettings)
-	mux.HandleFunc("PUT /api/settings", s.putSettings)
-	// Finding IM notifications. Channels are a "many instances, each with its own filter" resource, so
-	// they get their own group of REST endpoints rather than being squeezed into the flat /api/settings key-value store.
-	mux.HandleFunc("GET /api/notify/meta", s.notifyMeta)
-	mux.HandleFunc("GET /api/notify/channels", s.notifyListChannels)
-	mux.HandleFunc("POST /api/notify/channels", s.notifyCreateChannel)
-	mux.HandleFunc("PATCH /api/notify/channels/{id}", s.notifyUpdateChannel)
-	mux.HandleFunc("DELETE /api/notify/channels/{id}", s.notifyDeleteChannel)
-	mux.HandleFunc("POST /api/notify/channels/{id}/test", s.notifyTestChannel)
-	mux.HandleFunc("GET /api/notify/deliveries", s.notifyListDeliveries)
-	mux.HandleFunc("POST /api/notify/deliveries/{id}/retry", s.notifyRetryDelivery)
-	mux.HandleFunc("POST /api/settings/web-search/test", s.testWebSearch)
-	mux.HandleFunc("GET /api/report", s.getReport)
-	mux.HandleFunc("GET /api/chat/mentions", s.searchChatMentions)
-	mux.HandleFunc("POST /api/chat", s.chat)
-	mux.HandleFunc("POST /api/chat/upload", s.chatUpload) // upload method 1: land the file in the session/task working directory under uploads/
-	mux.HandleFunc("GET /api/tasks/{id}/chat/status", s.taskChatStatus)
-	mux.HandleFunc("POST /api/tasks/{id}/chat/stop", s.stopChat)
+	api.MountLegacy(engine, http.MethodGet, "/api/chat/mentions", s.searchChatMentions)
+	api.MountLegacy(engine, http.MethodPost, "/api/chat", s.chat)
+	api.MountLegacy(engine, http.MethodGet, "/api/tasks/:id/chat/status", s.taskChatStatus)
+	api.MountLegacy(engine, http.MethodPost, "/api/tasks/:id/chat/stop", s.stopChat)
 
 	// --- Admin API (the PostgreSQL data source; the new database and admin design) ---
-	mux.HandleFunc("DELETE /api/tasks/{id}", s.pgDeleteTask)
-	// Agents
 	// conversations (chat page)
-	mux.HandleFunc("GET /api/conversations", s.pgListConversations)
-	mux.HandleFunc("POST /api/conversations", s.pgCreateConversation)
-	mux.HandleFunc("POST /api/conversations/delete/batch", s.pgDeleteConversationsBatch)
-	mux.HandleFunc("PATCH /api/conversations/{id}", s.pgRenameConversation)
-	mux.HandleFunc("PATCH /api/conversations/{id}/profile", s.pgUpdateConversation)
-	mux.HandleFunc("DELETE /api/conversations/{id}", s.pgDeleteConversation)
-	mux.HandleFunc("GET /api/conversations/{id}/messages", s.pgConversationMessages)
-	mux.HandleFunc("POST /api/conversations/{id}/messages", s.pgSendConversationMessage)
-	mux.HandleFunc("POST /api/conversations/{id}/stop", s.pgStopConversation)
-	mux.HandleFunc("GET /api/conversations/{id}/messages/{seq}", s.pgConversationMsgDetail)
+	api.MountLegacy(engine, http.MethodGet, "/api/conversations", s.pgListConversations)
+	api.MountLegacy(engine, http.MethodPost, "/api/conversations", s.pgCreateConversation)
+	api.MountLegacy(engine, http.MethodPost, "/api/conversations/delete/batch", s.pgDeleteConversationsBatch)
+	api.MountLegacy(engine, http.MethodPatch, "/api/conversations/:id", s.pgRenameConversation)
+	api.MountLegacy(engine, http.MethodPatch, "/api/conversations/:id/profile", s.pgUpdateConversation)
+	api.MountLegacy(engine, http.MethodDelete, "/api/conversations/:id", s.pgDeleteConversation)
+	api.MountLegacy(engine, http.MethodGet, "/api/conversations/:id/messages", s.pgConversationMessages)
+	api.MountLegacy(engine, http.MethodPost, "/api/conversations/:id/messages", s.pgSendConversationMessage)
+	api.MountLegacy(engine, http.MethodPost, "/api/conversations/:id/stop", s.pgStopConversation)
+	api.MountLegacy(engine, http.MethodGet, "/api/conversations/:id/messages/:seq", s.pgConversationMsgDetail)
 
-	mux.HandleFunc("GET /api/agents", s.pgListAgents)
-	mux.HandleFunc("POST /api/agents", s.pgCreateAgent)
-	mux.HandleFunc("GET /api/agents/{key}", s.pgGetAgent)
-	mux.HandleFunc("PATCH /api/agents/{key}", s.pgUpdateAgent)
-	mux.HandleFunc("DELETE /api/agents/{key}", s.pgDeleteAgent)
-	mux.HandleFunc("PUT /api/agents/{key}/config", s.pgSaveAgentConfig)
-	mux.HandleFunc("PUT /api/agents/{key}/prompt", s.pgSavePrompt)
-	mux.HandleFunc("POST /api/agents/{key}/prompt/reset", s.pgResetPrompt)
-	mux.HandleFunc("PUT /api/agents/{key}/wrapup", s.pgSaveWrapup)
-	mux.HandleFunc("POST /api/agents/{key}/wrapup/reset", s.pgResetWrapup)
-	mux.HandleFunc("PUT /api/agents/{key}/wrapup/task-timeout", s.pgSaveTaskTimeoutWrapup)
-	mux.HandleFunc("POST /api/agents/{key}/wrapup/task-timeout/reset", s.pgResetTaskTimeoutWrapup)
-	mux.HandleFunc("GET /api/agents/{key}/triggers", s.pgListTriggers)
-	mux.HandleFunc("POST /api/agents/{key}/triggers", s.pgCreateTrigger)
-	mux.HandleFunc("PATCH /api/triggers/{id}", s.pgUpdateTrigger)
-	mux.HandleFunc("DELETE /api/triggers/{id}", s.pgDeleteTrigger)
-	mux.HandleFunc("GET /api/agents/{key}/prompts", s.pgListPromptVersions)
-	mux.HandleFunc("GET /api/agents/{key}/variables", s.pgPromptVars)
-	mux.HandleFunc("POST /api/agents/{key}/prompt/preview", s.pgPreviewPrompt)
-	mux.HandleFunc("GET /api/agents/{key}/visibility", s.pgGetAgentVisibility)
-	mux.HandleFunc("PUT /api/agents/{key}/visibility", s.pgSetAgentVisibility)
-	// The builtin tool catalog (the description/parameter defaults are editable and bindable per agent; the key and handler stay in code)
-	mux.HandleFunc("GET /api/tools", s.pgListTools)
-	mux.HandleFunc("PUT /api/tools/{key}", s.pgUpdateTool)
-	mux.HandleFunc("POST /api/tools/custom", s.pgCreateCustomTool)
-	mux.HandleFunc("POST /api/tools/custom/test", s.pgTestCustomTool)
-	mux.HandleFunc("PUT /api/tools/custom/{key}", s.pgUpdateCustomTool)
-	mux.HandleFunc("DELETE /api/tools/custom/{key}", s.pgDeleteCustomTool)
-	mux.HandleFunc("POST /api/settings/python/detect", s.pgDetectPython)
-	mux.HandleFunc("POST /api/tools/{key}/reset", s.pgResetTool)
+	api.MountLegacy(engine, http.MethodGet, "/api/agents", s.pgListAgents)
+	api.MountLegacy(engine, http.MethodPost, "/api/agents", s.pgCreateAgent)
+	api.MountLegacy(engine, http.MethodGet, "/api/agents/:key", s.pgGetAgent)
+	api.MountLegacy(engine, http.MethodPatch, "/api/agents/:key", s.pgUpdateAgent)
+	api.MountLegacy(engine, http.MethodDelete, "/api/agents/:key", s.pgDeleteAgent)
+	api.MountLegacy(engine, http.MethodPut, "/api/agents/:key/config", s.pgSaveAgentConfig)
+	api.MountLegacy(engine, http.MethodPut, "/api/agents/:key/prompt", s.pgSavePrompt)
+	api.MountLegacy(engine, http.MethodPost, "/api/agents/:key/prompt/reset", s.pgResetPrompt)
+	api.MountLegacy(engine, http.MethodPut, "/api/agents/:key/wrapup", s.pgSaveWrapup)
+	api.MountLegacy(engine, http.MethodPost, "/api/agents/:key/wrapup/reset", s.pgResetWrapup)
+	api.MountLegacy(engine, http.MethodPut, "/api/agents/:key/wrapup/task-timeout", s.pgSaveTaskTimeoutWrapup)
+	api.MountLegacy(engine, http.MethodPost, "/api/agents/:key/wrapup/task-timeout/reset", s.pgResetTaskTimeoutWrapup)
+	api.MountLegacy(engine, http.MethodGet, "/api/agents/:key/triggers", s.pgListTriggers)
+	api.MountLegacy(engine, http.MethodPost, "/api/agents/:key/triggers", s.pgCreateTrigger)
+	api.MountLegacy(engine, http.MethodPatch, "/api/triggers/:id", s.pgUpdateTrigger)
+	api.MountLegacy(engine, http.MethodDelete, "/api/triggers/:id", s.pgDeleteTrigger)
+	api.MountLegacy(engine, http.MethodGet, "/api/agents/:key/prompts", s.pgListPromptVersions)
+	api.MountLegacy(engine, http.MethodGet, "/api/agents/:key/variables", s.pgPromptVars)
+	api.MountLegacy(engine, http.MethodPost, "/api/agents/:key/prompt/preview", s.pgPreviewPrompt)
+	api.MountLegacy(engine, http.MethodGet, "/api/agents/:key/visibility", s.pgGetAgentVisibility)
+	api.MountLegacy(engine, http.MethodPut, "/api/agents/:key/visibility", s.pgSetAgentVisibility)
+	// The builtin tool catalog
+	api.MountLegacy(engine, http.MethodGet, "/api/tools", s.pgListTools)
+	api.MountLegacy(engine, http.MethodPut, "/api/tools/:key", s.pgUpdateTool)
+	api.MountLegacy(engine, http.MethodPost, "/api/tools/custom", s.pgCreateCustomTool)
+	api.MountLegacy(engine, http.MethodPost, "/api/tools/custom/test", s.pgTestCustomTool)
+	api.MountLegacy(engine, http.MethodPut, "/api/tools/custom/:key", s.pgUpdateCustomTool)
+	api.MountLegacy(engine, http.MethodDelete, "/api/tools/custom/:key", s.pgDeleteCustomTool)
+	api.MountLegacy(engine, http.MethodPost, "/api/tools/:key/reset", s.pgResetTool)
 	// MCP CRUD
-	mux.HandleFunc("GET /api/mcp", s.pgListMCP)
-	mux.HandleFunc("POST /api/mcp", s.pgSaveMCP)
-	mux.HandleFunc("DELETE /api/mcp/{id}", s.pgDeleteMCP)
-	mux.HandleFunc("GET /api/mcp/{id}/tools", s.pgMCPTools)
-	mux.HandleFunc("POST /api/mcp/{id}/refresh", s.pgRefreshMCP)
-	// Asset sync — the ScopeSentry data source
-	mux.HandleFunc("GET /api/sync/scopesentry/status", s.syncSSStatus)
-	mux.HandleFunc("POST /api/sync/scopesentry/datasource", s.syncSSDatasource)
-	mux.HandleFunc("GET /api/sync/scopesentry/projects", s.syncSSProjects)
-	mux.HandleFunc("GET /api/sync/scopesentry/tasks", s.syncSSTasks)
-	mux.HandleFunc("POST /api/sync/scopesentry/sync", s.syncSSRun)
+	api.MountLegacy(engine, http.MethodGet, "/api/mcp", s.pgListMCP)
+	api.MountLegacy(engine, http.MethodPost, "/api/mcp", s.pgSaveMCP)
+	api.MountLegacy(engine, http.MethodDelete, "/api/mcp/:id", s.pgDeleteMCP)
+	api.MountLegacy(engine, http.MethodGet, "/api/mcp/:id/tools", s.pgMCPTools)
+	api.MountLegacy(engine, http.MethodPost, "/api/mcp/:id/refresh", s.pgRefreshMCP)
 	// Skill CRUD (the filesystem)
-	mux.HandleFunc("GET /api/skills", s.fsListSkills)
-	mux.HandleFunc("POST /api/skills", s.fsCreateSkill)
-	mux.HandleFunc("POST /api/skills/upload", s.fsUploadSkill)
-	mux.HandleFunc("DELETE /api/skills/{name}", s.fsDeleteSkill)
-	mux.HandleFunc("GET /api/skills/missing", s.fsMissingSkills)   // the names of skills that were wanted but do not exist
-	mux.HandleFunc("GET /api/skills/{name}/usage", s.fsSkillUsage) // one skill's recent calls
-	mux.HandleFunc("PUT /api/skills/{name}/meta", s.fsUpdateSkillMeta)
-	mux.HandleFunc("POST /api/skills/{name}/dirs", s.fsCreateDir)
-	mux.HandleFunc("GET /api/skills/{name}/files", s.fsListFiles)
-	// {file...} captures path segments including slashes (e.g. scripts/extract.py)
-	mux.HandleFunc("GET /api/skills/{name}/files/{file...}", s.fsReadFile)
-	mux.HandleFunc("PUT /api/skills/{name}/files/{file...}", s.fsWriteFile)
-	mux.HandleFunc("DELETE /api/skills/{name}/files/{file...}", s.fsDeletePath)
+	api.MountLegacy(engine, http.MethodGet, "/api/skills", s.fsListSkills)
+	api.MountLegacy(engine, http.MethodPost, "/api/skills", s.fsCreateSkill)
+	api.MountLegacy(engine, http.MethodPost, "/api/skills/upload", s.fsUploadSkill)
+	api.MountLegacy(engine, http.MethodDelete, "/api/skills/:name", s.fsDeleteSkill)
+	api.MountLegacy(engine, http.MethodGet, "/api/skills/missing", s.fsMissingSkills)
+	api.MountLegacy(engine, http.MethodGet, "/api/skills/:name/usage", s.fsSkillUsage)
+	api.MountLegacy(engine, http.MethodPut, "/api/skills/:name/meta", s.fsUpdateSkillMeta)
+	api.MountLegacy(engine, http.MethodPost, "/api/skills/:name/dirs", s.fsCreateDir)
+	api.MountLegacy(engine, http.MethodGet, "/api/skills/:name/files", s.fsListFiles)
+	// *file captures path segments including slashes (e.g. scripts/extract.py)
+	api.MountLegacy(engine, http.MethodGet, "/api/skills/:name/files/*file", s.fsReadFile)
+	api.MountLegacy(engine, http.MethodPut, "/api/skills/:name/files/*file", s.fsWriteFile)
+	api.MountLegacy(engine, http.MethodDelete, "/api/skills/:name/files/*file", s.fsDeletePath)
 	// MCP resource-side visibility (a more specific skill route matches first)
-	mux.HandleFunc("GET /api/visibility/{kind}/{id}", s.pgResourceVisibility)
-	mux.HandleFunc("POST /api/visibility/toggle", s.pgToggleVisibility)
+	api.MountLegacy(engine, http.MethodGet, "/api/visibility/:kind/:id", s.pgResourceVisibility)
+	api.MountLegacy(engine, http.MethodPost, "/api/visibility/toggle", s.pgToggleVisibility)
 	// Skill visibility (by name; more specific, so it takes precedence over the wildcard route above)
-	mux.HandleFunc("GET /api/visibility/skill/{name}", s.pgSkillVisibility)
-	mux.HandleFunc("POST /api/visibility/skill/toggle", s.pgToggleSkillVisibility)
+	api.MountLegacy(engine, http.MethodGet, "/api/visibility/skill/:name", s.pgSkillVisibility)
+	api.MountLegacy(engine, http.MethodPost, "/api/visibility/skill/toggle", s.pgToggleSkillVisibility)
 	// LLM multi-profile
-	mux.HandleFunc("GET /api/llm/profiles", s.pgListProfiles)
-	mux.HandleFunc("POST /api/llm/profiles", s.pgSaveProfile)
-	mux.HandleFunc("DELETE /api/llm/profiles/{id}", s.pgDeleteProfile)
-	mux.HandleFunc("POST /api/llm/profiles/active", s.pgActivateProfile)
-	mux.HandleFunc("GET /api/llm/retry-policy", s.pgGetLLMRetryPolicy)
-	mux.HandleFunc("POST /api/llm/retry-policy", s.pgSaveLLMRetryPolicy)
-	mux.HandleFunc("GET /api/llm/pool", s.pgLLMPoolStatus)
-	mux.HandleFunc("POST /api/llm/pool/reset", s.pgLLMPoolReset)
-	mux.HandleFunc("POST /api/llm/models", s.pgListModels)
+	api.MountLegacy(engine, http.MethodGet, "/api/llm/profiles", s.pgListProfiles)
+	api.MountLegacy(engine, http.MethodPost, "/api/llm/profiles", s.pgSaveProfile)
+	api.MountLegacy(engine, http.MethodDelete, "/api/llm/profiles/:id", s.pgDeleteProfile)
+	api.MountLegacy(engine, http.MethodPost, "/api/llm/profiles/active", s.pgActivateProfile)
+	api.MountLegacy(engine, http.MethodGet, "/api/llm/retry-policy", s.pgGetLLMRetryPolicy)
+	api.MountLegacy(engine, http.MethodPost, "/api/llm/retry-policy", s.pgSaveLLMRetryPolicy)
+	api.MountLegacy(engine, http.MethodGet, "/api/llm/pool", s.pgLLMPoolStatus)
+	api.MountLegacy(engine, http.MethodPost, "/api/llm/pool/reset", s.pgLLMPoolReset)
+	api.MountLegacy(engine, http.MethodPost, "/api/llm/models", s.pgListModels)
 
-	// Interception rule management
-	mux.HandleFunc("GET /api/intercept/rules", s.interceptListRules)
-	mux.HandleFunc("POST /api/intercept/rules", s.interceptCreateRule)
-	mux.HandleFunc("PUT /api/intercept/rules/{id}", s.interceptUpdateRule)
-	mux.HandleFunc("DELETE /api/intercept/rules/{id}", s.interceptDeleteRule)
-	mux.HandleFunc("POST /api/intercept/rules/{id}/toggle", s.interceptToggleRule)
-
-	// Asset interception rule management (the global blocklist: domain/IP/URL/CIDR)
-	mux.HandleFunc("GET /api/asset-intercept/rules", s.assetInterceptListRules)
-	mux.HandleFunc("POST /api/asset-intercept/rules", s.assetInterceptCreateRule)
-	mux.HandleFunc("PUT /api/asset-intercept/rules/{id}", s.assetInterceptUpdateRule)
-	mux.HandleFunc("DELETE /api/asset-intercept/rules/{id}", s.assetInterceptDeleteRule)
-	mux.HandleFunc("POST /api/asset-intercept/rules/{id}/toggle", s.assetInterceptToggleRule)
-
-	mux.HandleFunc("GET /api/intercept/pending", s.interceptListPending)
-	mux.HandleFunc("GET /api/intercept/pending/{id}", s.interceptGetOne)
-	mux.HandleFunc("POST /api/intercept/pending/{id}/decide", s.interceptDecide)
-	mux.HandleFunc("GET /api/intercept/history", s.interceptHistory)
-	mux.HandleFunc("GET /api/intercept/history/{id}", s.interceptDetail)
-	mux.HandleFunc("GET /api/intercept/history/{id}/execution", s.interceptExecution)
-	mux.HandleFunc("GET /api/intercept/task/{taskID}", s.interceptListTaskItems)
-	mux.HandleFunc("GET /api/intercept/tool-config", s.interceptGetToolConfig)
-	mux.HandleFunc("PUT /api/intercept/tool-config", s.interceptSetToolConfig)
-	mux.HandleFunc("GET /api/intercept/judge", s.interceptGetJudgeConfig)
-	mux.HandleFunc("PUT /api/intercept/judge", s.interceptSetJudgeConfig)
-	mux.HandleFunc("GET /api/intercept/judge/usage", s.interceptJudgeUsage) // the cumulative token usage of the fallback approval
-
-	// /api/* goes through CORS + JWT; everything else is served by the embedded
-	// frontend (public — auth is enforced client-side and on the API). With the
-	// no-embed build the webui handler just 404s (run `next dev` separately).
-	api := cors(s.requireAuth(mux))
-	root := http.NewServeMux()
-	root.Handle("/api/", api)
-	root.Handle("/", s.webuiHandler())
-	return securityHeaders(root)
+	return engine
 }
 
 // --- handlers ---
-
-func (s *Server) health(w http.ResponseWriter, r *http.Request) {
-	if len(s.jwtKey) > 0 && verifyJWTForVersion(extractToken(r), s.jwtKey, s.currentTokenVersion()) {
-		writeJSON(w, 200, map[string]any{"ok": true, "service": "imtrex", "version": BuildVersion})
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true})
-}
-
-func (s *Server) stats(w http.ResponseWriter, r *http.Request) {
-	out := map[string]any{}
-	out["engine_mode"] = "idle"              // spec enum; overridden below when a task is active
-	out["llm_configured"] = s.engine.Ready() // is an LLM provider installed at all
-	if tr := s.m.Traffic(); tr != nil {
-		c, _ := tr.Count()
-		out["traffic"] = c
-		out["traffic_enabled"] = true
-	}
-	if counts, err := s.m.Assets().CountsByType(); err == nil {
-		total := 0
-		for _, n := range counts {
-			total += n
-		}
-		out["assets"] = total
-		out["asset_counts"] = counts
-	}
-
-	// resolve the task: explicit ?task=<id> binds to that task (so a detail view
-	// never silently follows a globally-changed active task); empty = active.
-	taskParam := r.URL.Query().Get("task")
-	t := s.m.ResolveTask(taskParam)
-	if t == nil {
-		if taskParam != "" && taskParam != "active" {
-			writeErr(w, 404, "task not found")
-			return
-		}
-		writeJSON(w, 200, out) // no task selected: only global fields
-		return
-	}
-	out["llm_configured"] = s.engine.ReadyFor(t)
-
-	st, _ := t.Store.Stats()
-	out["exploration"] = st
-
-	// per-task running state + heartbeat (distinct from "LLM configured").
-	intents, _ := t.Store.ListByKind(db.KindIntent, 100000)
-	inFlight := 0
-	for _, in := range intents {
-		if in.State == "running" {
-			inFlight++
-		}
-	}
-	goals, _ := t.Store.ListByKind(db.KindGoal, 10000)
-	goalsMet := 0
-	for _, g := range goals {
-		if g.State == "met" {
-			goalsMet++
-		}
-	}
-	last := s.engine.LastActivity(t.ID)
-	paused := s.engine.IsPaused(t.ID)
-	activeCalls := s.engine.ActiveLLMCalls(t.ID)
-	running := s.engine.ReadyFor(t) && s.engine.Started(t.ID) && !paused
-	// A live event-driven engine with no work is healthy idle. Only a persisted
-	// running intent without any corresponding LLM call can be considered stalled.
-	stalled := running && activeCalls == 0 && inFlight > 0 && last > 0 && time.Now().Unix()-last > 120
-
-	// engine_mode follows the spec enum (exploring|paused|stalled|idle).
-	engineMode := "idle"
-	switch {
-	case paused:
-		engineMode = "paused"
-	case stalled:
-		engineMode = "stalled"
-	case running && activeCalls > 0:
-		engineMode = "exploring"
-	}
-	out["engine_mode"] = engineMode
-
-	out["active_task"] = map[string]any{
-		"id": t.ID, "description": t.Description, "goal": t.Goal,
-		"running":       running,
-		"paused":        paused,
-		"engine_mode":   engineMode,
-		"in_flight":     inFlight,
-		"llm_in_flight": activeCalls,
-		"last_activity": last,
-		"stalled":       stalled,
-		"goals_total":   len(goals),
-		"goals_met":     goalsMet,
-	}
-	writeJSON(w, 200, out)
-}
 
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 	active := ""
@@ -2919,107 +2649,6 @@ func (s *Server) conversationTokens(w http.ResponseWriter, r *http.Request) {
 // pushes each newly appended activity for the task. The seq cursor makes history +
 // live join gap-free; on reconnect the client passes its last seq to catch any
 // dropped events. Optional ?intent=<id> scopes the stream to one worker session.
-// getLogs returns recent backend log lines (Seq > since), newest-last.
-func (s *Server) getLogs(w http.ResponseWriter, r *http.Request) {
-	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
-	limit := atoiDefault(r.URL.Query().Get("limit"), 500)
-	lines, cursor := logSink.recent(since, limit)
-	writeJSON(w, 200, map[string]any{"items": lines, "cursor": cursor})
-}
-
-// getLogsHistory returns older log lines from the DB (before a given db_id).
-// GET /api/logs/history?before=<db_id>&limit=200
-// Returns {items:[LogLine], has_more: bool}.
-func (s *Server) getLogsHistory(w http.ResponseWriter, r *http.Request) {
-	if s.m.pg == nil {
-		writeJSON(w, 200, map[string]any{"items": []any{}, "has_more": false})
-		return
-	}
-	before := int64(atoiDefault(r.URL.Query().Get("before"), 0))
-	limit := atoiDefault(r.URL.Query().Get("limit"), 200)
-	if limit > 500 {
-		limit = 500
-	}
-	// If no before given, return the most recent DB rows (mirrors ring restore).
-	var (
-		rows []*db.DBLog
-		err  error
-	)
-	if before <= 0 {
-		rows, err = s.m.pg.RecentLogs(limit)
-	} else {
-		rows, err = s.m.pg.ListLogsBefore(before, limit)
-	}
-	if err != nil {
-		writeErr(w, 500, "db: "+err.Error())
-		return
-	}
-	items := make([]LogLine, 0, len(rows))
-	for _, r := range rows {
-		items = append(items, LogLine{
-			DBID:  r.ID,
-			TS:    r.CreatedAt.Format(time.RFC3339),
-			Level: r.Level,
-			Tag:   r.Tag,
-			Text:  r.Text,
-		})
-	}
-	writeJSON(w, 200, map[string]any{"items": items, "has_more": len(rows) == limit})
-}
-
-// streamLogs is the live SSE tail of the backend log: replays history after
-// ?since=<seq>, then pushes each new line.
-func (s *Server) streamLogs(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		writeErr(w, 500, "streaming unsupported")
-		return
-	}
-	since := int64(atoiDefault(r.URL.Query().Get("since"), 0))
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("X-Accel-Buffering", "no")
-
-	ch, unsub := logSink.subscribe()
-	defer unsub()
-	send := func(l LogLine) {
-		b, _ := json.Marshal(l)
-		fmt.Fprintf(w, "data: %s\n\n", b)
-		flusher.Flush()
-	}
-	lines, cursor := logSink.recent(since, 1000)
-	for _, l := range lines {
-		send(l)
-	}
-	if cursor > since {
-		since = cursor
-	}
-	flusher.Flush()
-
-	ctx := r.Context()
-	ping := time.NewTicker(20 * time.Second)
-	defer ping.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case l, ok := <-ch:
-			if !ok {
-				return
-			}
-			if l.Seq <= since {
-				continue
-			}
-			since = l.Seq
-			send(l)
-		case <-ping.C:
-			fmt.Fprint(w, ": ping\n\n")
-			flusher.Flush()
-		}
-	}
-}
-
 func (s *Server) streamActivity(w http.ResponseWriter, r *http.Request) {
 	t := s.m.ResolveTask(r.URL.Query().Get("task"))
 	if t == nil {
@@ -3319,13 +2948,6 @@ func (s *Server) getTrafficBlob(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// getSettings returns the runtime app settings the UI toggles. The Brave API key
-// is returned as a boolean presence flag (brave_key_set), never the value itself,
-// so the UI can show "configured" without echoing the secret back.
-func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, s.settingsPayload())
-}
-
 func (s *Server) settingsPayload() map[string]any {
 	on, backend, braveKey, tavilyKey, proxy := s.m.WebSearch()
 	pyStored, _, _ := s.m.pg.GetSetting(settingPythonInterp)
@@ -3341,12 +2963,12 @@ func (s *Server) settingsPayload() map[string]any {
 		"web_search_backend":       backend,
 		"brave_key_set":            strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
-		"web_search_proxy":         maskProxyURL(proxy),                // the separate egress proxy (http/https/socks5), empty = a direct connection
-		"global_proxy":             maskProxyURL(s.m.GlobalProxy()),    // the global egress proxy (http/https/socks5) that all target traffic goes through, empty = a direct connection
-		"python_interpreter":       strings.TrimSpace(pyStored), // the value set by the user or automatically (empty = use runtime detection)
-		"workers":                  s.m.Workers(),               // the number of concurrent work agents (3 by default); it applies to tasks started afterwards
-		"task_concurrency_enabled": concOn,                      // the task concurrency cap switch (off by default)
-		"task_concurrency_limit":   concLimit,                   // the cap on simultaneously running tasks (5 by default once enabled)
+		"web_search_proxy":         maskProxyURL(proxy),             // the separate egress proxy (http/https/socks5), empty = a direct connection
+		"global_proxy":             maskProxyURL(s.m.GlobalProxy()), // the global egress proxy (http/https/socks5) that all target traffic goes through, empty = a direct connection
+		"python_interpreter":       strings.TrimSpace(pyStored),     // the value set by the user or automatically (empty = use runtime detection)
+		"workers":                  s.m.Workers(),                   // the number of concurrent work agents (3 by default); it applies to tasks started afterwards
+		"task_concurrency_enabled": concOn,                          // the task concurrency cap switch (off by default)
+		"task_concurrency_limit":   concLimit,                       // the cap on simultaneously running tasks (5 by default once enabled)
 		// LLM failover. Off by default; once enabled, an agent using the globally active configuration
 		// switches to the next configuration automatically when the current one is unavailable. bind_fallback is only meaningful while failover is on (off by default).
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
@@ -3384,317 +3006,6 @@ func notifyDigestIntervalMin(pg *db.DB) int {
 		return notifyDefaultDigestMinutes
 	}
 	return n
-}
-
-// pgDetectPython re-runs interpreter detection, stores + returns it.
-func (s *Server) pgDetectPython(w http.ResponseWriter, r *http.Request) {
-	p := detectPython()
-	if p == "" {
-		writeErr(w, 404, "no python was detected (neither python3 nor python is on PATH)")
-		return
-	}
-	if err := s.m.pg.SetSetting(settingPythonInterp, p); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"python_interpreter": p})
-}
-
-// putSettings applies a settings change. Toggling traffic_capture rebuilds the
-// agents (applyLLM) so the new proxy/traffic-tools/prompt state takes hold — when
-// off, agents get no proxy config, no traffic tools, and no proxy prompt content.
-func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		TrafficCapture      *bool `json:"traffic_capture"`
-		AgentTrafficBinding *bool `json:"agent_traffic_binding"`
-		LLMRecord           *bool `json:"llm_record"` // the LLM recording switch (off by default); it takes effect immediately with no agent rebuild
-		// Web search. WebSearchEnabled/Backend toggle the tool + backend; BraveKey/TavilyKey
-		// are optional — omit (null) to leave a stored key untouched, send "" to clear.
-		WebSearchEnabled *bool   `json:"web_search_enabled"`
-		WebSearchBackend *string `json:"web_search_backend"`
-		BraveKey         *string `json:"brave_search_api_key"`
-		TavilyKey        *string `json:"tavily_search_api_key"`
-		WebSearchProxy   *string `json:"web_search_proxy"`   // the separate egress proxy (http/https/socks5); null = unchanged, "" = cleared
-		GlobalProxy      *string `json:"global_proxy"`       // the global egress proxy (http/https/socks5); null = unchanged, "" = cleared (a direct connection)
-		PythonInterp     *string `json:"python_interpreter"` // the python interpreter path for custom script tools
-		Workers          *int    `json:"workers"`            // the number of concurrent work agents (>0); it applies to tasks started afterwards
-		// The task concurrency cap: the maximum number of tasks "running" at once. Off = unlimited; once on, a new task over the cap is queued and starts automatically when a slot frees up.
-		ConcurrencyEnabled *bool `json:"task_concurrency_enabled"`
-		ConcurrencyLimit   *int  `json:"task_concurrency_limit"`
-		// The LLM failover switch + the "fall back to the failover chain even when a bound configuration
-		// fails" switch. Both need the provider chain rebuilt to take effect, so they go through the changed -> applyLLM path below.
-		LLMPoolEnabled      *bool `json:"llm_pool_enabled"`
-		LLMPoolBindFallback *bool `json:"llm_pool_bind_fallback"`
-		// The operating-constraint injection scope switches (all on by default); they take effect immediately (the planner/worker read them each round) with no agent rebuild.
-		ConstraintsInjectPlanner *bool `json:"constraints_inject_planner"`
-		ConstraintsInjectWorker  *bool `json:"constraints_inject_worker"`
-		// Experimental: the noa context compaction switch (off by default); read once per run, applying to runs started afterwards with no agent rebuild.
-		NoaCompaction *bool `json:"noa_compaction"`
-		// The global settings for finding IM notifications. All three are read once per round by the delivery engine, so a change takes effect immediately
-		// with no agent rebuild and no restart.
-		NotifyEnabled    *bool   `json:"notify_enabled"`
-		NotifyBaseURL    *string `json:"notify_public_base_url"`
-		NotifyDigestMins *int    `json:"notify_digest_interval_min"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if req.ConstraintsInjectPlanner != nil {
-		if err := s.m.pg.SetBool(settingConstraintsInjectPlanner, *req.ConstraintsInjectPlanner); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.ConstraintsInjectWorker != nil {
-		if err := s.m.pg.SetBool(settingConstraintsInjectWorker, *req.ConstraintsInjectWorker); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.NoaCompaction != nil {
-		// The resolver is read once per run, so a switch takes effect immediately for runs started afterwards, with no applyLLM rebuild.
-		if err := s.m.SetNoaCompaction(*req.NoaCompaction); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	// The global notification settings: the delivery engine re-reads them every round, so they take effect immediately with no restart.
-	if req.NotifyEnabled != nil {
-		if err := s.m.pg.SetBool(settingNotifyEnabled, *req.NotifyEnabled); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.NotifyBaseURL != nil {
-		// Trim the trailing slash uniformly: back-links are assembled with fmt.Sprintf("%s/function/..."),
-		// so leaving it would produce a double-slash path like "//function/...".
-		base := trimTrailingSlash(strings.TrimSpace(*req.NotifyBaseURL))
-		if base != "" && !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
-			writeErr(w, 400, "the back-link address must start with http:// or https://")
-			return
-		}
-		if err := s.m.pg.SetSetting(settingNotifyPublicBaseURL, base); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.NotifyDigestMins != nil {
-		// A lower bound of 1 minute: anything shorter is effectively realtime pushing, for which the channel should simply be set to realtime mode.
-		if *req.NotifyDigestMins < 1 || *req.NotifyDigestMins > 24*60 {
-			writeErr(w, 400, "the digest period must be between 1 and 1440 minutes")
-			return
-		}
-		if err := s.m.pg.SetSetting(settingNotifyDigestMinutes, strconv.Itoa(*req.NotifyDigestMins)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.Workers != nil {
-		if err := s.m.SetWorkers(*req.Workers); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-	}
-	if req.ConcurrencyEnabled != nil || req.ConcurrencyLimit != nil {
-		// A partial PUT: a field that was not given falls back to its current value, so changing one does not reset the other.
-		curOn, curLimit := s.m.ConcurrencyLimit()
-		if curLimit == 0 {
-			curLimit = defaultConcurrencyLimit
-		}
-		on, limit := curOn, curLimit
-		if req.ConcurrencyEnabled != nil {
-			on = *req.ConcurrencyEnabled
-		}
-		if req.ConcurrencyLimit != nil {
-			limit = *req.ConcurrencyLimit
-		}
-		if err := s.m.SetConcurrency(on, limit); err != nil {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		// Reconcile once immediately: release the whole queue when it is turned off, and fill the slots when the cap is raised, without waiting for the next tick.
-		go s.reconcileConcurrency()
-	}
-	if req.PythonInterp != nil {
-		if err := s.m.pg.SetSetting(settingPythonInterp, strings.TrimSpace(*req.PythonInterp)); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.LLMRecord != nil {
-		// The recorder reads this flag on every call, so toggling it takes effect immediately with no applyLLM rebuild.
-		if err := s.m.SetLLMRecordEnabled(*req.LLMRecord); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	changed := false
-	if req.LLMPoolEnabled != nil {
-		if err := s.m.SetLLMPoolEnabled(*req.LLMPoolEnabled); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true // the provider chain itself changes shape → rebuild
-	}
-	if req.LLMPoolBindFallback != nil {
-		if err := s.m.SetLLMPoolBindFallback(*req.LLMPoolBindFallback); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
-	}
-	if req.LLMPoolEnabled != nil || req.LLMPoolBindFallback != nil {
-		// Pinned tasks' planner/worker and per-profile chat agents hold providers
-		// built under the OLD switch state — drop them so they pick up the new one.
-		s.invalidateProfileAgents()
-	}
-	if req.AgentTrafficBinding != nil {
-		if err := s.m.pg.SetBool(settingAgentTrafficBinding, *req.AgentTrafficBinding); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-	}
-	if req.TrafficCapture != nil {
-		if err := s.m.SetTrafficEnabled(*req.TrafficCapture); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
-	}
-	if req.GlobalProxy != nil {
-		incomingProxy := strings.TrimSpace(*req.GlobalProxy)
-		existingProxy := s.m.GlobalProxy()
-		if incomingProxy == "" || !isMaskedProxyURL(incomingProxy) || incomingProxy != maskProxyURL(existingProxy) {
-			// Validation failure (bad scheme/host) is a client error, not a 500.
-			if err := s.m.SetGlobalProxy(*req.GlobalProxy); err != nil {
-				writeErr(w, 400, err.Error())
-				return
-			}
-			changed = true // capture-off egress is baked into agents at build time → rebuild
-		}
-	}
-	if req.WebSearchEnabled != nil || req.WebSearchBackend != nil || req.BraveKey != nil || req.TavilyKey != nil || req.WebSearchProxy != nil {
-		// Fill unspecified fields from current state so a partial PUT doesn't reset them.
-		on, backend, _, _, storedWebSearchProxy := s.m.WebSearch()
-		if req.WebSearchEnabled != nil {
-			on = *req.WebSearchEnabled
-		}
-		if req.WebSearchBackend != nil {
-			backend = *req.WebSearchBackend
-		}
-		webSearchProxy := req.WebSearchProxy
-		if webSearchProxy != nil {
-			incomingProxy := strings.TrimSpace(*webSearchProxy)
-			if incomingProxy != "" && isMaskedProxyURL(incomingProxy) && incomingProxy == maskProxyURL(storedWebSearchProxy) {
-				webSearchProxy = nil
-			}
-		}
-		if err := s.m.SetWebSearch(on, backend, req.BraveKey, req.TavilyKey, webSearchProxy); err != nil {
-			writeErr(w, 500, err.Error())
-			return
-		}
-		changed = true
-	}
-	if changed {
-		// rebuild agents so the new proxy/tools/prompt/web-search take hold (only if LLM configured).
-		s.cfgMu.Lock()
-		cfg, on := s.llmCfg, s.llmOn
-		s.cfgMu.Unlock()
-		if on {
-			if err := s.applyLLM(cfg); err != nil {
-				writeErr(w, 500, err.Error())
-				return
-			}
-		}
-	}
-	writeJSON(w, 200, s.settingsPayload())
-}
-
-// testWebSearch runs a real "test" search with the given (or currently saved)
-// backend/proxy/key to verify the config can actually reach a search backend —
-// mirroring testLLM. Backend/proxy come from the request (so the form's unsaved
-// edits are tested); empty API keys fall back to stored values so the user need
-// not retype them. Always 200 with {ok, error?, count?, backend?}.
-func (s *Server) testWebSearch(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Backend   string `json:"web_search_backend"`
-		Proxy     string `json:"web_search_proxy"`
-		BraveKey  string `json:"brave_search_api_key"`
-		TavilyKey string `json:"tavily_search_api_key"`
-	}
-	// Empty body is fine — fall back entirely to the saved config below.
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	_, backend, storedBraveKey, storedTavilyKey, storedProxy := s.m.WebSearch()
-	if strings.TrimSpace(req.Backend) != "" {
-		backend = req.Backend
-	}
-	storedProxy = strings.TrimSpace(storedProxy)
-	// Proxy is taken from the form as-is (empty = direct), so testing reflects exactly
-	// what's shown — including an intentional "clear proxy to test direct" before saving.
-	proxy := strings.TrimSpace(req.Proxy)
-	if proxy != "" && isMaskedProxyURL(proxy) && proxy == maskProxyURL(storedProxy) {
-		proxy = storedProxy
-	}
-	// API keys are secrets the form omits when already saved, so fall back to stored.
-	braveKey := storedBraveKey
-	if strings.TrimSpace(req.BraveKey) != "" {
-		braveKey = req.BraveKey
-	}
-	tavilyKey := storedTavilyKey
-	if strings.TrimSpace(req.TavilyKey) != "" {
-		tavilyKey = req.TavilyKey
-	}
-	usingStoredSecret := false
-	switch strings.ToLower(strings.TrimSpace(backend)) {
-	case "brave-free":
-		usingStoredSecret = strings.TrimSpace(req.BraveKey) == "" && strings.TrimSpace(storedBraveKey) != ""
-	case "tavily":
-		usingStoredSecret = strings.TrimSpace(req.TavilyKey) == "" && strings.TrimSpace(storedTavilyKey) != ""
-	case deepSeekWebSearchBackend:
-		usingStoredSecret = true
-	}
-	if usingStoredSecret && proxy != "" && proxy != storedProxy {
-		writeErr(w, http.StatusBadRequest, "cannot override proxy when reusing a stored API key")
-		return
-	}
-	if err := validateEgressURL(r.Context(), proxy, true); err != nil {
-		writeErr(w, http.StatusBadRequest, "invalid proxy: "+err.Error())
-		return
-	}
-	cfg := actool.WebSearchConfig{Backend: backend, BraveAPIKey: braveKey, TavilyAPIKey: tavilyKey, Proxy: proxy}
-	// Hard cap so a slow/blocked proxy can't hang the request.
-	wall := 30 * time.Second
-	// deepseek's credentials are not in the form and come from the currently active LLM configuration;
-	// it also runs one model inference per search,
-	// for which the generic 30s cap is tight, so it is relaxed separately. No prediction is made here
-	// about whether the configuration works -- this test exists precisely so the user can confirm it themselves, and a real failure below is more informative than a prediction.
-	probeQuery := "test"
-	if strings.TrimSpace(backend) == deepSeekWebSearchBackend {
-		cfg.DeepSeekBaseURL, cfg.DeepSeekAPIKey, cfg.DeepSeekModel = s.m.deepSeekSearchCreds()
-		if err := validateEgressURL(r.Context(), cfg.DeepSeekBaseURL, false); err != nil {
-			writeErr(w, http.StatusBadRequest, "invalid base_url: "+err.Error())
-			return
-		}
-		wall = 120 * time.Second
-		// The search terms are chosen by the model on DeepSeek's side, and something as vague as "test" would make it skip the search and answer directly.
-		probeQuery = "DeepSeek company official website"
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), wall)
-	defer cancel()
-	results, err := actool.WebSearchProbe(ctx, cfg, probeQuery, 3)
-	if err != nil {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": err.Error(), "backend": backend})
-		return
-	}
-	if len(results) == 0 {
-		writeJSON(w, 200, map[string]any{"ok": false, "error": "the search returned 0 results (it may be rate-limited, or the proxy is unreachable)", "backend": backend})
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true, "count": len(results), "backend": backend})
 }
 
 // mainSessions lists the task's main-agent conversation segments (newest-first) and
@@ -3922,56 +3233,7 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 	}
 }
 
-func (s *Server) getReport(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeErr(w, 404, "no active task")
-		return
-	}
-	findings, _ := t.Store.ListByKind(db.KindFinding, 1000) // findings only (facts are a separate KindFact and do not enter the report)
-	counts := map[string]int{}
-	for _, ty := range []string{"root_domain", "ip", "subdomain", "app", "service", "endpoint"} {
-		ns, _ := s.m.Assets().QueryByType(ty, 100000, 0)
-		if len(ns) > 0 {
-			counts[ty] = len(ns)
-		}
-	}
-	md := report.Markdown(report.Input{
-		Title: t.Description, Goal: t.Goal, GeneratedAt: time.Now(),
-		AssetCounts: counts, Findings: findings,
-	})
-	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.WriteHeader(200)
-	_, _ = w.Write([]byte(md))
-}
-
-func (s *Server) getAudit(w http.ResponseWriter, r *http.Request) {
-	t := s.m.ResolveTask(r.URL.Query().Get("task"))
-	if t == nil {
-		writeJSON(w, 200, []any{})
-		return
-	}
-	writeJSON(w, 200, map[string]any{"entries": t.Guard.Audit(), "attributions": t.Guard.Attributions()})
-}
-
-// gc is a no-op stub (GC not yet implemented in the new asset store).
-func (s *Server) gc(w http.ResponseWriter, r *http.Request) {
-	writeJSON(w, 200, map[string]any{"removed": 0})
-}
-
 // --- utils ---
-
-func securityHeaders(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			w.Header().Set("Cache-Control", "no-store")
-		}
-		next.ServeHTTP(w, r)
-	})
-}
 
 const redactedProxyPassword = "***"
 
@@ -4068,23 +3330,6 @@ func isAllowedCORSOrigin(origin string) bool {
 	}
 	host := strings.ToLower(parsed.Hostname())
 	return host == "localhost" || host == "127.0.0.1"
-}
-
-func cors(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		if isAllowedCORSOrigin(origin) {
-			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Add("Vary", "Origin")
-		}
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type,Authorization")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		next.ServeHTTP(w, r)
-	})
 }
 
 func writeJSON(w http.ResponseWriter, code int, v any) {

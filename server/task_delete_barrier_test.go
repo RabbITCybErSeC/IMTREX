@@ -335,8 +335,7 @@ func TestTaskChatUploadRejectsDeleteBarrierBeforeCreatingDirectory(t *testing.T)
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/chat/upload?scope=task&id=7", nil)
-	rec := httptest.NewRecorder()
-	s.chatUpload(rec, req)
+	rec := serveAPIRequest(s, req)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 while deleting, got %d: %s", rec.Code, rec.Body.String())
 	}

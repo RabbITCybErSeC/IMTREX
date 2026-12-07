@@ -15,12 +15,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
 	"github.com/RabbITCybErSeC/IMTREX/llmrec"
+	"github.com/RabbITCybErSeC/IMTREX/server/api"
 	"github.com/RabbITCybErSeC/IMTREX/sidequestion"
+	"github.com/gin-gonic/gin"
 )
 
 type sideRun struct {
@@ -270,10 +272,14 @@ func (s *Server) sideParent(w http.ResponseWriter, r *http.Request, kind string)
 	return p, true
 }
 
-func (s *Server) registerSideRoutes(mux *http.ServeMux) {
-	for _, route := range []struct{ path, kind string }{{"/api/conversations/{id}", "conversation"}, {"/api/tasks/{id}/chat", "main"}, {"/api/tasks/{id}/intents/{iid}", "worker"}} {
-		for _, method := range []string{"GET", "POST", "DELETE"} {
-			mux.HandleFunc(method+" "+route.path+"/side-questions", func(w http.ResponseWriter, r *http.Request) {
+func (s *Server) registerSideRoutes(engine *gin.Engine) {
+	for _, route := range []struct{ path, kind string }{
+		{"/api/conversations/:id", "conversation"},
+		{"/api/tasks/:id/chat", "main"},
+		{"/api/tasks/:id/intents/:iid", "worker"},
+	} {
+		for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
+			api.MountLegacy(engine, method, route.path+"/side-questions", func(w http.ResponseWriter, r *http.Request) {
 				p, ok := s.sideParent(w, r, route.kind)
 				if ok {
 					s.handleSideQuestions(w, r, p)
@@ -281,8 +287,8 @@ func (s *Server) registerSideRoutes(mux *http.ServeMux) {
 			})
 		}
 	}
-	mux.HandleFunc("GET /api/side-questions/{requestID}/events", s.sideEvents)
-	mux.HandleFunc("POST /api/side-questions/{requestID}/cancel", s.cancelSideRequest)
+	api.MountLegacy(engine, http.MethodGet, "/api/side-questions/:requestID/events", s.sideEvents)
+	api.MountLegacy(engine, http.MethodPost, "/api/side-questions/:requestID/cancel", s.cancelSideRequest)
 }
 
 func (s *Server) handleSideQuestions(w http.ResponseWriter, r *http.Request, p sidequestion.Parent) {

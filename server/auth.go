@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/server/api"
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -180,32 +181,6 @@ func enforceAuthRateLimit(writer http.ResponseWriter, request *http.Request) boo
 	return false
 }
 
-func isSSERoute(path string) bool {
-	switch path {
-	case "/api/logs/stream", "/api/update/stream", "/api/exploration/activity/stream":
-		return true
-	}
-	const sidePrefix = "/api/side-questions/"
-	const sideSuffix = "/events"
-	if len(path) <= len(sidePrefix)+len(sideSuffix) {
-		return false
-	}
-	if !strings.HasPrefix(path, sidePrefix) || !strings.HasSuffix(path, sideSuffix) {
-		return false
-	}
-	requestID := path[len(sidePrefix) : len(path)-len(sideSuffix)]
-	return !strings.Contains(requestID, "/")
-}
-
-func isPublicAPIRoute(path string) bool {
-	switch path {
-	case "/api/health", "/api/auth/status", "/api/auth/init", "/api/auth/login":
-		return true
-	default:
-		return false
-	}
-}
-
 // Shared error for failed password-related reads. These handlers must not confuse
 // a failed read with an unset password: that could allow an unauthenticated
 // request to overwrite an existing administrator password.
@@ -331,39 +306,9 @@ func (server *Server) bumpTokenVersion(pg *db.DB) {
 	defaultTokenVersions.set(server, nextVersion)
 }
 
-// extractToken reads the JWT from Authorization: Bearer header, imtrex_token cookie,
-// or ?token= query param on SSE routes only (EventSource cannot send custom headers).
-func extractToken(request *http.Request) string {
-	if header := request.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
-		return strings.TrimPrefix(header, "Bearer ")
-	}
-	if cookie, err := request.Cookie("imtrex_token"); err == nil && cookie.Value != "" {
-		return cookie.Value
-	}
-	if isSSERoute(request.URL.Path) {
-		return request.URL.Query().Get("token")
-	}
-	return ""
-}
-
-// requireAuth wraps h with JWT validation for every route outside the explicit public allowlist.
-func (s *Server) requireAuth(h http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if isPublicAPIRoute(r.URL.Path) {
-			h.ServeHTTP(w, r)
-			return
-		}
-		tok := extractToken(r)
-		if tok == "" {
-			writeErr(w, 401, "Unauthorized")
-			return
-		}
-		if !verifyJWTForVersion(tok, s.jwtKey, s.currentTokenVersion()) {
-			writeErr(w, 401, "Token is invalid or expired")
-			return
-		}
-		h.ServeHTTP(w, r)
-	})
+// VerifyToken validates a JWT against the server's signing key and current token version.
+func (server *Server) VerifyToken(token string) bool {
+	return verifyJWTForVersion(token, server.jwtKey, server.currentTokenVersion())
 }
 
 func (s *Server) authDataSource(w http.ResponseWriter) (*db.DB, bool) {
@@ -450,7 +395,7 @@ func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
 // POST /api/auth/change-password — changes the admin password. Requires a valid
 // JWT AND the current password.
 func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
-	if !verifyJWTForVersion(extractToken(r), s.jwtKey, s.currentTokenVersion()) {
+	if !s.VerifyToken(api.ExtractToken(r)) {
 		writeErr(w, 401, "Unauthorized")
 		return
 	}

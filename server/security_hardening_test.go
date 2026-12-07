@@ -168,8 +168,7 @@ func TestWorkspaceBlocksProtectedCAPathAndSymlinkEscape(t *testing.T) {
 		t.Fatalf("wsResolve(traffic/notes.txt) failed, want allowed")
 	}
 
-	rec := httptest.NewRecorder()
-	srv.wsList(rec, httptest.NewRequest(http.MethodGet, "/api/workspace/list?path=traffic", nil))
+	rec := serveAPI(srv, http.MethodGet, "/api/workspace/list?path=traffic", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("wsList traffic status = %d, want 200; body=%s", rec.Code, rec.Body.String())
 	}
