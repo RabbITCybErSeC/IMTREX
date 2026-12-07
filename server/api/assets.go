@@ -3,9 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 
@@ -466,7 +464,7 @@ func (handler *AssetHandler) deleteCompany(ginCtx *gin.Context) {
 		return
 	}
 	var request DeleteCompanyRequest
-	if err := bindOptionalJSON(ginCtx, handler.maxMutationBodySize, &request); err != nil {
+	if err := BindJSON(ginCtx, handler.maxMutationBodySize, &request, AllowEmptyBody()); err != nil {
 		WriteError(ginCtx, err)
 		return
 	}
@@ -516,7 +514,7 @@ func (handler *AssetHandler) scopeSentryStatus(ginCtx *gin.Context) {
 
 func (handler *AssetHandler) scopeSentryDatasource(ginCtx *gin.Context) {
 	var request ScopeSentryDatasourceRequest
-	if err := bindOptionalJSON(ginCtx, handler.maxMutationBodySize, &request); err != nil {
+	if err := BindJSON(ginCtx, handler.maxMutationBodySize, &request, AllowEmptyBody()); err != nil {
 		WriteError(ginCtx, err)
 		return
 	}
@@ -566,42 +564,4 @@ func (handler *AssetHandler) scopeSentrySync(ginCtx *gin.Context) {
 		return
 	}
 	WriteJSON(ginCtx, http.StatusOK, result)
-}
-
-// bindOptionalJSON accepts an empty request body (io.EOF) while still enforcing
-// maxBytes and rejecting malformed or trailing JSON tokens.
-func bindOptionalJSON(ginCtx *gin.Context, maxBytes int64, dst any) error {
-	if ginCtx.Request == nil || ginCtx.Request.Body == nil {
-		return nil
-	}
-	if maxBytes > 0 {
-		ginCtx.Request.Body = http.MaxBytesReader(ginCtx.Writer, ginCtx.Request.Body, maxBytes)
-	}
-	decoder := json.NewDecoder(ginCtx.Request.Body)
-	if err := decoder.Decode(dst); err != nil {
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		return classifyJSONError(err)
-	}
-	var trailing any
-	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
-		if err == nil {
-			return &ServiceError{Kind: ErrValidation, Message: "invalid JSON: multiple values"}
-		}
-		return classifyJSONError(err)
-	}
-	return nil
-}
-
-func queryPositiveInt(ginCtx *gin.Context, key string, fallback int) int {
-	raw := ginCtx.Query(key)
-	if raw == "" {
-		return fallback
-	}
-	parsed, err := strconv.Atoi(raw)
-	if err != nil || parsed <= 0 {
-		return fallback
-	}
-	return parsed
 }

@@ -33,39 +33,19 @@ func TestRouterMiddlewareAndNoRouteIsolation(t *testing.T) {
 		AuthVerifier:    stubAuthVerifier{validToken: "good-token"},
 		IsAllowedOrigin: allowLocal,
 		WebUIHandler:    webUI,
-		LegacyRoutes: []LegacyRoute{
-			{
-				Method: http.MethodGet,
-				Path:   "/api/health",
-				Handler: func(writer http.ResponseWriter, request *http.Request) {
-					writer.Header().Set("Content-Type", "application/json")
-					writer.WriteHeader(http.StatusOK)
-					_, _ = writer.Write([]byte(`{"ok":true}`))
-				},
-			},
-			{
-				Method: http.MethodGet,
-				Path:   "/api/logs/stream",
-				Handler: func(writer http.ResponseWriter, request *http.Request) {
-					writer.Header().Set("Cache-Control", "no-cache")
-					writer.WriteHeader(http.StatusOK)
-				},
-			},
-			{
-				Method: http.MethodGet,
-				Path:   "/api/tasks",
-				Handler: func(writer http.ResponseWriter, request *http.Request) {
-					writer.WriteHeader(http.StatusOK)
-				},
-			},
-			{
-				Method: http.MethodGet,
-				Path:   "/api/panic",
-				Handler: func(writer http.ResponseWriter, request *http.Request) {
-					panic("boom")
-				},
-			},
-		},
+	})
+	router.GET("/api/health", func(ginCtx *gin.Context) {
+		ginCtx.Data(http.StatusOK, "application/json", []byte(`{"ok":true}`))
+	})
+	router.GET("/api/logs/stream", func(ginCtx *gin.Context) {
+		ginCtx.Header("Cache-Control", "no-cache")
+		ginCtx.Status(http.StatusOK)
+	})
+	router.GET("/api/tasks", func(ginCtx *gin.Context) {
+		ginCtx.Status(http.StatusOK)
+	})
+	router.GET("/api/panic", func(ginCtx *gin.Context) {
+		panic("boom")
 	})
 
 	t.Run("public api gets security headers and no-store", func(t *testing.T) {
@@ -181,17 +161,17 @@ func TestRouterMiddlewareAndNoRouteIsolation(t *testing.T) {
 	})
 }
 
-func TestMountLegacyTrimsSingleLeadingSlashForWildcardFile(t *testing.T) {
+func TestEnginePathDecodingParity(t *testing.T) {
 	var gotName string
 	var gotFile string
 
 	router := NewRouter(RouterConfig{
 		AuthVerifier: stubAuthVerifier{validToken: "good-token"},
 	})
-	MountLegacy(router, http.MethodGet, "/api/skills/:name/files/*file", func(writer http.ResponseWriter, request *http.Request) {
-		gotName = request.PathValue("name")
-		gotFile = request.PathValue("file")
-		writer.WriteHeader(http.StatusOK)
+	router.GET("/api/skills/:name/files/*file", func(ginCtx *gin.Context) {
+		gotName = ginCtx.Param("name")
+		gotFile = strings.TrimPrefix(ginCtx.Param("file"), "/")
+		ginCtx.Status(http.StatusOK)
 	})
 
 	cases := []struct {

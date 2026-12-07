@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"runtime"
-	"sync"
 	"time"
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
@@ -122,18 +121,11 @@ func (service *systemService) Stats(taskID string) (map[string]any, error) {
 
 func (service *systemService) Logs(since int64, limit int) api.LogsResponse {
 	lines, cursor := logSink.recent(since, limit)
-	if lines == nil {
-		return api.LogsResponse{Items: nil, Cursor: cursor}
-	}
-	items := make([]api.LogLine, len(lines))
-	for index, line := range lines {
-		items[index] = toAPILogLine(line)
-	}
-	return api.LogsResponse{Items: items, Cursor: cursor}
+	return api.LogsResponse{Items: lines, Cursor: cursor}
 }
 
 func (service *systemService) LogsHistory(before int64, limit int) (api.LogsHistoryResponse, error) {
-	if service.server == nil || service.server.m == nil || service.server.m.pg == nil {
+	if service.server.m.pg == nil {
 		return api.LogsHistoryResponse{Items: []api.LogLine{}, HasMore: false}, nil
 	}
 	if limit > 500 {
@@ -166,67 +158,18 @@ func (service *systemService) LogsHistory(before int64, limit int) (api.LogsHist
 
 func (service *systemService) StreamLogs(since int64) ([]api.LogLine, int64, <-chan api.LogLine, func()) {
 	// Subscribe before reading recent lines so events emitted concurrently are not lost.
-	rawCh, rawUnsub := logSink.subscribe()
+	ch, unsubscribe := logSink.subscribe()
 	lines, cursor := logSink.recent(since, 1000)
-
-	initial := make([]api.LogLine, len(lines))
-	for index, line := range lines {
-		initial[index] = toAPILogLine(line)
-	}
-
-	outCh := make(chan api.LogLine, 256)
-	done := make(chan struct{})
-	var stopOnce sync.Once
-	unsubscribe := func() {
-		stopOnce.Do(func() {
-			close(done)
-			rawUnsub()
-		})
-	}
-
-	go func() {
-		defer close(outCh)
-		for {
-			select {
-			case <-done:
-				return
-			case line, ok := <-rawCh:
-				if !ok {
-					return
-				}
-				select {
-				case outCh <- toAPILogLine(line):
-				case <-done:
-					return
-				}
-			}
-		}
-	}()
-
-	return initial, cursor, outCh, unsubscribe
+	return lines, cursor, ch, unsubscribe
 }
 
 func (service *systemService) Audit(taskID string) (*api.AuditResponse, error) {
-	if service.server == nil || service.server.m == nil {
-		return nil, nil
-	}
 	task := service.server.m.ResolveTask(taskID)
 	if task == nil {
 		return nil, nil
 	}
-	rawEntries := task.Guard.Audit()
-	entries := make([]api.AuditEntry, len(rawEntries))
-	for index, entry := range rawEntries {
-		entries[index] = api.AuditEntry{
-			TS:      entry.TS,
-			Tool:    entry.Tool,
-			Action:  entry.Action,
-			Reason:  entry.Reason,
-			Command: entry.Command,
-		}
-	}
 	return &api.AuditResponse{
-		Entries:      entries,
+		Entries:      task.Guard.Audit(),
 		Attributions: task.Guard.Attributions(),
 	}, nil
 }
@@ -236,9 +179,6 @@ func (service *systemService) RunGC() int {
 }
 
 func (service *systemService) Report(taskID string) (string, error) {
-	if service.server == nil || service.server.m == nil {
-		return "", &api.ServiceError{Kind: api.ErrNotFound, Message: "no active task"}
-	}
 	task := service.server.m.ResolveTask(taskID)
 	if task == nil {
 		return "", &api.ServiceError{Kind: api.ErrNotFound, Message: "no active task"}
@@ -381,65 +321,11 @@ func (service *systemService) RollbackUpdate() error {
 }
 
 func (service *systemService) StreamUpdate() (api.UpdateProgress, <-chan api.UpdateProgress, func()) {
-	rawCh, rawUnsub := updHub.subscribe()
+	ch, unsubscribe := updHub.subscribe()
 	current, _ := updHub.snapshot()
-
-	outCh := make(chan api.UpdateProgress, 64)
-	done := make(chan struct{})
-	var stopOnce sync.Once
-	unsubscribe := func() {
-		stopOnce.Do(func() {
-			close(done)
-			rawUnsub()
-		})
-	}
-
-	go func() {
-		defer close(outCh)
-		for {
-			select {
-			case <-done:
-				return
-			case progress, ok := <-rawCh:
-				if !ok {
-					return
-				}
-				select {
-				case outCh <- toAPIUpdateProgress(progress):
-				case <-done:
-					return
-				}
-			}
-		}
-	}()
-
-	return toAPIUpdateProgress(current), outCh, unsubscribe
+	return current, ch, unsubscribe
 }
 
 func (service *systemService) globalProxy() string {
-	if service.server == nil || service.server.m == nil {
-		return ""
-	}
 	return service.server.m.GlobalProxy()
-}
-
-func toAPILogLine(line LogLine) api.LogLine {
-	return api.LogLine{
-		Seq:   line.Seq,
-		DBID:  line.DBID,
-		TS:    line.TS,
-		Level: line.Level,
-		Tag:   line.Tag,
-		Text:  line.Text,
-	}
-}
-
-func toAPIUpdateProgress(progress updateProgress) api.UpdateProgress {
-	return api.UpdateProgress{
-		Phase:   string(progress.Phase),
-		Percent: progress.Percent,
-		Message: progress.Message,
-		Version: progress.Version,
-		Error:   progress.Error,
-	}
 }

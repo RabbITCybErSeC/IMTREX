@@ -9,11 +9,13 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/RabbITCybErSeC/IMTREX/db"
 )
 
 type mockExplorationService struct {
 	streamActivityFn func(task string, intentID *int64) (*ActivityStreamSession, error)
-	getTrafficBlobFn func(hash string) (io.ReadCloser, int64, string, error)
+	getTrafficBlobFn func(hash string) (io.ReadCloser, int64, error)
 }
 
 func (mock *mockExplorationService) Frontier(string, int) any {
@@ -44,7 +46,7 @@ func (mock *mockExplorationService) StreamActivity(task string, intentID *int64)
 	if mock.streamActivityFn != nil {
 		return mock.streamActivityFn(task, intentID)
 	}
-	updates := make(chan ActivitySSEEvent)
+	updates := make(chan db.Activity)
 	close(updates)
 	return &ActivityStreamSession{Updates: updates}, nil
 }
@@ -87,12 +89,12 @@ func (mock *mockExplorationService) GetTrafficExchange(id string) (any, any, err
 	}
 	return "GET / HTTP/1.1", "HTTP/1.1 200 OK", nil
 }
-func (mock *mockExplorationService) GetTrafficBlob(hash string) (io.ReadCloser, int64, string, error) {
+func (mock *mockExplorationService) GetTrafficBlob(hash string) (io.ReadCloser, int64, error) {
 	if mock.getTrafficBlobFn != nil {
 		return mock.getTrafficBlobFn(hash)
 	}
 	payload := []byte("blob-bytes")
-	return io.NopCloser(bytes.NewReader(payload)), int64(len(payload)), "10", nil
+	return io.NopCloser(bytes.NewReader(payload)), int64(len(payload)), nil
 }
 
 func TestExplorationAndTrafficRoutes(t *testing.T) {
@@ -146,9 +148,9 @@ func TestExplorationAndTrafficRoutes(t *testing.T) {
 
 	t.Run("activity stream SSE replay and live updates", func(t *testing.T) {
 		unsubscribed := false
-		updates := make(chan ActivitySSEEvent, 2)
-		updates <- ActivitySSEEvent{ID: 10, Data: []byte(`{"id":10,"msg":"already-replayed"}`)}
-		updates <- ActivitySSEEvent{ID: 11, Data: []byte(`{"id":11,"msg":"live"}`)}
+		updates := make(chan db.Activity, 2)
+		updates <- db.Activity{ID: 10, Summary: "already-replayed"}
+		updates <- db.Activity{ID: 11, Summary: "live"}
 		close(updates)
 
 		sseService := &mockExplorationService{
@@ -160,7 +162,11 @@ func TestExplorationAndTrafficRoutes(t *testing.T) {
 						}
 						return []ActivitySSEEvent{{ID: 10, Data: []byte(`{"id":10,"msg":"replay"}`)}}, 10, nil
 					},
-					Updates:     updates,
+					Updates: updates,
+					Format: func(item db.Activity) (ActivitySSEEvent, bool) {
+						data, _ := json.Marshal(map[string]any{"id": item.ID, "msg": item.Summary})
+						return ActivitySSEEvent{ID: item.ID, Data: data}, true
+					},
 					Unsubscribe: func() { unsubscribed = true },
 				}, nil
 			},

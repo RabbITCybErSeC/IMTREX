@@ -178,13 +178,7 @@ func (service *taskService) DeleteTask(ctx context.Context, id string, opts api.
 		return nil, &api.ServiceError{Kind: api.ErrConflict, Message: err.Error(), Cause: err}
 	}
 
-	result, err := service.server.m.DeleteTask(canonicalID, DeleteTaskOptions{
-		DeleteAssets:     opts.DeleteAssets,
-		DeleteTraffic:    opts.DeleteTraffic,
-		DeleteFiles:      opts.DeleteFiles,
-		DeleteFindings:   opts.DeleteFindings,
-		DeleteLLMRecords: opts.DeleteLLMRecords,
-	})
+	result, err := service.server.m.DeleteTask(canonicalID, opts)
 	if err != nil {
 		var committed *taskDeleteCommittedError
 		if errors.As(err, &committed) {
@@ -774,10 +768,12 @@ func (service *taskService) DeleteConstraint(id string, constraintID int64) erro
 	return nil
 }
 
+func (service *taskService) CheckTaskExists(id string) error {
+	_, err := service.requireTask(id)
+	return err
+}
+
 func (service *taskService) requireTask(id string) (*Task, error) {
-	if service.server == nil || service.server.m == nil {
-		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
-	}
 	task, ok := service.server.m.Task(id)
 	if !ok {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}

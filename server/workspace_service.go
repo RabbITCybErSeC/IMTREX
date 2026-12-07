@@ -24,9 +24,6 @@ func newWorkspaceService(server *Server) *workspaceService {
 }
 
 func (service *workspaceService) List(_ context.Context, relPath string) (api.WorkspaceListResult, error) {
-	if service.server == nil || service.server.m == nil {
-		return api.WorkspaceListResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "workspace service unavailable"}
-	}
 	absPath, ok := service.server.wsResolve(relPath)
 	if !ok {
 		return api.WorkspaceListResult{}, &api.ServiceError{Kind: api.ErrValidation, Message: "illegal path"}
@@ -74,9 +71,6 @@ func (service *workspaceService) List(_ context.Context, relPath string) (api.Wo
 }
 
 func (service *workspaceService) Read(_ context.Context, relPath string) (api.WorkspaceReadResult, error) {
-	if service.server == nil || service.server.m == nil {
-		return api.WorkspaceReadResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "workspace service unavailable"}
-	}
 	absPath, ok := service.server.wsResolve(relPath)
 	if !ok {
 		return api.WorkspaceReadResult{}, &api.ServiceError{Kind: api.ErrValidation, Message: "illegal path"}
@@ -118,9 +112,6 @@ func (service *workspaceService) Read(_ context.Context, relPath string) (api.Wo
 }
 
 func (service *workspaceService) Write(_ context.Context, relPath, content string) (string, error) {
-	if service.server == nil || service.server.m == nil {
-		return "", &api.ServiceError{Kind: api.ErrUnavailable, Message: "workspace service unavailable"}
-	}
 	absPath, ok := service.server.wsResolve(relPath)
 	if !ok || absPath == filepath.Clean(service.server.m.dir) {
 		return "", &api.ServiceError{Kind: api.ErrValidation, Message: "illegal path"}
@@ -138,9 +129,6 @@ func (service *workspaceService) Write(_ context.Context, relPath, content strin
 }
 
 func (service *workspaceService) Mkdir(_ context.Context, relPath string) (string, error) {
-	if service.server == nil || service.server.m == nil {
-		return "", &api.ServiceError{Kind: api.ErrUnavailable, Message: "workspace service unavailable"}
-	}
 	absPath, ok := service.server.wsResolve(relPath)
 	if !ok || absPath == filepath.Clean(service.server.m.dir) {
 		return "", &api.ServiceError{Kind: api.ErrValidation, Message: "illegal path"}
@@ -152,9 +140,6 @@ func (service *workspaceService) Mkdir(_ context.Context, relPath string) (strin
 }
 
 func (service *workspaceService) Delete(_ context.Context, relPath string) error {
-	if service.server == nil || service.server.m == nil {
-		return &api.ServiceError{Kind: api.ErrUnavailable, Message: "workspace service unavailable"}
-	}
 	absPath, ok := service.server.wsResolve(relPath)
 	if !ok {
 		return &api.ServiceError{Kind: api.ErrValidation, Message: "illegal path"}
@@ -172,9 +157,6 @@ func (service *workspaceService) Delete(_ context.Context, relPath string) error
 }
 
 func (service *workspaceService) ResolveDownload(_ context.Context, relPath string) (api.WorkspaceDownload, error) {
-	if service.server == nil || service.server.m == nil {
-		return api.WorkspaceDownload{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "workspace service unavailable"}
-	}
 	absPath, ok := service.server.wsResolve(relPath)
 	if !ok {
 		return api.WorkspaceDownload{}, &api.ServiceError{Kind: api.ErrValidation, Message: "illegal path"}
@@ -190,9 +172,6 @@ func (service *workspaceService) ResolveDownload(_ context.Context, relPath stri
 }
 
 func (service *workspaceService) Upload(_ context.Context, relDir string, readFiles api.UploadReader) (int, error) {
-	if service.server == nil || service.server.m == nil {
-		return 0, &api.ServiceError{Kind: api.ErrUnavailable, Message: "workspace service unavailable"}
-	}
 	dirAbs, ok := service.server.wsResolve(relDir)
 	if !ok {
 		return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "illegal path"}
@@ -225,9 +204,6 @@ func (service *workspaceService) Upload(_ context.Context, relDir string, readFi
 }
 
 func (service *workspaceService) UploadChat(_ context.Context, scope, id string, readFiles api.UploadReader) ([]api.ChatAttachment, error) {
-	if service.server == nil || service.server.m == nil {
-		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "workspace service unavailable"}
-	}
 	var scopeDir string
 	taskScoped := false
 	switch scope {

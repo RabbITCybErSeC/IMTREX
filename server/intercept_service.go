@@ -11,17 +11,16 @@ import (
 
 // InterceptService implements global tool interception, asset blocklist, and
 // task-scoped intercept rule operations for the Gin API layer.
-type InterceptService struct {
+type interceptService struct {
 	server *Server
 }
 
-// NewInterceptService constructs an InterceptService backed by server.
-func NewInterceptService(server *Server) *InterceptService {
-	return &InterceptService{server: server}
+func newInterceptService(server *Server) *interceptService {
+	return &interceptService{server: server}
 }
 
-func (service *InterceptService) ListRules() (any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) ListRules() (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -35,8 +34,8 @@ func (service *InterceptService) ListRules() (any, error) {
 	return rules, nil
 }
 
-func (service *InterceptService) CreateRule(req api.InterceptRuleRequest) (any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) CreateRule(req api.InterceptRuleRequest) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -57,8 +56,8 @@ func (service *InterceptService) CreateRule(req api.InterceptRuleRequest) (any, 
 	return rule, nil
 }
 
-func (service *InterceptService) UpdateRule(id int64, req api.InterceptRuleRequest) (any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) UpdateRule(id int64, req api.InterceptRuleRequest) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -79,8 +78,8 @@ func (service *InterceptService) UpdateRule(id int64, req api.InterceptRuleReque
 	return rule, nil
 }
 
-func (service *InterceptService) DeleteRule(id int64) error {
-	pg, err := service.requirePG()
+func (service *interceptService) DeleteRule(id int64) error {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
 	}
@@ -91,8 +90,8 @@ func (service *InterceptService) DeleteRule(id int64) error {
 	return nil
 }
 
-func (service *InterceptService) ToggleRule(id int64, enabled bool) error {
-	pg, err := service.requirePG()
+func (service *interceptService) ToggleRule(id int64, enabled bool) error {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
 	}
@@ -103,8 +102,8 @@ func (service *InterceptService) ToggleRule(id int64, enabled bool) error {
 	return nil
 }
 
-func (service *InterceptService) ListPending() (any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) ListPending() (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -118,8 +117,8 @@ func (service *InterceptService) ListPending() (any, error) {
 	return pending, nil
 }
 
-func (service *InterceptService) GetPending(id int64) (any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) GetPending(id int64) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -133,7 +132,7 @@ func (service *InterceptService) GetPending(id int64) (any, error) {
 	return pending, nil
 }
 
-func (service *InterceptService) DecidePending(id int64, decision string) error {
+func (service *interceptService) DecidePending(id int64, decision string) error {
 	if decision != "allowed" && decision != "denied" {
 		return &api.ServiceError{Kind: api.ErrValidation, Message: "decision must be allowed or denied"}
 	}
@@ -146,8 +145,8 @@ func (service *InterceptService) DecidePending(id int64, decision string) error 
 	return nil
 }
 
-func (service *InterceptService) ListHistory(query api.InterceptListQuery) (api.InterceptListResult, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) ListHistory(query api.InterceptListQuery) (api.InterceptListResult, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return api.InterceptListResult{}, err
 	}
@@ -182,8 +181,8 @@ func (service *InterceptService) ListHistory(query api.InterceptListQuery) (api.
 	}, nil
 }
 
-func (service *InterceptService) GetHistoryDetail(id int64) (any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) GetHistoryDetail(id int64) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -197,8 +196,8 @@ func (service *InterceptService) GetHistoryDetail(id int64) (any, error) {
 	return detail, nil
 }
 
-func (service *InterceptService) GetHistoryExecution(id int64, conversationQuery string) (map[string]any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) GetHistoryExecution(id int64, conversationQuery string) (map[string]any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -234,8 +233,8 @@ func (service *InterceptService) GetHistoryExecution(id int64, conversationQuery
 	}, nil
 }
 
-func (service *InterceptService) ListTaskItems(taskID string, query api.InterceptListQuery) (api.InterceptListResult, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) ListTaskItems(taskID string, query api.InterceptListQuery) (api.InterceptListResult, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return api.InterceptListResult{}, err
 	}
@@ -270,7 +269,7 @@ func (service *InterceptService) ListTaskItems(taskID string, query api.Intercep
 	}, nil
 }
 
-func (service *InterceptService) GetToolConfig() ([]string, error) {
+func (service *interceptService) GetToolConfig() ([]string, error) {
 	tools, err := service.server.m.interceptor.GetEnabledTools()
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
@@ -278,7 +277,7 @@ func (service *InterceptService) GetToolConfig() ([]string, error) {
 	return tools, nil
 }
 
-func (service *InterceptService) SetToolConfig(enabledTools []string) error {
+func (service *interceptService) SetToolConfig(enabledTools []string) error {
 	if enabledTools == nil {
 		enabledTools = []string{}
 	}
@@ -288,11 +287,11 @@ func (service *InterceptService) SetToolConfig(enabledTools []string) error {
 	return nil
 }
 
-func (service *InterceptService) GetJudgeConfig() intercept.JudgeConfig {
+func (service *interceptService) GetJudgeConfig() intercept.JudgeConfig {
 	return service.server.m.interceptor.GetJudgeConfig()
 }
 
-func (service *InterceptService) SetJudgeConfig(cfg intercept.JudgeConfig) error {
+func (service *interceptService) SetJudgeConfig(cfg intercept.JudgeConfig) error {
 	switch cfg.FailAction {
 	case "allow", "ask", "deny":
 	default:
@@ -309,7 +308,7 @@ func (service *InterceptService) SetJudgeConfig(cfg intercept.JudgeConfig) error
 	return nil
 }
 
-func (service *InterceptService) JudgeUsage(days int) (any, error) {
+func (service *interceptService) JudgeUsage(days int) (any, error) {
 	pg := service.server.m.PG()
 	if pg == nil {
 		return db.JudgeUsage{Daily: []db.JudgeDayUsage{}}, nil
@@ -321,8 +320,8 @@ func (service *InterceptService) JudgeUsage(days int) (any, error) {
 	return usage, nil
 }
 
-func (service *InterceptService) ListAssetRules() (any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) ListAssetRules() (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -336,8 +335,8 @@ func (service *InterceptService) ListAssetRules() (any, error) {
 	return rules, nil
 }
 
-func (service *InterceptService) CreateAssetRule(req api.AssetInterceptRuleRequest) (any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) CreateAssetRule(req api.AssetInterceptRuleRequest) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -357,8 +356,8 @@ func (service *InterceptService) CreateAssetRule(req api.AssetInterceptRuleReque
 	return rule, nil
 }
 
-func (service *InterceptService) UpdateAssetRule(id int64, req api.AssetInterceptRuleRequest) (any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) UpdateAssetRule(id int64, req api.AssetInterceptRuleRequest) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -378,8 +377,8 @@ func (service *InterceptService) UpdateAssetRule(id int64, req api.AssetIntercep
 	return rule, nil
 }
 
-func (service *InterceptService) DeleteAssetRule(id int64) error {
-	pg, err := service.requirePG()
+func (service *interceptService) DeleteAssetRule(id int64) error {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
 	}
@@ -389,8 +388,8 @@ func (service *InterceptService) DeleteAssetRule(id int64) error {
 	return nil
 }
 
-func (service *InterceptService) ToggleAssetRule(id int64, enabled bool) error {
-	pg, err := service.requirePG()
+func (service *interceptService) ToggleAssetRule(id int64, enabled bool) error {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
 	}
@@ -400,8 +399,8 @@ func (service *InterceptService) ToggleAssetRule(id int64, enabled bool) error {
 	return nil
 }
 
-func (service *InterceptService) ListTaskRules(taskID int64) (any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) ListTaskRules(taskID int64) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -415,8 +414,8 @@ func (service *InterceptService) ListTaskRules(taskID int64) (any, error) {
 	return rules, nil
 }
 
-func (service *InterceptService) CreateTaskRule(taskID int64, req api.TaskInterceptRuleRequest) (any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) CreateTaskRule(taskID int64, req api.TaskInterceptRuleRequest) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -437,8 +436,8 @@ func (service *InterceptService) CreateTaskRule(taskID int64, req api.TaskInterc
 	return rule, nil
 }
 
-func (service *InterceptService) UpdateTaskRule(taskID int64, ruleID int64, req api.TaskInterceptRuleRequest) (any, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) UpdateTaskRule(taskID int64, ruleID int64, req api.TaskInterceptRuleRequest) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -459,8 +458,8 @@ func (service *InterceptService) UpdateTaskRule(taskID int64, ruleID int64, req 
 	return rule, nil
 }
 
-func (service *InterceptService) DeleteTaskRule(taskID int64, ruleID int64) (bool, error) {
-	pg, err := service.requirePG()
+func (service *interceptService) DeleteTaskRule(taskID int64, ruleID int64) (bool, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return false, err
 	}
@@ -471,8 +470,8 @@ func (service *InterceptService) DeleteTaskRule(taskID int64, ruleID int64) (boo
 	return deleted, nil
 }
 
-func (service *InterceptService) ToggleTaskRule(taskID int64, ruleID int64, enabled bool) error {
-	pg, err := service.requirePG()
+func (service *interceptService) ToggleTaskRule(taskID int64, ruleID int64, enabled bool) error {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
 	}
@@ -480,13 +479,6 @@ func (service *InterceptService) ToggleTaskRule(taskID int64, ruleID int64, enab
 		return &api.ServiceError{Cause: err}
 	}
 	return nil
-}
-
-func (service *InterceptService) requirePG() (*db.DB, error) {
-	if service.server.m.pg == nil {
-		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "the admin data source (PostgreSQL) is not connected"}
-	}
-	return service.server.m.pg, nil
 }
 
 func toLegacyInterceptRuleReq(req api.InterceptRuleRequest) interceptRuleReq {

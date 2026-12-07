@@ -94,8 +94,7 @@ func TestMaskProxyURL(t *testing.T) {
 			Proxy:  "http://alice:s3cret@proxy.example:8080",
 		},
 	}
-	rec := httptest.NewRecorder()
-	srv.getLLM(rec, httptest.NewRequest(http.MethodGet, "/api/llm", nil))
+	rec := serveAPI(srv, http.MethodGet, "/api/llm", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("getLLM status = %d, want 200", rec.Code)
 	}
@@ -243,9 +242,7 @@ func TestEgressLLMTestGuards(t *testing.T) {
 
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, "/api/llm/test", strings.NewReader(testCase.body))
-			rec := httptest.NewRecorder()
-			srv.testLLM(rec, req)
+			rec := serveAPI(srv, http.MethodPost, "/api/llm/test", testCase.body)
 
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("status = %d, want 400; body=%s", rec.Code, rec.Body.String())
@@ -293,7 +290,7 @@ func TestEgressWebSearchTestGuards(t *testing.T) {
 	}
 
 	engine := gin.New()
-	api.RegisterCommandsSettingsRoutes(engine, NewCommandsSettingsService(srv))
+	api.NewCommandsSettingsHandler(newCommandsSettingsService(srv)).RegisterRoutes(engine)
 
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {

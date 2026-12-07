@@ -6,9 +6,9 @@ import (
 	"log"
 	"time"
 
+	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/mcp"
 	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
-	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/mcphttp"
 )
 

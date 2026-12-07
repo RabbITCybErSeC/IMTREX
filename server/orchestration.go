@@ -9,10 +9,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/permission"
-	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/permission"
+	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 )
 
 // jsonResult marshals v to a JSON tool result.

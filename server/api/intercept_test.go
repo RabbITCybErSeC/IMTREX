@@ -24,9 +24,9 @@ func (mock *mockInterceptService) CreateRule(req InterceptRuleRequest) (any, err
 func (mock *mockInterceptService) UpdateRule(id int64, req InterceptRuleRequest) (any, error) {
 	return map[string]any{"id": id, "name": req.Name}, nil
 }
-func (mock *mockInterceptService) DeleteRule(int64) error        { return nil }
-func (mock *mockInterceptService) ToggleRule(int64, bool) error  { return nil }
-func (mock *mockInterceptService) ListPending() (any, error)     { return []string{}, nil }
+func (mock *mockInterceptService) DeleteRule(int64) error       { return nil }
+func (mock *mockInterceptService) ToggleRule(int64, bool) error { return nil }
+func (mock *mockInterceptService) ListPending() (any, error)    { return []string{}, nil }
 func (mock *mockInterceptService) GetPending(id int64) (any, error) {
 	if id == 404 {
 		return nil, &ServiceError{Kind: ErrNotFound, Message: "not found"}
@@ -88,7 +88,7 @@ func (mock *mockInterceptService) UpdateTaskRule(_ int64, ruleID int64, req Task
 	return map[string]any{"id": ruleID, "pattern": req.Pattern}, nil
 }
 func (mock *mockInterceptService) DeleteTaskRule(int64, int64) (bool, error) { return true, nil }
-func (mock *mockInterceptService) ToggleTaskRule(int64, int64, bool) error { return nil }
+func (mock *mockInterceptService) ToggleTaskRule(int64, int64, bool) error   { return nil }
 
 func TestInterceptRoutes(t *testing.T) {
 	service := &mockInterceptService{
@@ -119,7 +119,7 @@ func TestInterceptRoutes(t *testing.T) {
 	}
 
 	engine := NewRouter(RouterConfig{AuthVerifier: alwaysAllowAuth{}})
-	RegisterInterceptRoutes(engine, service)
+	NewInterceptHandler(service).RegisterRoutes(engine)
 
 	cases := []struct {
 		name       string

@@ -43,10 +43,8 @@ func NewNotifyHandler(service NotifyService) *NotifyHandler {
 	return &NotifyHandler{service: service}
 }
 
-// RegisterNotifyRoutes mounts the 8 notification routes onto engine.
-func RegisterNotifyRoutes(engine *gin.Engine, service NotifyService) {
-	handler := NewNotifyHandler(service)
-
+// RegisterRoutes mounts the 8 notification routes onto engine.
+func (handler *NotifyHandler) RegisterRoutes(engine *gin.Engine) {
 	engine.GET("/api/notify/meta", handler.meta)
 	engine.GET("/api/notify/channels", handler.listChannels)
 	engine.POST("/api/notify/channels", handler.createChannel)
@@ -90,7 +88,7 @@ func (handler *NotifyHandler) createChannel(ginCtx *gin.Context) {
 }
 
 func (handler *NotifyHandler) updateChannel(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "invalid channel id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid channel id")
 	if !ok {
 		return
 	}
@@ -108,7 +106,7 @@ func (handler *NotifyHandler) updateChannel(ginCtx *gin.Context) {
 }
 
 func (handler *NotifyHandler) deleteChannel(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "invalid channel id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid channel id")
 	if !ok {
 		return
 	}
@@ -120,7 +118,7 @@ func (handler *NotifyHandler) deleteChannel(ginCtx *gin.Context) {
 }
 
 func (handler *NotifyHandler) testChannel(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "invalid channel id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid channel id")
 	if !ok {
 		return
 	}
@@ -139,8 +137,8 @@ func (handler *NotifyHandler) listDeliveries(ginCtx *gin.Context) {
 			channelID = parsed
 		}
 	}
-	page := queryPositiveIntDefault(ginCtx, "page", 1)
-	pageSize := queryPositiveIntDefault(ginCtx, "page_size", 50)
+	page := queryPositiveInt(ginCtx, "page", 1)
+	pageSize := queryPositiveInt(ginCtx, "page_size", 50)
 	deliveries, total, err := handler.service.ListDeliveries(
 		ginCtx.Request.Context(),
 		ginCtx.Query("state"),
@@ -162,7 +160,7 @@ func (handler *NotifyHandler) listDeliveries(ginCtx *gin.Context) {
 }
 
 func (handler *NotifyHandler) retryDelivery(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "invalid delivery id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid delivery id")
 	if !ok {
 		return
 	}
@@ -171,25 +169,4 @@ func (handler *NotifyHandler) retryDelivery(ginCtx *gin.Context) {
 		return
 	}
 	WriteJSON(ginCtx, http.StatusOK, map[string]any{"ok": true})
-}
-
-func parsePathInt64(ginCtx *gin.Context, param string, invalidMsg string) (int64, bool) {
-	id, err := strconv.ParseInt(ginCtx.Param(param), 10, 64)
-	if err != nil {
-		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: invalidMsg})
-		return 0, false
-	}
-	return id, true
-}
-
-func queryPositiveIntDefault(ginCtx *gin.Context, key string, fallback int) int {
-	raw := ginCtx.Query(key)
-	if raw == "" {
-		return fallback
-	}
-	parsed, err := strconv.Atoi(raw)
-	if err != nil || parsed <= 0 {
-		return fallback
-	}
-	return parsed
 }

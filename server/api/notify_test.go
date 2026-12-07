@@ -98,7 +98,7 @@ func TestNotifyRoutes(t *testing.T) {
 		},
 	}
 	engine := NewRouter(RouterConfig{AuthVerifier: alwaysAllowAuth{}})
-	RegisterNotifyRoutes(engine, service)
+	NewNotifyHandler(service).RegisterRoutes(engine)
 
 	cases := []struct {
 		name       string

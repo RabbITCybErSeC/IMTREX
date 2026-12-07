@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"iter"
 	"net/http"
-	"net/http/httptest"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -76,14 +75,6 @@ func newRetestServer(t *testing.T) (*Server, int64) {
 func setRetestProvider(s *Server, p retestProvider) {
 	s.chatAgent = agent.NewChatAgent(p, "test", s.m.dir, nil, 10000)
 	s.chatAgent.SetNonStreaming(func() bool { return true })
-}
-
-func retestRequest(handler http.HandlerFunc, method string, id int64, body string) *httptest.ResponseRecorder {
-	r := httptest.NewRequest(method, "/", strings.NewReader(body))
-	r.SetPathValue("id", strconv.FormatInt(id, 10))
-	w := httptest.NewRecorder()
-	handler(w, r)
-	return w
 }
 
 func waitRetestIdle(t *testing.T, s *Server) {
@@ -244,7 +235,7 @@ func TestRetestStopsFailuresAndNoVerdict(t *testing.T) {
 					Retest db.FindingRetest `json:"retest"`
 				}
 				_ = json.Unmarshal(w.Body.Bytes(), &body)
-				stop := retestRequest(s.pgStopConversation, "POST", *body.Retest.ConversationID, `{}`)
+				stop := serveAPI(s, "POST", fmt.Sprintf("/api/conversations/%d/stop", *body.Retest.ConversationID), `{}`)
 				if stop.Code != 200 || !strings.Contains(stop.Body.String(), "stopping") {
 					t.Fatalf("immediate stop: %d %s", stop.Code, stop.Body)
 				}

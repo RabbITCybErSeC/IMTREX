@@ -32,9 +32,6 @@ func newFindingService(server *Server) *findingService {
 
 func (service *findingService) ListFindings(_ context.Context, query api.FindingListQuery) (api.FindingListResult, error) {
 	if query.Task != "" {
-		if service.server == nil || service.server.m == nil {
-			return api.FindingListResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "finding service unavailable"}
-		}
 		task := service.server.m.ResolveTask(query.Task)
 		if task == nil {
 			return api.FindingListResult{Items: []api.FindingDTO{}}, nil
@@ -87,9 +84,9 @@ func (service *findingService) ListFindings(_ context.Context, query api.Finding
 		return api.FindingListResult{Items: items}, nil
 	}
 
-	pg := service.requirePG()
-	if pg == nil {
-		return api.FindingListResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.FindingListResult{}, err
 	}
 	if !query.Paginated {
 		rows, _ := pg.ListFindings(500)
@@ -127,9 +124,9 @@ func (service *findingService) ListFindings(_ context.Context, query api.Finding
 }
 
 func (service *findingService) FindingStats(_ context.Context) (*api.FindingStats, error) {
-	pg := service.requirePG()
-	if pg == nil {
-		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return nil, err
 	}
 	stats, err := pg.FindingStats()
 	if err != nil {
@@ -160,9 +157,9 @@ func (service *findingService) FindingStats(_ context.Context) (*api.FindingStat
 }
 
 func (service *findingService) ExportFindings(ctx context.Context, query api.FindingExportQuery) (api.FindingExportResult, error) {
-	pg := service.requirePG()
-	if pg == nil {
-		return api.FindingExportResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.FindingExportResult{}, err
 	}
 
 	var ids []int64
@@ -276,9 +273,9 @@ func (service *findingService) ExportFindings(ctx context.Context, query api.Fin
 }
 
 func (service *findingService) GetFinding(_ context.Context, findingID int64, contextTaskID string) (api.FindingDTO, error) {
-	pg := service.requirePG()
-	if pg == nil {
-		return api.FindingDTO{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.FindingDTO{}, err
 	}
 	finding, err := pg.GetFinding(findingID)
 	if err != nil {
@@ -304,9 +301,9 @@ func (service *findingService) GetFinding(_ context.Context, findingID int64, co
 }
 
 func (service *findingService) FindingLineage(_ context.Context, findingID int64) (api.FindingLineageResult, error) {
-	pg := service.requirePG()
-	if pg == nil {
-		return api.FindingLineageResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.FindingLineageResult{}, err
 	}
 	finding, err := pg.GetFinding(findingID)
 	if err != nil {
@@ -357,9 +354,9 @@ func (service *findingService) FindingLineage(_ context.Context, findingID int64
 }
 
 func (service *findingService) PatchFinding(ctx context.Context, findingID int64, request api.PatchFindingRequest) (api.FindingDTO, error) {
-	pg := service.requirePG()
-	if pg == nil {
-		return api.FindingDTO{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.FindingDTO{}, err
 	}
 	if request.Status == nil && request.Severity == nil && request.Name == nil && request.VulnClass == nil {
 		return api.FindingDTO{}, &api.ServiceError{
@@ -423,9 +420,9 @@ func (service *findingService) PatchFinding(ctx context.Context, findingID int64
 }
 
 func (service *findingService) DeleteFinding(_ context.Context, findingID int64) error {
-	pg := service.requirePG()
-	if pg == nil {
-		return &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return err
 	}
 	affected, err := pg.DeleteFinding(findingID)
 	if err != nil {
@@ -438,9 +435,9 @@ func (service *findingService) DeleteFinding(_ context.Context, findingID int64)
 }
 
 func (service *findingService) FindingGroups(_ context.Context, filter api.FindingFilter, page, limit int) (api.FindingGroupsPage, error) {
-	pg := service.requirePG()
-	if pg == nil {
-		return api.FindingGroupsPage{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.FindingGroupsPage{}, err
 	}
 	page = max(page, 1)
 	if limit <= 0 {
@@ -488,9 +485,9 @@ func (service *findingService) FindingGroups(_ context.Context, filter api.Findi
 }
 
 func (service *findingService) FindingAssetTree(_ context.Context, filter api.FindingFilter) (*api.FindingAssetTree, error) {
-	pg := service.requirePG()
-	if pg == nil {
-		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return nil, err
 	}
 	tree, err := pg.BuildFindingAssetTree(mapDBFindingFilter(filter))
 	if err != nil {
@@ -537,9 +534,9 @@ func (service *findingService) DeepenFinding(_ context.Context, findingID int64,
 		}
 	}
 
-	pg := service.requirePG()
-	if pg == nil {
-		return api.DeepenFindingResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.DeepenFindingResult{}, err
 	}
 	finding, err := pg.GetFinding(findingID)
 	if err != nil {
@@ -606,12 +603,9 @@ func (service *findingService) DeepenFinding(_ context.Context, findingID int64,
 }
 
 func (service *findingService) ListActiveRetests(ctx context.Context) ([]api.ActiveFindingRetest, error) {
-	pg := service.requirePG()
-	if pg == nil {
-		return nil, &api.ServiceError{
-			Kind:    api.ErrUnavailable,
-			Message: "the admin data source (PostgreSQL) is not connected",
-		}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return nil, err
 	}
 	rows, err := pg.ListActiveFindingRetests(ctx)
 	if err != nil {
@@ -630,12 +624,9 @@ func (service *findingService) ListActiveRetests(ctx context.Context) ([]api.Act
 }
 
 func (service *findingService) ListFindingRetests(_ context.Context, findingID int64) ([]api.FindingRetest, error) {
-	pg := service.requirePG()
-	if pg == nil {
-		return nil, &api.ServiceError{
-			Kind:    api.ErrUnavailable,
-			Message: "the admin data source (PostgreSQL) is not connected",
-		}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return nil, err
 	}
 	finding, err := pg.GetFinding(findingID)
 	if err != nil {
@@ -656,12 +647,9 @@ func (service *findingService) ListFindingRetests(_ context.Context, findingID i
 }
 
 func (service *findingService) StartFindingRetest(ctx context.Context, findingID int64, rawNotes string) (api.StartFindingRetestResult, error) {
-	pg := service.requirePG()
-	if pg == nil {
-		return api.StartFindingRetestResult{}, &api.ServiceError{
-			Kind:    api.ErrUnavailable,
-			Message: "the admin data source (PostgreSQL) is not connected",
-		}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.StartFindingRetestResult{}, err
 	}
 	notes := strings.TrimSpace(rawNotes)
 	if utf8.RuneCountInString(notes) > 4000 {
@@ -737,7 +725,11 @@ func (service *findingService) GetFindingTraffic(ctx context.Context, findingID 
 	if err := service.authorizeFindingTrafficAccess(findingID, contextTaskID, false); err != nil {
 		return nil, err
 	}
-	traffic, err := service.requirePG().GetFindingTraffic(ctx, findingID)
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return nil, err
+	}
+	traffic, err := pg.GetFindingTraffic(ctx, findingID)
 	if err != nil {
 		return nil, mapEvidenceError(err)
 	}
@@ -770,7 +762,10 @@ func (service *findingService) UpdateFindingTrafficBinding(
 	if err := service.authorizeFindingTrafficAccess(findingID, contextTaskID, true); err != nil {
 		return nil, err
 	}
-	pg := service.requirePG()
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return nil, err
+	}
 	if err := pg.EditFindingTraffic(ctx, findingID, bindingID, version, role, note, remove, nil); err != nil {
 		return nil, mapEvidenceError(err)
 	}
@@ -785,7 +780,10 @@ func (service *findingService) ReorderFindingTraffic(ctx context.Context, findin
 	if err := service.authorizeFindingTrafficAccess(findingID, contextTaskID, true); err != nil {
 		return nil, err
 	}
-	pg := service.requirePG()
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return nil, err
+	}
 	if err := pg.EditFindingTraffic(ctx, findingID, 0, version, nil, nil, false, order); err != nil {
 		return nil, mapEvidenceError(err)
 	}
@@ -870,9 +868,9 @@ func (service *findingService) DownloadFindingTrafficBody(
 }
 
 func (service *findingService) authorizeFindingTrafficAccess(findingID int64, contextTaskID string, write bool) error {
-	pg := service.requirePG()
-	if pg == nil {
-		return &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return err
 	}
 	if findingID <= 0 {
 		return &api.ServiceError{Kind: api.ErrValidation, Message: "invalid finding id"}
@@ -901,13 +899,6 @@ func (service *findingService) authorizeFindingTrafficAccess(findingID int64, co
 		}
 	}
 	return nil
-}
-
-func (service *findingService) requirePG() *db.DB {
-	if service.server == nil || service.server.m == nil {
-		return nil
-	}
-	return service.server.m.pg
 }
 
 func mapEvidenceError(err error) error {

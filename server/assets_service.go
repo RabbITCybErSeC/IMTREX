@@ -24,10 +24,11 @@ func newAssetService(server *Server) *assetService {
 }
 
 func (service *assetService) ListAssets(_ context.Context, query api.AssetListQuery) (api.AssetListResult, error) {
-	store := service.requireAssetStore()
-	if store == nil {
-		return api.AssetListResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.AssetListResult{}, err
 	}
+	store := pg.Assets()
 
 	limit := query.Limit
 	if limit <= 0 {
@@ -39,7 +40,6 @@ func (service *assetService) ListAssets(_ context.Context, query api.AssetListQu
 
 	assetType := query.Type
 	var rows []*db.Asset
-	var err error
 	// Count first so offsets past the tail return an empty page without scanning rows.
 	total := 0
 
@@ -86,12 +86,12 @@ func (service *assetService) ListAssets(_ context.Context, query api.AssetListQu
 }
 
 func (service *assetService) AssetCounts(_ context.Context, taskID int64) (map[string]int, error) {
-	store := service.requireAssetStore()
-	if store == nil {
-		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return nil, err
 	}
+	store := pg.Assets()
 	var counts map[string]int
-	var err error
 	if taskID > 0 {
 		counts, err = store.CountsByTypeForTask(taskID)
 	} else {
@@ -104,10 +104,11 @@ func (service *assetService) AssetCounts(_ context.Context, taskID int64) (map[s
 }
 
 func (service *assetService) InsertAssets(_ context.Context, request api.InsertAssetsRequest) (api.InsertAssetsResult, error) {
-	store := service.requireAssetStore()
-	if store == nil {
-		return api.InsertAssetsResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.InsertAssetsResult{}, err
 	}
+	store := pg.Assets()
 
 	var results []api.InsertAssetResult
 	var errs []api.InsertAssetError
@@ -130,10 +131,11 @@ func (service *assetService) InsertAssets(_ context.Context, request api.InsertA
 }
 
 func (service *assetService) DeleteAssets(_ context.Context, ids []int64) (int64, error) {
-	store := service.requireAssetStore()
-	if store == nil {
-		return 0, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return 0, err
 	}
+	store := pg.Assets()
 	if len(ids) == 0 {
 		return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "ids required"}
 	}
@@ -145,10 +147,11 @@ func (service *assetService) DeleteAssets(_ context.Context, ids []int64) (int64
 }
 
 func (service *assetService) ListCompanies(_ context.Context) ([]*api.CompanyWithScope, error) {
-	store := service.requireCompanyStore()
-	if store == nil {
-		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return nil, err
 	}
+	store := pg.Companies()
 	rows, err := store.ListCompanies()
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
@@ -171,10 +174,11 @@ func (service *assetService) ListCompanies(_ context.Context) ([]*api.CompanyWit
 }
 
 func (service *assetService) CreateCompany(_ context.Context, request api.CreateCompanyRequest) (api.CreateCompanyResult, error) {
-	store := service.requireCompanyStore()
-	if store == nil {
-		return api.CreateCompanyResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.CreateCompanyResult{}, err
 	}
+	store := pg.Companies()
 	name := strings.TrimSpace(request.Name)
 	if name == "" {
 		return api.CreateCompanyResult{}, &api.ServiceError{Kind: api.ErrValidation, Message: "name required"}
@@ -205,10 +209,11 @@ func (service *assetService) CreateCompany(_ context.Context, request api.Create
 }
 
 func (service *assetService) GetCompany(_ context.Context, companyID int64) (api.CompanyDetail, error) {
-	store := service.requireCompanyStore()
-	if store == nil {
-		return api.CompanyDetail{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.CompanyDetail{}, err
 	}
+	store := pg.Companies()
 	company, err := store.GetCompany(companyID)
 	if err != nil {
 		return api.CompanyDetail{}, &api.ServiceError{Cause: err}
@@ -228,8 +233,8 @@ func (service *assetService) GetCompany(_ context.Context, companyID int64) (api
 }
 
 func (service *assetService) DeleteCompany(_ context.Context, companyID int64, deleteAssets bool) (api.DeleteCompanyResult, error) {
-	if service.requireCompanyStore() == nil {
-		return api.DeleteCompanyResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	if _, err := service.server.requirePG(); err != nil {
+		return api.DeleteCompanyResult{}, err
 	}
 	assetsDeleted, err := service.server.m.DeleteCompanyWithAssets(companyID, deleteAssets)
 	if err != nil {
@@ -245,10 +250,11 @@ func (service *assetService) DeleteCompany(_ context.Context, companyID int64, d
 }
 
 func (service *assetService) UpdateCompanyScope(_ context.Context, companyID int64, request api.UpdateCompanyScopeRequest) (api.UpdateCompanyScopeResult, error) {
-	store := service.requireCompanyStore()
-	if store == nil {
-		return api.UpdateCompanyScopeResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.UpdateCompanyScopeResult{}, err
 	}
+	store := pg.Companies()
 	inputs := mapScopeInputs(request.Scope)
 	if err := db.ValidateCompanyScopeInputBounds(inputs); err != nil {
 		return api.UpdateCompanyScopeResult{}, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error()}
@@ -288,10 +294,11 @@ func (service *assetService) UpdateCompanyScope(_ context.Context, companyID int
 }
 
 func (service *assetService) ReattributeCompanies(_ context.Context) error {
-	store := service.requireCompanyStore()
-	if store == nil {
-		return &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return err
 	}
+	store := pg.Companies()
 	if err := store.RecomputeAttribution(); err != nil {
 		return &api.ServiceError{Cause: err}
 	}
@@ -299,11 +306,8 @@ func (service *assetService) ReattributeCompanies(_ context.Context) error {
 }
 
 func (service *assetService) ScopeSentryStatus(ctx context.Context) (api.ScopeSentryStatus, error) {
-	if service.requirePG() == nil {
-		return api.ScopeSentryStatus{}, &api.ServiceError{
-			Kind:    api.ErrUnavailable,
-			Message: "the admin data source (PostgreSQL) is not connected",
-		}
+	if _, err := service.server.requirePG(); err != nil {
+		return api.ScopeSentryStatus{}, err
 	}
 	mcpServer, err := service.server.findMCPByName(scopeSentryMCPName)
 	if err != nil {
@@ -339,12 +343,9 @@ func (service *assetService) ScopeSentryStatus(ctx context.Context) (api.ScopeSe
 }
 
 func (service *assetService) ScopeSentryDatasource(ctx context.Context, request api.ScopeSentryDatasourceRequest) (api.ScopeSentryDatasourceResult, error) {
-	pg := service.requirePG()
-	if pg == nil {
-		return api.ScopeSentryDatasourceResult{}, &api.ServiceError{
-			Kind:    api.ErrUnavailable,
-			Message: "the admin data source (PostgreSQL) is not connected",
-		}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.ScopeSentryDatasourceResult{}, err
 	}
 
 	serverURL := strings.TrimSpace(request.URL)
@@ -384,11 +385,8 @@ func (service *assetService) ScopeSentryDatasource(ctx context.Context, request 
 }
 
 func (service *assetService) ScopeSentryProjects(ctx context.Context, query api.ScopeSentryListQuery) (api.ScopeSentryProjectsResult, error) {
-	if service.requirePG() == nil {
-		return api.ScopeSentryProjectsResult{}, &api.ServiceError{
-			Kind:    api.ErrUnavailable,
-			Message: "the admin data source (PostgreSQL) is not connected",
-		}
+	if _, err := service.server.requirePG(); err != nil {
+		return api.ScopeSentryProjectsResult{}, err
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -436,11 +434,8 @@ func (service *assetService) ScopeSentryProjects(ctx context.Context, query api.
 }
 
 func (service *assetService) ScopeSentryTasks(ctx context.Context, query api.ScopeSentryListQuery) (api.ScopeSentryTasksResult, error) {
-	if service.requirePG() == nil {
-		return api.ScopeSentryTasksResult{}, &api.ServiceError{
-			Kind:    api.ErrUnavailable,
-			Message: "the admin data source (PostgreSQL) is not connected",
-		}
+	if _, err := service.server.requirePG(); err != nil {
+		return api.ScopeSentryTasksResult{}, err
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
@@ -484,17 +479,12 @@ func (service *assetService) ScopeSentryTasks(ctx context.Context, query api.Sco
 }
 
 func (service *assetService) ScopeSentrySync(ctx context.Context, request api.ScopeSentrySyncRequest) (api.ScopeSentrySyncResult, error) {
-	if service.requirePG() == nil {
-		return api.ScopeSentrySyncResult{}, &api.ServiceError{
-			Kind:    api.ErrUnavailable,
-			Message: "the admin data source (PostgreSQL) is not connected",
-		}
+	pg, err := service.server.requirePG()
+	if err != nil {
+		return api.ScopeSentrySyncResult{}, err
 	}
-	assetStore := service.requireAssetStore()
-	companyStore := service.requireCompanyStore()
-	if assetStore == nil || companyStore == nil {
-		return api.ScopeSentrySyncResult{}, &api.ServiceError{Kind: api.ErrUnavailable, Message: "database unavailable"}
-	}
+	assetStore := pg.Assets()
+	companyStore := pg.Companies()
 	if request.Dimension != "project" && request.Dimension != "task" {
 		return api.ScopeSentrySyncResult{}, &api.ServiceError{Kind: api.ErrValidation, Message: "dimension must be project or task"}
 	}
@@ -582,27 +572,6 @@ func (service *assetService) ScopeSentrySync(ctx context.Context, request api.Sc
 		Warnings:  warnings,
 		Errors:    errs,
 	}, nil
-}
-
-func (service *assetService) requirePG() *db.DB {
-	if service.server == nil || service.server.m == nil {
-		return nil
-	}
-	return service.server.m.pg
-}
-
-func (service *assetService) requireAssetStore() *db.AssetStore {
-	if service.server == nil || service.server.m == nil {
-		return nil
-	}
-	return service.server.assetStore()
-}
-
-func (service *assetService) requireCompanyStore() *db.CompanyStore {
-	if service.server == nil || service.server.m == nil {
-		return nil
-	}
-	return service.server.companyStore()
 }
 
 func upsertAssetItem(store *db.AssetStore, taskID int64, item api.InsertAssetItem) (int64, error) {

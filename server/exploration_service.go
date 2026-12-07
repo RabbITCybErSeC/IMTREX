@@ -5,7 +5,6 @@ import (
 	"io"
 	"log"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
@@ -15,16 +14,15 @@ import (
 
 // ExplorationService implements exploration graph, activity SSE, token stats,
 // and recorded traffic operations for the Gin API layer.
-type ExplorationService struct {
+type explorationService struct {
 	server *Server
 }
 
-// NewExplorationService constructs an ExplorationService backed by server.
-func NewExplorationService(server *Server) *ExplorationService {
-	return &ExplorationService{server: server}
+func newExplorationService(server *Server) *explorationService {
+	return &explorationService{server: server}
 }
 
-func (service *ExplorationService) Frontier(taskQuery string, limit int) any {
+func (service *explorationService) Frontier(taskQuery string, limit int) any {
 	task := service.server.m.ResolveTask(taskQuery)
 	if task == nil {
 		return []any{}
@@ -33,7 +31,7 @@ func (service *ExplorationService) Frontier(taskQuery string, limit int) any {
 	return taskNodeDTOs(frontier)
 }
 
-func (service *ExplorationService) Intents(taskQuery string, limit int, before int64, hasBefore bool, hasPage bool) (any, error) {
+func (service *explorationService) Intents(taskQuery string, limit int, before int64, hasBefore bool, hasPage bool) (any, error) {
 	task := service.server.m.ResolveTask(taskQuery)
 	if task == nil {
 		return []any{}, nil
@@ -73,7 +71,7 @@ func (service *ExplorationService) Intents(taskQuery string, limit int, before i
 	return map[string]any{"items": taskNodeDTOs(items), "has_more": hasMore}, nil
 }
 
-func (service *ExplorationService) Graph(taskQuery string) (map[string]any, error) {
+func (service *explorationService) Graph(taskQuery string) (map[string]any, error) {
 	task := service.server.m.ResolveTask(taskQuery)
 	if task == nil {
 		return map[string]any{"nodes": []any{}, "edges": []any{}}, nil
@@ -106,7 +104,7 @@ func (service *ExplorationService) Graph(taskQuery string) (map[string]any, erro
 	return map[string]any{"nodes": taskNodeDTOs(nodes), "edges": edgeDTOs(edges)}, nil
 }
 
-func (service *ExplorationService) Nodes(query api.ExplorationNodesQuery) (map[string]any, error) {
+func (service *explorationService) Nodes(query api.ExplorationNodesQuery) (map[string]any, error) {
 	task := service.server.m.ResolveTask(query.Task)
 	if task == nil {
 		return map[string]any{
@@ -166,7 +164,7 @@ func (service *ExplorationService) Nodes(query api.ExplorationNodesQuery) (map[s
 	}, nil
 }
 
-func (service *ExplorationService) Activity(taskQuery string, since int64, limit int, intentID *int64) (any, int64, error) {
+func (service *explorationService) Activity(taskQuery string, since int64, limit int, intentID *int64) (any, int64, error) {
 	task := service.server.m.ResolveTask(taskQuery)
 	if task == nil {
 		return []any{}, 0, nil
@@ -188,7 +186,7 @@ func (service *ExplorationService) Activity(taskQuery string, since int64, limit
 	return activityDTOs(items), cursor, nil
 }
 
-func (service *ExplorationService) ActivityHistory(taskQuery string, session string, before int64, limit int) (map[string]any, error) {
+func (service *explorationService) ActivityHistory(taskQuery string, session string, before int64, limit int) (map[string]any, error) {
 	task := service.server.m.ResolveTask(taskQuery)
 	if task == nil {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
@@ -247,7 +245,7 @@ func (service *ExplorationService) ActivityHistory(taskQuery string, session str
 	}, nil
 }
 
-func (service *ExplorationService) MainSessions(taskQuery string) (any, int, error) {
+func (service *explorationService) MainSessions(taskQuery string) (any, int, error) {
 	task := service.server.m.ResolveTask(taskQuery)
 	if task == nil {
 		return nil, 0, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
@@ -263,7 +261,7 @@ func (service *ExplorationService) MainSessions(taskQuery string) (any, int, err
 	return list, current, nil
 }
 
-func (service *ExplorationService) NewMainSession(taskQuery string) (map[string]any, error) {
+func (service *explorationService) NewMainSession(taskQuery string) (map[string]any, error) {
 	task := service.server.m.ResolveTask(taskQuery)
 	if task == nil {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
@@ -282,38 +280,13 @@ func (service *ExplorationService) NewMainSession(taskQuery string) (map[string]
 	}, nil
 }
 
-func (service *ExplorationService) StreamActivity(taskQuery string, intentID *int64) (*api.ActivityStreamSession, error) {
+func (service *explorationService) StreamActivity(taskQuery string, intentID *int64) (*api.ActivityStreamSession, error) {
 	task := service.server.m.ResolveTask(taskQuery)
 	if task == nil {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
 	}
 	// Subscribe before replaying DB backlog so events arriving mid-replay are buffered.
-	rawUpdates, unsubscribe := service.server.engine.Broadcaster().Subscribe(task.ID)
-	updates := make(chan api.ActivitySSEEvent, 64)
-	done := make(chan struct{})
-	go func() {
-		defer close(updates)
-		for {
-			select {
-			case <-done:
-				return
-			case item, ok := <-rawUpdates:
-				if !ok {
-					return
-				}
-				if intentID != nil && (item.NodeID == nil || *item.NodeID != *intentID) {
-					continue
-				}
-				payload, _ := json.Marshal(activityDTO(item))
-				select {
-				case updates <- api.ActivitySSEEvent{ID: item.ID, Data: payload}:
-				case <-done:
-					return
-				}
-			}
-		}
-	}()
-
+	updates, unsubscribe := service.server.engine.Broadcaster().Subscribe(task.ID)
 	return &api.ActivityStreamSession{
 		ReplayBatch: func(since int64, batchSize int) ([]api.ActivitySSEEvent, int64, error) {
 			items, cursor, err := task.Store.ActivityList(intentID, since, batchSize)
@@ -329,14 +302,18 @@ func (service *ExplorationService) StreamActivity(taskQuery string, intentID *in
 			return events, cursor, nil
 		},
 		Updates: updates,
-		Unsubscribe: func() {
-			close(done)
-			unsubscribe()
+		Format: func(item db.Activity) (api.ActivitySSEEvent, bool) {
+			if intentID != nil && (item.NodeID == nil || *item.NodeID != *intentID) {
+				return api.ActivitySSEEvent{}, false
+			}
+			payload, _ := json.Marshal(activityDTO(item))
+			return api.ActivitySSEEvent{ID: item.ID, Data: payload}, true
 		},
+		Unsubscribe: unsubscribe,
 	}, nil
 }
 
-func (service *ExplorationService) ActivityDetail(taskQuery string, seq int64) (string, error) {
+func (service *explorationService) ActivityDetail(taskQuery string, seq int64) (string, error) {
 	task := service.server.m.ResolveTask(taskQuery)
 	if task == nil {
 		return "", &api.ServiceError{Kind: api.ErrNotFound, Message: "no task"}
@@ -348,7 +325,7 @@ func (service *ExplorationService) ActivityDetail(taskQuery string, seq int64) (
 	return detail, nil
 }
 
-func (service *ExplorationService) TokenStats(taskQuery string) (map[string]any, error) {
+func (service *explorationService) TokenStats(taskQuery string) (map[string]any, error) {
 	task := service.server.m.ResolveTask(taskQuery)
 	if task == nil {
 		return map[string]any{
@@ -376,7 +353,7 @@ func (service *ExplorationService) TokenStats(taskQuery string) (map[string]any,
 	}, nil
 }
 
-func (service *ExplorationService) TokenDailyStats(days int) (any, error) {
+func (service *explorationService) TokenDailyStats(days int) (any, error) {
 	if service.server.m.pg == nil {
 		return []any{}, nil
 	}
@@ -390,7 +367,7 @@ func (service *ExplorationService) TokenDailyStats(days int) (any, error) {
 	return buckets, nil
 }
 
-func (service *ExplorationService) ConversationTokens() (any, error) {
+func (service *explorationService) ConversationTokens() (any, error) {
 	if service.server.m.pg == nil {
 		return []any{}, nil
 	}
@@ -401,7 +378,7 @@ func (service *ExplorationService) ConversationTokens() (any, error) {
 	return rows, nil
 }
 
-func (service *ExplorationService) GetTraffic(query api.TrafficPageQuery) map[string]any {
+func (service *explorationService) GetTraffic(query api.TrafficPageQuery) map[string]any {
 	trafficStore := service.server.m.Traffic()
 	if trafficStore == nil {
 		return map[string]any{"enabled": false, "exchanges": []any{}}
@@ -430,7 +407,7 @@ func (service *ExplorationService) GetTraffic(query api.TrafficPageQuery) map[st
 	}
 }
 
-func (service *ExplorationService) GetTrafficHosts() (any, error) {
+func (service *explorationService) GetTrafficHosts() (any, error) {
 	trafficStore := service.server.m.Traffic()
 	if trafficStore == nil {
 		return []any{}, nil
@@ -442,7 +419,7 @@ func (service *ExplorationService) GetTrafficHosts() (any, error) {
 	return hosts, nil
 }
 
-func (service *ExplorationService) DeleteTraffic(host string) (int64, error) {
+func (service *explorationService) DeleteTraffic(host string) (int64, error) {
 	trafficStore := service.server.m.Traffic()
 	if trafficStore == nil {
 		return 0, &api.ServiceError{Kind: api.ErrNotFound, Message: "traffic disabled"}
@@ -458,7 +435,7 @@ func (service *ExplorationService) DeleteTraffic(host string) (int64, error) {
 	return int64(deleted), nil
 }
 
-func (service *ExplorationService) DeleteTrafficHosts(rawHosts []string) (int64, error) {
+func (service *explorationService) DeleteTrafficHosts(rawHosts []string) (int64, error) {
 	trafficStore := service.server.m.Traffic()
 	if trafficStore == nil {
 		return 0, &api.ServiceError{Kind: api.ErrNotFound, Message: "traffic disabled"}
@@ -479,7 +456,7 @@ func (service *ExplorationService) DeleteTrafficHosts(rawHosts []string) (int64,
 	return int64(deleted), nil
 }
 
-func (service *ExplorationService) DeleteAllTraffic() (int64, int64, error) {
+func (service *explorationService) DeleteAllTraffic() (int64, int64, error) {
 	trafficStore := service.server.m.Traffic()
 	if trafficStore == nil {
 		return 0, 0, &api.ServiceError{Kind: api.ErrNotFound, Message: "traffic disabled"}
@@ -491,7 +468,7 @@ func (service *ExplorationService) DeleteAllTraffic() (int64, int64, error) {
 	return int64(deleted), reclaimed, nil
 }
 
-func (service *ExplorationService) GetTrafficExchange(id string) (any, any, error) {
+func (service *explorationService) GetTrafficExchange(id string) (any, any, error) {
 	trafficStore := service.server.m.Traffic()
 	if trafficStore == nil {
 		return nil, nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "traffic disabled"}
@@ -506,18 +483,18 @@ func (service *ExplorationService) GetTrafficExchange(id string) (any, any, erro
 	return reqData, respData, nil
 }
 
-func (service *ExplorationService) GetTrafficBlob(hash string) (io.ReadCloser, int64, string, error) {
+func (service *explorationService) GetTrafficBlob(hash string) (io.ReadCloser, int64, error) {
 	trafficStore := service.server.m.Traffic()
 	if trafficStore == nil {
-		return nil, 0, "", &api.ServiceError{Kind: api.ErrNotFound, Message: "traffic disabled"}
+		return nil, 0, &api.ServiceError{Kind: api.ErrNotFound, Message: "traffic disabled"}
 	}
 	trimmed := strings.TrimSpace(hash)
 	if trimmed == "" {
-		return nil, 0, "", &api.ServiceError{Kind: api.ErrValidation, Message: "missing hash"}
+		return nil, 0, &api.ServiceError{Kind: api.ErrValidation, Message: "missing hash"}
 	}
 	reader, size, err := trafficStore.Blob(trimmed)
 	if err != nil {
-		return nil, 0, "", &api.ServiceError{Kind: api.ErrNotFound, Message: err.Error(), Cause: err}
+		return nil, 0, &api.ServiceError{Kind: api.ErrNotFound, Message: err.Error(), Cause: err}
 	}
-	return reader, size, strconv.FormatInt(size, 10), nil
+	return reader, size, nil
 }

@@ -15,17 +15,16 @@ import (
 
 // NotifyService implements notification channel and delivery operations for the
 // Gin API layer.
-type NotifyService struct {
+type notifyService struct {
 	server *Server
 }
 
-// NewNotifyService constructs a NotifyService backed by server.
-func NewNotifyService(server *Server) *NotifyService {
-	return &NotifyService{server: server}
+func newNotifyService(server *Server) *notifyService {
+	return &notifyService{server: server}
 }
 
-func (service *NotifyService) Meta(ctx context.Context) (map[string]any, error) {
-	pg, err := service.requirePG()
+func (service *notifyService) Meta(ctx context.Context) (map[string]any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -56,8 +55,8 @@ func (service *NotifyService) Meta(ctx context.Context) (map[string]any, error) 
 	}, nil
 }
 
-func (service *NotifyService) ListChannels(ctx context.Context) (any, error) {
-	pg, err := service.requirePG()
+func (service *notifyService) ListChannels(ctx context.Context) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -72,8 +71,8 @@ func (service *NotifyService) ListChannels(ctx context.Context) (any, error) {
 	return out, nil
 }
 
-func (service *NotifyService) CreateChannel(ctx context.Context, req api.NotifyChannelRequest) (int64, error) {
-	pg, err := service.requirePG()
+func (service *notifyService) CreateChannel(ctx context.Context, req api.NotifyChannelRequest) (int64, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return 0, err
 	}
@@ -130,8 +129,8 @@ func (service *NotifyService) CreateChannel(ctx context.Context, req api.NotifyC
 	return id, nil
 }
 
-func (service *NotifyService) UpdateChannel(ctx context.Context, id int64, req api.NotifyChannelRequest) (int64, error) {
-	pg, err := service.requirePG()
+func (service *notifyService) UpdateChannel(ctx context.Context, id int64, req api.NotifyChannelRequest) (int64, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return 0, err
 	}
@@ -227,8 +226,8 @@ func (service *NotifyService) UpdateChannel(ctx context.Context, id int64, req a
 	return id, nil
 }
 
-func (service *NotifyService) DeleteChannel(ctx context.Context, id int64) error {
-	pg, err := service.requirePG()
+func (service *notifyService) DeleteChannel(ctx context.Context, id int64) error {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
 	}
@@ -238,8 +237,8 @@ func (service *NotifyService) DeleteChannel(ctx context.Context, id int64) error
 	return nil
 }
 
-func (service *NotifyService) TestChannel(ctx context.Context, id int64) (int64, error) {
-	pg, err := service.requirePG()
+func (service *notifyService) TestChannel(ctx context.Context, id int64) (int64, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return 0, err
 	}
@@ -267,8 +266,8 @@ func (service *NotifyService) TestChannel(ctx context.Context, id int64) (int64,
 	return time.Since(start).Milliseconds(), nil
 }
 
-func (service *NotifyService) ListDeliveries(ctx context.Context, state string, eventKind string, channelID int64, page int, pageSize int) (any, int64, error) {
-	pg, err := service.requirePG()
+func (service *notifyService) ListDeliveries(ctx context.Context, state string, eventKind string, channelID int64, page int, pageSize int) (any, int64, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, 0, err
 	}
@@ -288,8 +287,8 @@ func (service *NotifyService) ListDeliveries(ctx context.Context, state string, 
 	return out, int64(total), nil
 }
 
-func (service *NotifyService) RetryDelivery(ctx context.Context, id int64) error {
-	pg, err := service.requirePG()
+func (service *notifyService) RetryDelivery(ctx context.Context, id int64) error {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
 	}
@@ -297,13 +296,6 @@ func (service *NotifyService) RetryDelivery(ctx context.Context, id int64) error
 		return &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
 	}
 	return nil
-}
-
-func (service *NotifyService) requirePG() (*db.DB, error) {
-	if service.server.m.pg == nil {
-		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "the admin data source (PostgreSQL) is not connected"}
-	}
-	return service.server.m.pg, nil
 }
 
 func translateNotifyChannelLookupErr(err error) error {

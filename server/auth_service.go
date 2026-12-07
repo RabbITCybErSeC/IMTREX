@@ -4,7 +4,6 @@ import (
 	"math"
 	"time"
 
-	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/server/api"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -18,7 +17,7 @@ func newAuthService(server *Server) *authService {
 }
 
 func (service *authService) Status() (bool, error) {
-	pg, err := service.requirePG()
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return false, err
 	}
@@ -46,7 +45,7 @@ func (service *authService) CheckRateLimit(clientIP string) error {
 }
 
 func (service *authService) Init(password string) (string, error) {
-	pg, err := service.requirePG()
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return "", err
 	}
@@ -83,7 +82,7 @@ func (service *authService) Init(password string) (string, error) {
 }
 
 func (service *authService) Login(username string, password string) (string, error) {
-	pg, err := service.requirePG()
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return "", err
 	}
@@ -108,7 +107,7 @@ func (service *authService) Login(username string, password string) (string, err
 }
 
 func (service *authService) ChangePassword(oldPassword string, newPassword string) error {
-	pg, err := service.requirePG()
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
 	}
@@ -137,11 +136,4 @@ func (service *authService) ChangePassword(oldPassword string, newPassword strin
 	}
 	service.server.bumpTokenVersion(pg)
 	return nil
-}
-
-func (service *authService) requirePG() (*db.DB, error) {
-	if service.server == nil || service.server.m == nil || service.server.m.PG() == nil {
-		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: errDataSourceUnavailable}
-	}
-	return service.server.m.PG(), nil
 }

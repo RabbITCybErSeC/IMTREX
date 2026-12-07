@@ -65,6 +65,15 @@ func (handler *AuthHandler) init(ginCtx *gin.Context) {
 		WriteError(ginCtx, err)
 		return
 	}
+	initialized, err := handler.service.Status()
+	if err != nil {
+		WriteError(ginCtx, err)
+		return
+	}
+	if initialized {
+		WriteError(ginCtx, &ServiceError{Kind: ErrForbidden, Message: "Password has already been set"})
+		return
+	}
 	var req authInitRequest
 	if err := BindJSON(ginCtx, maxAuthBodyBytes, &req); err != nil {
 		// Preserve legacy 400 status and message on invalid or oversized setup bodies.

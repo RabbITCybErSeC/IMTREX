@@ -28,6 +28,7 @@ type stubTaskService struct {
 	listTaskScopeFn         func(id string) (any, error)
 	addTaskScopeFn          func(id string, req TaskScopeRequest) (any, error)
 	deleteTaskScopeFn       func(id string, scopeID int64) error
+	checkTaskExistsFn       func(id string) error
 	listGoalsFn             func(id string) (any, error)
 	addGoalFn               func(id string, req GoalRequest) (any, error)
 	editGoalFn              func(id string, goalID int64, req GoalRequest) (any, error)
@@ -36,6 +37,13 @@ type stubTaskService struct {
 	addConstraintFn         func(id string, req ConstraintRequest) (any, error)
 	editConstraintFn        func(id string, constraintID int64, req ConstraintRequest) (any, error)
 	deleteConstraintFn      func(id string, constraintID int64) error
+}
+
+func (stub *stubTaskService) CheckTaskExists(id string) error {
+	if stub.checkTaskExistsFn != nil {
+		return stub.checkTaskExistsFn(id)
+	}
+	return nil
 }
 
 func (stub *stubTaskService) ListTasks() (any, string, error) {
@@ -275,11 +283,11 @@ func TestTasksHandlerRoutesAndOverlaps(t *testing.T) {
 			wantBodyContain: `"task not found"`,
 		},
 		{
-			name:       "delete task accepts empty body",
-			method:     http.MethodDelete,
-			path:       "/api/tasks/1",
-			service:    &stubTaskService{},
-			wantStatus: http.StatusOK,
+			name:            "delete task accepts empty body",
+			method:          http.MethodDelete,
+			path:            "/api/tasks/1",
+			service:         &stubTaskService{},
+			wantStatus:      http.StatusOK,
 			wantBodyContain: `"deleted":"1"`,
 		},
 		{

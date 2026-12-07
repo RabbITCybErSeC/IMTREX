@@ -70,11 +70,9 @@ func NewCommandsSettingsHandler(service CommandsSettingsService) *CommandsSettin
 	return &CommandsSettingsHandler{service: service}
 }
 
-// RegisterCommandsSettingsRoutes mounts the 12 commands, LLM records, token
-// usage, and settings routes onto engine.
-func RegisterCommandsSettingsRoutes(engine *gin.Engine, service CommandsSettingsService) {
-	handler := NewCommandsSettingsHandler(service)
-
+// RegisterRoutes mounts the 12 commands, LLM records, token usage, and settings
+// routes onto engine.
+func (handler *CommandsSettingsHandler) RegisterRoutes(engine *gin.Engine) {
 	engine.GET("/api/commands", handler.listCommands)
 	engine.GET("/api/commands/stats", handler.toolStats)
 	engine.GET("/api/llm/records", handler.listLLMRecords)

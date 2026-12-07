@@ -7,22 +7,21 @@ import (
 	"time"
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
-	"github.com/RabbITCybErSeC/IMTREX/server/api"
 	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
+	"github.com/RabbITCybErSeC/IMTREX/server/api"
 )
 
 // CommandsSettingsService implements commands, LLM records, token usage, and
 // runtime settings operations for the Gin API layer.
-type CommandsSettingsService struct {
+type commandsSettingsService struct {
 	server *Server
 }
 
-// NewCommandsSettingsService constructs a CommandsSettingsService backed by server.
-func NewCommandsSettingsService(server *Server) *CommandsSettingsService {
-	return &CommandsSettingsService{server: server}
+func newCommandsSettingsService(server *Server) *commandsSettingsService {
+	return &commandsSettingsService{server: server}
 }
 
-func (service *CommandsSettingsService) ListCommands(task string, keyword string, page int, size int) (any, int64, error) {
+func (service *commandsSettingsService) ListCommands(task string, keyword string, page int, size int) (any, int64, error) {
 	records, total, err := service.server.m.PG().ListCommands(commandTaskFilter(task), keyword, page, size)
 	if err != nil {
 		return nil, 0, &api.ServiceError{Cause: err}
@@ -30,7 +29,7 @@ func (service *CommandsSettingsService) ListCommands(task string, keyword string
 	return records, int64(total), nil
 }
 
-func (service *CommandsSettingsService) ToolStats(task string, keyword string) (any, error) {
+func (service *commandsSettingsService) ToolStats(task string, keyword string) (any, error) {
 	pg := service.server.m.PG()
 	if pg == nil {
 		return []db.ToolStat{}, nil
@@ -42,7 +41,7 @@ func (service *CommandsSettingsService) ToolStats(task string, keyword string) (
 	return stats, nil
 }
 
-func (service *CommandsSettingsService) ListLLMRecords(model string, session string, task string, page int, size int) (any, int64, error) {
+func (service *commandsSettingsService) ListLLMRecords(model string, session string, task string, page int, size int) (any, int64, error) {
 	records, total, err := service.server.m.PG().ListLLMRecords(model, session, task, page, size)
 	if err != nil {
 		return nil, 0, &api.ServiceError{Cause: err}
@@ -50,7 +49,7 @@ func (service *CommandsSettingsService) ListLLMRecords(model string, session str
 	return records, int64(total), nil
 }
 
-func (service *CommandsSettingsService) DeleteLLMRecords(task string) (int64, error) {
+func (service *commandsSettingsService) DeleteLLMRecords(task string) (int64, error) {
 	trimmed := strings.TrimSpace(task)
 	if trimmed == "" {
 		return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "missing task"}
@@ -62,7 +61,7 @@ func (service *CommandsSettingsService) DeleteLLMRecords(task string) (int64, er
 	return deleted, nil
 }
 
-func (service *CommandsSettingsService) LLMTasks() (any, error) {
+func (service *commandsSettingsService) LLMTasks() (any, error) {
 	tasks, err := service.server.m.PG().LLMTasks()
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
@@ -70,7 +69,7 @@ func (service *CommandsSettingsService) LLMTasks() (any, error) {
 	return tasks, nil
 }
 
-func (service *CommandsSettingsService) TokenByModel(task string) (any, error) {
+func (service *commandsSettingsService) TokenByModel(task string) (any, error) {
 	trimmed := strings.TrimSpace(task)
 	if trimmed == "" {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "missing task"}
@@ -86,7 +85,7 @@ func (service *CommandsSettingsService) TokenByModel(task string) (any, error) {
 	return models, nil
 }
 
-func (service *CommandsSettingsService) GetLLMRecord(id int64) (any, error) {
+func (service *commandsSettingsService) GetLLMRecord(id int64) (any, error) {
 	record, err := service.server.m.PG().GetLLMRecord(id)
 	if err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "not found", Cause: err}
@@ -94,7 +93,7 @@ func (service *CommandsSettingsService) GetLLMRecord(id int64) (any, error) {
 	return record, nil
 }
 
-func (service *CommandsSettingsService) UsageStats(days int) (any, any, error) {
+func (service *commandsSettingsService) UsageStats(days int) (any, any, error) {
 	pg := service.server.m.PG()
 	if pg == nil {
 		return []db.ProfileUsage{}, []db.ProfileDayUsage{}, nil
@@ -110,11 +109,11 @@ func (service *CommandsSettingsService) UsageStats(days int) (any, any, error) {
 	return byProfile, daily, nil
 }
 
-func (service *CommandsSettingsService) GetSettings() map[string]any {
+func (service *commandsSettingsService) GetSettings() map[string]any {
 	return service.server.settingsPayload()
 }
 
-func (service *CommandsSettingsService) UpdateSettings(req api.UpdateSettingsRequest) (map[string]any, error) {
+func (service *commandsSettingsService) UpdateSettings(req api.UpdateSettingsRequest) (map[string]any, error) {
 	manager := service.server.m
 	if req.ConstraintsInjectPlanner != nil {
 		if err := manager.pg.SetBool(settingConstraintsInjectPlanner, *req.ConstraintsInjectPlanner); err != nil {
@@ -251,14 +250,14 @@ func (service *CommandsSettingsService) UpdateSettings(req api.UpdateSettingsReq
 		service.server.cfgMu.Unlock()
 		if llmOn {
 			if err := service.server.applyLLM(cfg); err != nil {
-				return nil, &api.ServiceError{Cause: err}
+				return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "provider init failed: " + err.Error(), Cause: err}
 			}
 		}
 	}
 	return service.server.settingsPayload(), nil
 }
 
-func (service *CommandsSettingsService) TestWebSearch(ctx context.Context, req api.TestWebSearchRequest) (map[string]any, error) {
+func (service *commandsSettingsService) TestWebSearch(ctx context.Context, req api.TestWebSearchRequest) (map[string]any, error) {
 	manager := service.server.m
 	_, backend, storedBraveKey, storedTavilyKey, storedProxy := manager.WebSearch()
 	if strings.TrimSpace(req.Backend) != "" {
@@ -324,7 +323,7 @@ func (service *CommandsSettingsService) TestWebSearch(ctx context.Context, req a
 	return map[string]any{"ok": true, "count": len(results), "backend": backend}, nil
 }
 
-func (service *CommandsSettingsService) DetectPython() (string, error) {
+func (service *commandsSettingsService) DetectPython() (string, error) {
 	pythonPath := detectPython()
 	if pythonPath == "" {
 		return "", &api.ServiceError{Kind: api.ErrNotFound, Message: "no python was detected (neither python3 nor python is on PATH)"}

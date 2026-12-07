@@ -27,6 +27,7 @@ func NewEngine() *gin.Engine {
 	engine.RedirectTrailingSlash = false
 	engine.RedirectFixedPath = false
 	engine.RemoveExtraSlash = false
+	engine.HandleMethodNotAllowed = true
 	engine.Use(gin.CustomRecovery(recoverPanic))
 	return engine
 }
@@ -38,29 +39,7 @@ func NewRouter(config RouterConfig) *gin.Engine {
 	engine.Use(SecurityHeaders())
 	engine.Use(APIPrefixMiddleware(config.IsAllowedOrigin, config.AuthVerifier))
 	engine.NoRoute(noRouteHandler(config.WebUIHandler))
-
-	for _, route := range config.LegacyRoutes {
-		MountLegacy(engine, route.Method, route.Path, route.Handler)
-	}
-
 	return engine
-}
-
-// MountLegacy bridges a legacy net/http handler onto Gin by copying Gin path
-// parameters onto Request.PathValue and stripping one leading "/" from *file.
-func MountLegacy(engine *gin.Engine, method, path string, handler http.HandlerFunc) {
-	engine.Handle(method, path, func(ginCtx *gin.Context) {
-		for _, param := range ginCtx.Params {
-			value := param.Value
-			if param.Key == "file" {
-				// Strip only the single leading "/" added by Gin's *file catch-all so
-				// double slashes like //etc/passwd remain "/etc/passwd" and get rejected.
-				value = strings.TrimPrefix(value, "/")
-			}
-			ginCtx.Request.SetPathValue(param.Key, value)
-		}
-		handler(ginCtx.Writer, ginCtx.Request)
-	})
 }
 
 func noRouteHandler(webUIHandler http.Handler) gin.HandlerFunc {

@@ -36,6 +36,7 @@ type TaskService interface {
 	AddTaskScope(id string, req TaskScopeRequest) (any, error)
 	DeleteTaskScope(id string, scopeID int64) error
 
+	CheckTaskExists(id string) error
 	ListGoals(id string) (any, error)
 	AddGoal(id string, req GoalRequest) (any, error)
 	EditGoal(id string, goalID int64, req GoalRequest) (any, error)
@@ -205,7 +206,7 @@ func (handler *TaskHandler) getTask(ginCtx *gin.Context) {
 
 func (handler *TaskHandler) deleteTask(ginCtx *gin.Context) {
 	var opts DeleteTaskOptions
-	if err := bindOptionalJSON(ginCtx, 0, &opts); err != nil {
+	if err := BindJSON(ginCtx, 0, &opts, AllowEmptyBody()); err != nil {
 		WriteError(ginCtx, err)
 		return
 	}
@@ -313,7 +314,7 @@ func (handler *TaskHandler) taskAssetRefs(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) controlIntent(ginCtx *gin.Context) {
-	intentID, ok := parsePositiveTaskInt64(ginCtx, "iid", "bad intent id")
+	intentID, ok := parsePositivePathInt64(ginCtx, "iid", "bad intent id")
 	if !ok {
 		return
 	}
@@ -331,7 +332,7 @@ func (handler *TaskHandler) controlIntent(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) sendWorkerMessage(ginCtx *gin.Context) {
-	intentID, ok := parsePositiveTaskInt64(ginCtx, "iid", "bad intent id")
+	intentID, ok := parsePositivePathInt64(ginCtx, "iid", "bad intent id")
 	if !ok {
 		return
 	}
@@ -349,7 +350,7 @@ func (handler *TaskHandler) sendWorkerMessage(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) rerunIntent(ginCtx *gin.Context) {
-	intentID, ok := parsePositiveTaskInt64(ginCtx, "iid", "bad intent id")
+	intentID, ok := parsePositivePathInt64(ginCtx, "iid", "bad intent id")
 	if !ok {
 		return
 	}
@@ -394,7 +395,7 @@ func (handler *TaskHandler) addTaskScope(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) deleteTaskScope(ginCtx *gin.Context) {
-	scopeID, ok := parsePositiveTaskInt64(ginCtx, "sid", "invalid scope id")
+	scopeID, ok := parsePositivePathInt64(ginCtx, "sid", "invalid scope id")
 	if !ok {
 		return
 	}
@@ -415,12 +416,17 @@ func (handler *TaskHandler) listGoals(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) addGoal(ginCtx *gin.Context) {
+	taskID := ginCtx.Param("id")
+	if err := handler.service.CheckTaskExists(taskID); err != nil {
+		WriteError(ginCtx, err)
+		return
+	}
 	var req GoalRequest
 	if err := BindJSON(ginCtx, 0, &req); err != nil {
 		WriteError(ginCtx, err)
 		return
 	}
-	goal, err := handler.service.AddGoal(ginCtx.Param("id"), req)
+	goal, err := handler.service.AddGoal(taskID, req)
 	if err != nil {
 		WriteError(ginCtx, err)
 		return
@@ -429,7 +435,12 @@ func (handler *TaskHandler) addGoal(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) editGoal(ginCtx *gin.Context) {
-	goalID, ok := parsePositiveTaskInt64(ginCtx, "gid", "bad goal id")
+	taskID := ginCtx.Param("id")
+	if err := handler.service.CheckTaskExists(taskID); err != nil {
+		WriteError(ginCtx, err)
+		return
+	}
+	goalID, ok := parsePositivePathInt64(ginCtx, "gid", "bad goal id")
 	if !ok {
 		return
 	}
@@ -438,7 +449,7 @@ func (handler *TaskHandler) editGoal(ginCtx *gin.Context) {
 		WriteError(ginCtx, err)
 		return
 	}
-	goal, err := handler.service.EditGoal(ginCtx.Param("id"), goalID, req)
+	goal, err := handler.service.EditGoal(taskID, goalID, req)
 	if err != nil {
 		WriteError(ginCtx, err)
 		return
@@ -447,7 +458,7 @@ func (handler *TaskHandler) editGoal(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) deleteGoal(ginCtx *gin.Context) {
-	goalID, ok := parsePositiveTaskInt64(ginCtx, "gid", "bad goal id")
+	goalID, ok := parsePositivePathInt64(ginCtx, "gid", "bad goal id")
 	if !ok {
 		return
 	}
@@ -468,12 +479,17 @@ func (handler *TaskHandler) listConstraints(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) addConstraint(ginCtx *gin.Context) {
+	taskID := ginCtx.Param("id")
+	if err := handler.service.CheckTaskExists(taskID); err != nil {
+		WriteError(ginCtx, err)
+		return
+	}
 	var req ConstraintRequest
 	if err := BindJSON(ginCtx, 0, &req); err != nil {
 		WriteError(ginCtx, err)
 		return
 	}
-	constraint, err := handler.service.AddConstraint(ginCtx.Param("id"), req)
+	constraint, err := handler.service.AddConstraint(taskID, req)
 	if err != nil {
 		WriteError(ginCtx, err)
 		return
@@ -482,7 +498,12 @@ func (handler *TaskHandler) addConstraint(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) editConstraint(ginCtx *gin.Context) {
-	constraintID, ok := parsePositiveTaskInt64(ginCtx, "cid", "bad constraint id")
+	taskID := ginCtx.Param("id")
+	if err := handler.service.CheckTaskExists(taskID); err != nil {
+		WriteError(ginCtx, err)
+		return
+	}
+	constraintID, ok := parsePositivePathInt64(ginCtx, "cid", "bad constraint id")
 	if !ok {
 		return
 	}
@@ -491,7 +512,7 @@ func (handler *TaskHandler) editConstraint(ginCtx *gin.Context) {
 		WriteError(ginCtx, err)
 		return
 	}
-	constraint, err := handler.service.EditConstraint(ginCtx.Param("id"), constraintID, req)
+	constraint, err := handler.service.EditConstraint(taskID, constraintID, req)
 	if err != nil {
 		WriteError(ginCtx, err)
 		return
@@ -500,7 +521,7 @@ func (handler *TaskHandler) editConstraint(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) deleteConstraint(ginCtx *gin.Context) {
-	constraintID, ok := parsePositiveTaskInt64(ginCtx, "cid", "bad constraint id")
+	constraintID, ok := parsePositivePathInt64(ginCtx, "cid", "bad constraint id")
 	if !ok {
 		return
 	}
@@ -509,13 +530,4 @@ func (handler *TaskHandler) deleteConstraint(ginCtx *gin.Context) {
 		return
 	}
 	WriteJSON(ginCtx, http.StatusOK, map[string]bool{"ok": true})
-}
-
-func parsePositiveTaskInt64(ginCtx *gin.Context, param string, invalidMsg string) (int64, bool) {
-	parsed, err := strconv.ParseInt(ginCtx.Param(param), 10, 64)
-	if err != nil || parsed <= 0 {
-		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: invalidMsg})
-		return 0, false
-	}
-	return parsed, true
 }

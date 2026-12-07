@@ -150,7 +150,7 @@ func (handler *TaskAuxHandler) createCategory(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) renameCategory(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "bad task category id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad task category id")
 	if !ok {
 		return
 	}
@@ -167,7 +167,7 @@ func (handler *TaskAuxHandler) renameCategory(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) deleteCategory(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "bad task category id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad task category id")
 	if !ok {
 		return
 	}
@@ -242,7 +242,7 @@ func (handler *TaskAuxHandler) createTemplate(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) updateTemplate(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "bad task template id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad task template id")
 	if !ok {
 		return
 	}
@@ -260,7 +260,7 @@ func (handler *TaskAuxHandler) updateTemplate(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) deleteTemplate(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "bad task template id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad task template id")
 	if !ok {
 		return
 	}
@@ -283,7 +283,7 @@ func (handler *TaskAuxHandler) listArchives(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) getArchive(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "invalid archive id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid archive id")
 	if !ok {
 		return
 	}
@@ -321,7 +321,7 @@ func (handler *TaskAuxHandler) queueArchivesBatch(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) queueArchiveRestore(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "invalid archive id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid archive id")
 	if !ok {
 		return
 	}
@@ -350,7 +350,7 @@ func (handler *TaskAuxHandler) restoreArchivesBatch(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) queueArchiveDelete(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "invalid archive id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid archive id")
 	if !ok {
 		return
 	}
@@ -393,7 +393,7 @@ func (handler *TaskAuxHandler) attachTaskAssets(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) detachTaskAsset(ginCtx *gin.Context) {
-	assetID, ok := parsePathInt64(ginCtx, "assetID", "bad asset id")
+	assetID, ok := parsePositivePathInt64(ginCtx, "assetID", "bad asset id")
 	if !ok {
 		return
 	}
@@ -461,7 +461,7 @@ func decodeTaskTemplateBody(ginCtx *gin.Context, req *TaskTemplateRequest) (map[
 	ginCtx.Request.Body = http.MaxBytesReader(ginCtx.Writer, ginCtx.Request.Body, maxTaskAuxTemplateBodyBytes)
 	body, err := io.ReadAll(ginCtx.Request.Body)
 	if err != nil {
-		WriteError(ginCtx, classifyJSONError(err))
+		WriteError(ginCtx, classifyJSONError(err, bindConfig{}))
 		return nil, false
 	}
 	var raw map[string]json.RawMessage

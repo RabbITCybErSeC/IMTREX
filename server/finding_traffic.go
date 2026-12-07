@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net/http"
 	"path/filepath"
 	"strconv"
 	"unicode/utf8"
@@ -79,51 +78,6 @@ WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)
 	_ = s.m.pg.SetSetting(flag, "true")
 }
 
-func evidenceError(w http.ResponseWriter, err error) {
-	status := http.StatusUnprocessableEntity
-	if errors.Is(err, db.ErrEvidenceConflict) || errors.Is(err, db.ErrTaskArchiveState) {
-		status = http.StatusConflict
-	}
-	if errors.Is(err, db.ErrFindingNotFound) || errors.Is(err, db.ErrEvidenceNotFound) {
-		status = http.StatusNotFound
-	}
-	writeErr(w, status, err.Error())
-}
-
-func (s *Server) findingTrafficAccess(w http.ResponseWriter, r *http.Request, write bool) (int64, bool) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		writeErr(w, 400, "invalid finding id")
-		return 0, false
-	}
-	f, err := s.m.pg.GetFinding(id)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return 0, false
-	}
-	if f == nil {
-		writeErr(w, 404, "finding not found")
-		return 0, false
-	}
-	if taskID := r.URL.Query().Get("context_task"); taskID != "" {
-		task := s.m.ResolveTask(taskID)
-		if task == nil {
-			writeErr(w, 404, "context task not found")
-			return 0, false
-		}
-		_, inherited, allowed := findingProvenanceInTask(task, f.TaskID)
-		if !allowed {
-			writeErr(w, 404, "finding not available in task context")
-			return 0, false
-		}
-		if write && inherited {
-			writeErr(w, 403, "an inherited finding is read-only; change it in the source task")
-			return 0, false
-		}
-	}
-	return id, true
-}
-
 func trafficSummary(in *db.FindingTraffic) *db.FindingTraffic {
 	out := *in
 	out.Bindings = append([]db.FindingTrafficBinding{}, in.Bindings...)
@@ -132,90 +86,6 @@ func trafficSummary(in *db.FindingTraffic) *db.FindingTraffic {
 		out.Bindings[i].Snapshot.RespHead = ""
 	}
 	return &out
-}
-
-func (s *Server) getFindingTraffic(w http.ResponseWriter, r *http.Request) {
-	id, ok := s.findingTrafficAccess(w, r, false)
-	if !ok {
-		return
-	}
-	out, err := s.m.pg.GetFindingTraffic(r.Context(), id)
-	if err != nil {
-		evidenceError(w, err)
-		return
-	}
-	writeJSON(w, 200, trafficSummary(out))
-}
-
-func (s *Server) bindFindingTraffic(w http.ResponseWriter, r *http.Request) {
-	id, ok := s.findingTrafficAccess(w, r, true)
-	if !ok {
-		return
-	}
-	var body struct {
-		Refs []db.TrafficRef `json:"traffic_refs"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
-		writeErr(w, 400, "invalid body")
-		return
-	}
-	if len(body.Refs) == 0 {
-		writeErr(w, 400, "please select some traffic")
-		return
-	}
-	out, err := s.evidenceStore().Bind(r.Context(), id, body.Refs)
-	if err != nil {
-		evidenceError(w, err)
-		return
-	}
-	writeJSON(w, 200, trafficSummary(out))
-}
-
-func (s *Server) editFindingTraffic(w http.ResponseWriter, r *http.Request) {
-	id, ok := s.findingTrafficAccess(w, r, true)
-	if !ok {
-		return
-	}
-	var body struct {
-		Version *int64   `json:"version"`
-		Role    *string  `json:"role"`
-		Note    *string  `json:"note"`
-		Order   []string `json:"binding_ids"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil || body.Version == nil {
-		writeErr(w, 400, "version and a valid request body are required")
-		return
-	}
-	var order []int64
-	bindingID := int64(0)
-	if r.Method == http.MethodPut {
-		if body.Order == nil {
-			writeErr(w, 400, "binding_ids is required")
-			return
-		}
-		order = []int64{}
-		for _, raw := range body.Order {
-			v, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil || v <= 0 {
-				writeErr(w, 400, "invalid binding id")
-				return
-			}
-			order = append(order, v)
-		}
-	} else {
-		var err error
-		bindingID, err = strconv.ParseInt(r.PathValue("binding_id"), 10, 64)
-		if err != nil || bindingID <= 0 {
-			writeErr(w, 400, "invalid binding id")
-			return
-		}
-	}
-	err := s.m.pg.EditFindingTraffic(r.Context(), id, bindingID, *body.Version, body.Role, body.Note, r.Method == http.MethodDelete, order)
-	if err != nil {
-		evidenceError(w, err)
-		return
-	}
-	s.getFindingTraffic(w, r)
 }
 
 type evidencePreview struct {
@@ -268,90 +138,6 @@ func readEvidencePreview(store *evidence.Store, snapshot db.TrafficEvidenceSnaps
 		out.Content = string(bytes.ToValidUTF8(raw, []byte("�")))
 	}
 	return out, nil
-}
-
-func (s *Server) getFindingTrafficDetail(w http.ResponseWriter, r *http.Request) {
-	id, ok := s.findingTrafficAccess(w, r, false)
-	if !ok {
-		return
-	}
-	bid, err := strconv.ParseInt(r.PathValue("binding_id"), 10, 64)
-	if err != nil || bid <= 0 {
-		writeErr(w, 400, "invalid binding id")
-		return
-	}
-	store := s.evidenceStore()
-	var result any
-	err = store.WithBinding(r.Context(), id, bid, func(b db.FindingTrafficBinding) error {
-		req, err := readEvidencePreview(store, b.Snapshot, "request", 0, 8192)
-		if err != nil {
-			return err
-		}
-		resp, err := readEvidencePreview(store, b.Snapshot, "response", 0, 8192)
-		if err != nil {
-			return err
-		}
-		result = map[string]any{"binding": b, "request": req, "response": resp}
-		return nil
-	})
-	if err != nil {
-		evidenceError(w, err)
-		return
-	}
-	writeJSON(w, 200, result)
-}
-
-func (s *Server) getFindingTrafficBody(w http.ResponseWriter, r *http.Request) {
-	id, ok := s.findingTrafficAccess(w, r, false)
-	if !ok {
-		return
-	}
-	bid, err := strconv.ParseInt(r.PathValue("binding_id"), 10, 64)
-	if err != nil || bid <= 0 {
-		writeErr(w, 400, "invalid binding id")
-		return
-	}
-	side := r.URL.Query().Get("side")
-	store := s.evidenceStore()
-	// Resolve the binding under the evidence lock, then read the blob without it:
-	// both paths below are O(body size) and would otherwise stall every evidence
-	// write for as long as the client takes to receive the data.
-	b, err := store.Binding(r.Context(), id, bid)
-	if err != nil {
-		evidenceError(w, err)
-		return
-	}
-	if r.URL.Query().Get("download") == "1" {
-		f, length, err := store.OpenBody(b.Snapshot, side)
-		if err != nil {
-			evidenceError(w, err)
-			return
-		}
-		defer f.Close()
-		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"evidence-%d-%s.bin\"", bid, side))
-		w.Header().Set("Content-Length", strconv.FormatInt(length, 10))
-		_, _ = io.Copy(w, f)
-		return
-	}
-	offset, length := int64(0), int64(8192)
-	for name, dst := range map[string]*int64{"offset": &offset, "length": &length} {
-		if raw := r.URL.Query().Get(name); raw != "" {
-			v, err := strconv.ParseInt(raw, 10, 64)
-			if err != nil {
-				evidenceError(w, err)
-				return
-			}
-			*dst = v
-		}
-	}
-	preview, err := readEvidencePreview(store, b.Snapshot, side, offset, length)
-	if err != nil {
-		evidenceError(w, err)
-		return
-	}
-	writeJSON(w, 200, preview)
 }
 
 func (s *Server) toolGetFindingTraffic() actool.CoreTool {

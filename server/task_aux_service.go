@@ -13,16 +13,15 @@ import (
 
 // TaskAuxService implements task metadata, category, template, archive,
 // task-asset, and task LLM resolution operations for the Gin API layer.
-type TaskAuxService struct {
+type taskAuxService struct {
 	server *Server
 }
 
-// NewTaskAuxService constructs a TaskAuxService backed by server.
-func NewTaskAuxService(server *Server) *TaskAuxService {
-	return &TaskAuxService{server: server}
+func newTaskAuxService(server *Server) *taskAuxService {
+	return &taskAuxService{server: server}
 }
 
-func (service *TaskAuxService) UpdateMetadata(taskID string, req api.TaskMetadataRequest) (any, error) {
+func (service *taskAuxService) UpdateMetadata(taskID string, req api.TaskMetadataRequest) (any, error) {
 	if _, ok := service.server.m.Task(taskID); !ok {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
 	}
@@ -49,8 +48,8 @@ func (service *TaskAuxService) UpdateMetadata(taskID string, req api.TaskMetadat
 	return taskDTO(task, service.server.resolvedTaskStatus(task)), nil
 }
 
-func (service *TaskAuxService) ListCategories() (any, error) {
-	pg, err := service.requirePG()
+func (service *taskAuxService) ListCategories() (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -61,8 +60,8 @@ func (service *TaskAuxService) ListCategories() (any, error) {
 	return categories, nil
 }
 
-func (service *TaskAuxService) CreateCategory(name string) (any, error) {
-	pg, err := service.requirePG()
+func (service *taskAuxService) CreateCategory(name string) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +75,7 @@ func (service *TaskAuxService) CreateCategory(name string) (any, error) {
 	return category, nil
 }
 
-func (service *TaskAuxService) RenameCategory(id int64, name string) (any, error) {
+func (service *taskAuxService) RenameCategory(id int64, name string) (any, error) {
 	if err := validateCategoryName(name); err != nil {
 		return nil, err
 	}
@@ -87,7 +86,7 @@ func (service *TaskAuxService) RenameCategory(id int64, name string) (any, error
 	return category, nil
 }
 
-func (service *TaskAuxService) DeleteCategory(id int64) error {
+func (service *taskAuxService) DeleteCategory(id int64) error {
 	deleted, err := service.server.m.DeleteTaskCategory(id)
 	if err != nil {
 		return translateTaskCategoryErr(err)
@@ -98,7 +97,7 @@ func (service *TaskAuxService) DeleteCategory(id int64) error {
 	return nil
 }
 
-func (service *TaskAuxService) UpdateTaskCategory(taskID string, categoryID *int64) (any, error) {
+func (service *taskAuxService) UpdateTaskCategory(taskID string, categoryID *int64) (any, error) {
 	if _, ok := service.server.m.Task(taskID); !ok {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
 	}
@@ -109,7 +108,7 @@ func (service *TaskAuxService) UpdateTaskCategory(taskID string, categoryID *int
 	return taskDTO(task, service.server.resolvedTaskStatus(task)), nil
 }
 
-func (service *TaskAuxService) UpdateTasksCategoryBatch(taskIDs []string, categoryID *int64) (any, any, error) {
+func (service *taskAuxService) UpdateTasksCategoryBatch(taskIDs []string, categoryID *int64) (any, any, error) {
 	normalized := normalizeBatchTaskIDs(taskIDs)
 	if len(normalized) == 0 || len(normalized) > db.MaxTaskCategoryBatchSize {
 		return nil, nil, &api.ServiceError{
@@ -151,8 +150,8 @@ func (service *TaskAuxService) UpdateTasksCategoryBatch(taskIDs []string, catego
 	return items, category, nil
 }
 
-func (service *TaskAuxService) ListTemplates() (any, error) {
-	pg, err := service.requirePG()
+func (service *taskAuxService) ListTemplates() (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -163,8 +162,8 @@ func (service *TaskAuxService) ListTemplates() (any, error) {
 	return templates, nil
 }
 
-func (service *TaskAuxService) CreateTemplate(req api.TaskTemplateRequest) (any, error) {
-	pg, err := service.requirePG()
+func (service *taskAuxService) CreateTemplate(req api.TaskTemplateRequest) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -189,8 +188,8 @@ func (service *TaskAuxService) CreateTemplate(req api.TaskTemplateRequest) (any,
 	return template, nil
 }
 
-func (service *TaskAuxService) UpdateTemplate(id int64, req api.TaskTemplateRequest, present map[string]struct{}) (any, error) {
-	pg, err := service.requirePG()
+func (service *taskAuxService) UpdateTemplate(id int64, req api.TaskTemplateRequest, present map[string]struct{}) (any, error) {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
@@ -227,8 +226,8 @@ func (service *TaskAuxService) UpdateTemplate(id int64, req api.TaskTemplateRequ
 	return template, nil
 }
 
-func (service *TaskAuxService) DeleteTemplate(id int64) error {
-	pg, err := service.requirePG()
+func (service *taskAuxService) DeleteTemplate(id int64) error {
+	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
 	}
@@ -242,7 +241,7 @@ func (service *TaskAuxService) DeleteTemplate(id int64) error {
 	return nil
 }
 
-func (service *TaskAuxService) ListArchives(query string, state string, page int, size int) (any, error) {
+func (service *taskAuxService) ListArchives(query string, state string, page int, size int) (any, error) {
 	result, err := service.server.m.pg.ListTaskArchives(query, state, page, size)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
@@ -250,7 +249,7 @@ func (service *TaskAuxService) ListArchives(query string, state string, page int
 	return result, nil
 }
 
-func (service *TaskAuxService) GetArchive(id int64) (any, error) {
+func (service *taskAuxService) GetArchive(id int64) (any, error) {
 	item, err := service.server.m.pg.GetTaskArchive(id)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
@@ -261,7 +260,7 @@ func (service *TaskAuxService) GetArchive(id int64) (any, error) {
 	return item, nil
 }
 
-func (service *TaskAuxService) QueueArchive(rawTaskID string) (any, error) {
+func (service *taskAuxService) QueueArchive(rawTaskID string) (any, error) {
 	id, ok := canonicalTaskID(rawTaskID)
 	if !ok {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid task id"}
@@ -275,7 +274,7 @@ func (service *TaskAuxService) QueueArchive(rawTaskID string) (any, error) {
 	return item, nil
 }
 
-func (service *TaskAuxService) QueueArchivesBatch(taskIDs []string) (any, error) {
+func (service *taskAuxService) QueueArchivesBatch(taskIDs []string) (any, error) {
 	parsed := normalizeBatchTaskIDs(taskIDs)
 	if len(parsed) == 0 {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "task_ids must not be empty"}
@@ -308,7 +307,7 @@ func (service *TaskAuxService) QueueArchivesBatch(taskIDs []string) (any, error)
 	return items, nil
 }
 
-func (service *TaskAuxService) QueueArchiveRestore(id int64) (any, error) {
+func (service *taskAuxService) QueueArchiveRestore(id int64) (any, error) {
 	item, err := service.server.m.pg.QueueTaskArchiveRestore(id)
 	if err != nil {
 		return nil, translateTaskArchiveErr(err)
@@ -317,11 +316,11 @@ func (service *TaskAuxService) QueueArchiveRestore(id int64) (any, error) {
 	return item, nil
 }
 
-func (service *TaskAuxService) QueueArchiveRestoreBatch(archiveIDs []int64) (any, error) {
+func (service *taskAuxService) QueueArchiveRestoreBatch(archiveIDs []int64) (any, error) {
 	return service.queueArchiveActionBatch(archiveIDs, "restore")
 }
 
-func (service *TaskAuxService) QueueArchiveDelete(id int64) (any, error) {
+func (service *taskAuxService) QueueArchiveDelete(id int64) (any, error) {
 	item, err := service.server.m.pg.QueueTaskArchiveDelete(id)
 	if err != nil {
 		return nil, translateTaskArchiveErr(err)
@@ -330,11 +329,11 @@ func (service *TaskAuxService) QueueArchiveDelete(id int64) (any, error) {
 	return item, nil
 }
 
-func (service *TaskAuxService) QueueArchiveDeleteBatch(archiveIDs []int64) (any, error) {
+func (service *taskAuxService) QueueArchiveDeleteBatch(archiveIDs []int64) (any, error) {
 	return service.queueArchiveActionBatch(archiveIDs, "delete")
 }
 
-func (service *TaskAuxService) queueArchiveActionBatch(archiveIDs []int64, action string) (any, error) {
+func (service *taskAuxService) queueArchiveActionBatch(archiveIDs []int64, action string) (any, error) {
 	ids, err := normalizeArchiveIDs(archiveIDs)
 	if err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
@@ -360,7 +359,7 @@ func (service *TaskAuxService) queueArchiveActionBatch(archiveIDs []int64, actio
 	return items, nil
 }
 
-func (service *TaskAuxService) AttachTaskAssets(rawTaskID string, req api.AttachTaskAssetsRequest) (any, error) {
+func (service *taskAuxService) AttachTaskAssets(rawTaskID string, req api.AttachTaskAssetsRequest) (any, error) {
 	task, ok := service.server.m.Task(rawTaskID)
 	if !ok {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
@@ -386,7 +385,7 @@ func (service *TaskAuxService) AttachTaskAssets(rawTaskID string, req api.Attach
 	return mutation, nil
 }
 
-func (service *TaskAuxService) DetachTaskAsset(rawTaskID string, assetID int64) error {
+func (service *taskAuxService) DetachTaskAsset(rawTaskID string, assetID int64) error {
 	task, ok := service.server.m.Task(rawTaskID)
 	if !ok {
 		return &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
@@ -403,7 +402,7 @@ func (service *TaskAuxService) DetachTaskAsset(rawTaskID string, assetID int64) 
 	return nil
 }
 
-func (service *TaskAuxService) TaskIntentAssets(rawTaskID string) (any, error) {
+func (service *taskAuxService) TaskIntentAssets(rawTaskID string) (any, error) {
 	task, ok := service.server.m.Task(rawTaskID)
 	if !ok {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
@@ -416,7 +415,7 @@ func (service *TaskAuxService) TaskIntentAssets(rawTaskID string) (any, error) {
 	return assets, nil
 }
 
-func (service *TaskAuxService) TaskLLMResolution(rawTaskID string) (any, error) {
+func (service *taskAuxService) TaskLLMResolution(rawTaskID string) (any, error) {
 	task, ok := service.server.m.Task(rawTaskID)
 	if !ok {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
@@ -430,13 +429,6 @@ func (service *TaskAuxService) TaskLLMResolution(rawTaskID string) (any, error) 
 		roles[role] = resolved
 	}
 	return roles, nil
-}
-
-func (service *TaskAuxService) requirePG() (*db.DB, error) {
-	if service.server.m.pg == nil {
-		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "the admin data source (PostgreSQL) is not connected"}
-	}
-	return service.server.m.pg, nil
 }
 
 func validateCategoryName(name string) error {

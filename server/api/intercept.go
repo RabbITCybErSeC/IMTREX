@@ -3,7 +3,6 @@ package api
 import (
 	"errors"
 	"net/http"
-	"strconv"
 
 	"github.com/RabbITCybErSeC/IMTREX/intercept"
 	"github.com/gin-gonic/gin"
@@ -114,10 +113,9 @@ func NewInterceptHandler(service InterceptService) *InterceptHandler {
 	return &InterceptHandler{service: service}
 }
 
-// RegisterInterceptRoutes mounts all 27 global, asset, and task-scoped intercept
-// routes onto engine.
-func RegisterInterceptRoutes(engine *gin.Engine, service InterceptService) {
-	handler := NewInterceptHandler(service)
+// RegisterRoutes mounts all 27 global, asset, and task-scoped intercept routes
+// onto engine.
+func (handler *InterceptHandler) RegisterRoutes(engine *gin.Engine) {
 
 	engine.GET("/api/intercept/rules", handler.listRules)
 	engine.POST("/api/intercept/rules", handler.createRule)
@@ -174,7 +172,7 @@ func (handler *InterceptHandler) createRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) updateRule(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "bad rule id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad rule id")
 	if !ok {
 		return
 	}
@@ -192,7 +190,7 @@ func (handler *InterceptHandler) updateRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) deleteRule(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "bad rule id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad rule id")
 	if !ok {
 		return
 	}
@@ -204,7 +202,7 @@ func (handler *InterceptHandler) deleteRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) toggleRule(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "bad rule id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad rule id")
 	if !ok {
 		return
 	}
@@ -230,7 +228,7 @@ func (handler *InterceptHandler) listPending(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) getPending(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "bad pending id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad pending id")
 	if !ok {
 		return
 	}
@@ -243,7 +241,7 @@ func (handler *InterceptHandler) getPending(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) decidePending(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "bad pending id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad pending id")
 	if !ok {
 		return
 	}
@@ -271,7 +269,7 @@ func (handler *InterceptHandler) listHistory(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) getHistoryDetail(ginCtx *gin.Context) {
-	id, ok := parsePositiveInterceptID(ginCtx, "id", "bad approval id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad approval id")
 	if !ok {
 		return
 	}
@@ -284,7 +282,7 @@ func (handler *InterceptHandler) getHistoryDetail(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) getHistoryExecution(ginCtx *gin.Context) {
-	id, ok := parsePositiveInterceptID(ginCtx, "id", "bad approval id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad approval id")
 	if !ok {
 		return
 	}
@@ -389,7 +387,7 @@ func (handler *InterceptHandler) createAssetRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) updateAssetRule(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "bad rule id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad rule id")
 	if !ok {
 		return
 	}
@@ -407,7 +405,7 @@ func (handler *InterceptHandler) updateAssetRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) deleteAssetRule(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "bad rule id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad rule id")
 	if !ok {
 		return
 	}
@@ -419,7 +417,7 @@ func (handler *InterceptHandler) deleteAssetRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) toggleAssetRule(ginCtx *gin.Context) {
-	id, ok := parsePathInt64(ginCtx, "id", "bad rule id")
+	id, ok := parsePositivePathInt64(ginCtx, "id", "bad rule id")
 	if !ok {
 		return
 	}
@@ -436,7 +434,7 @@ func (handler *InterceptHandler) toggleAssetRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) listTaskRules(ginCtx *gin.Context) {
-	taskID, ok := parsePositiveInterceptID(ginCtx, "id", "bad task id")
+	taskID, ok := parsePositivePathInt64(ginCtx, "id", "bad task id")
 	if !ok {
 		return
 	}
@@ -449,7 +447,7 @@ func (handler *InterceptHandler) listTaskRules(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) createTaskRule(ginCtx *gin.Context) {
-	taskID, ok := parsePositiveInterceptID(ginCtx, "id", "bad task id")
+	taskID, ok := parsePositivePathInt64(ginCtx, "id", "bad task id")
 	if !ok {
 		return
 	}
@@ -467,11 +465,11 @@ func (handler *InterceptHandler) createTaskRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) updateTaskRule(ginCtx *gin.Context) {
-	taskID, ok := parsePositiveInterceptID(ginCtx, "id", "bad task id")
+	taskID, ok := parsePositivePathInt64(ginCtx, "id", "bad task id")
 	if !ok {
 		return
 	}
-	ruleID, ok := parsePositiveInterceptID(ginCtx, "rid", "bad rule id")
+	ruleID, ok := parsePositivePathInt64(ginCtx, "rid", "bad rule id")
 	if !ok {
 		return
 	}
@@ -489,11 +487,11 @@ func (handler *InterceptHandler) updateTaskRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) deleteTaskRule(ginCtx *gin.Context) {
-	taskID, ok := parsePositiveInterceptID(ginCtx, "id", "bad task id")
+	taskID, ok := parsePositivePathInt64(ginCtx, "id", "bad task id")
 	if !ok {
 		return
 	}
-	ruleID, ok := parsePositiveInterceptID(ginCtx, "rid", "bad rule id")
+	ruleID, ok := parsePositivePathInt64(ginCtx, "rid", "bad rule id")
 	if !ok {
 		return
 	}
@@ -506,11 +504,11 @@ func (handler *InterceptHandler) deleteTaskRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) toggleTaskRule(ginCtx *gin.Context) {
-	taskID, ok := parsePositiveInterceptID(ginCtx, "id", "bad task id")
+	taskID, ok := parsePositivePathInt64(ginCtx, "id", "bad task id")
 	if !ok {
 		return
 	}
-	ruleID, ok := parsePositiveInterceptID(ginCtx, "rid", "bad rule id")
+	ruleID, ok := parsePositivePathInt64(ginCtx, "rid", "bad rule id")
 	if !ok {
 		return
 	}
@@ -524,15 +522,6 @@ func (handler *InterceptHandler) toggleTaskRule(ginCtx *gin.Context) {
 		return
 	}
 	WriteJSON(ginCtx, http.StatusOK, map[string]any{"ok": true, "enabled": req.Enabled})
-}
-
-func parsePositiveInterceptID(ginCtx *gin.Context, param string, invalidMsg string) (int64, bool) {
-	id, err := strconv.ParseInt(ginCtx.Param(param), 10, 64)
-	if err != nil || id <= 0 {
-		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: invalidMsg})
-		return 0, false
-	}
-	return id, true
 }
 
 func parseInterceptListQuery(ginCtx *gin.Context) InterceptListQuery {

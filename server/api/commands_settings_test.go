@@ -114,7 +114,7 @@ func (alwaysAllowAuth) VerifyToken(string) bool { return true }
 
 func newCommandsSettingsTestEngine(service CommandsSettingsService) http.Handler {
 	engine := NewRouter(RouterConfig{AuthVerifier: alwaysAllowAuth{}})
-	RegisterCommandsSettingsRoutes(engine, service)
+	NewCommandsSettingsHandler(service).RegisterRoutes(engine)
 	return engine
 }
 

@@ -506,7 +506,7 @@ func (handler *FindingHandler) listActiveRetests(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) getFinding(ginCtx *gin.Context) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -519,7 +519,7 @@ func (handler *FindingHandler) getFinding(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) findingLineage(ginCtx *gin.Context) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -532,7 +532,7 @@ func (handler *FindingHandler) findingLineage(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) patchFinding(ginCtx *gin.Context) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -550,7 +550,7 @@ func (handler *FindingHandler) patchFinding(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) deleteFinding(ginCtx *gin.Context) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -562,7 +562,7 @@ func (handler *FindingHandler) deleteFinding(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) deepenFinding(ginCtx *gin.Context) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -580,7 +580,7 @@ func (handler *FindingHandler) deepenFinding(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) listFindingRetests(ginCtx *gin.Context) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -593,7 +593,7 @@ func (handler *FindingHandler) listFindingRetests(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) startFindingRetest(ginCtx *gin.Context) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -615,7 +615,7 @@ func (handler *FindingHandler) startFindingRetest(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) getFindingTraffic(ginCtx *gin.Context) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "invalid finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "invalid finding id")
 	if !ok {
 		return
 	}
@@ -628,7 +628,7 @@ func (handler *FindingHandler) getFindingTraffic(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) bindFindingTraffic(ginCtx *gin.Context) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "invalid finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "invalid finding id")
 	if !ok {
 		return
 	}
@@ -650,7 +650,7 @@ func (handler *FindingHandler) bindFindingTraffic(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) reorderFindingTraffic(ginCtx *gin.Context) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "invalid finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "invalid finding id")
 	if !ok {
 		return
 	}
@@ -699,11 +699,11 @@ func (handler *FindingHandler) deleteFindingTraffic(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) mutateFindingTrafficBinding(ginCtx *gin.Context, remove bool) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "invalid finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "invalid finding id")
 	if !ok {
 		return
 	}
-	bindingID, ok := parsePositiveFindingParam(ginCtx, "binding_id", "invalid binding id")
+	bindingID, ok := parsePositivePathInt64(ginCtx, "binding_id", "invalid binding id")
 	if !ok {
 		return
 	}
@@ -734,11 +734,11 @@ func (handler *FindingHandler) mutateFindingTrafficBinding(ginCtx *gin.Context, 
 }
 
 func (handler *FindingHandler) getFindingTrafficDetail(ginCtx *gin.Context) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "invalid finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "invalid finding id")
 	if !ok {
 		return
 	}
-	bindingID, ok := parsePositiveFindingParam(ginCtx, "binding_id", "invalid binding id")
+	bindingID, ok := parsePositivePathInt64(ginCtx, "binding_id", "invalid binding id")
 	if !ok {
 		return
 	}
@@ -751,11 +751,11 @@ func (handler *FindingHandler) getFindingTrafficDetail(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) getFindingTrafficBody(ginCtx *gin.Context) {
-	findingID, ok := parsePositiveFindingParam(ginCtx, "id", "invalid finding id")
+	findingID, ok := parsePositivePathInt64(ginCtx, "id", "invalid finding id")
 	if !ok {
 		return
 	}
-	bindingID, ok := parsePositiveFindingParam(ginCtx, "binding_id", "invalid binding id")
+	bindingID, ok := parsePositivePathInt64(ginCtx, "binding_id", "invalid binding id")
 	if !ok {
 		return
 	}
@@ -805,15 +805,6 @@ func findingFilterFromContext(ginCtx *gin.Context) FindingFilter {
 		Sort:       ginCtx.Query("sort"),
 		AssetScope: strings.TrimSpace(ginCtx.Query("asset_scope")),
 	}
-}
-
-func parsePositiveFindingParam(ginCtx *gin.Context, paramName, errMessage string) (int64, bool) {
-	parsed, err := strconv.ParseInt(ginCtx.Param(paramName), 10, 64)
-	if err != nil || parsed <= 0 {
-		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: errMessage})
-		return 0, false
-	}
-	return parsed, true
 }
 
 func parseQueryInt64(ginCtx *gin.Context, name string, fallback int64) (int64, bool) {

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/RabbITCybErSeC/IMTREX/guard"
 	"github.com/gin-gonic/gin"
 )
 
@@ -58,13 +59,7 @@ type LogsHistoryResponse struct {
 }
 
 // AuditEntry records one guard-gated tool call for GET /api/audit.
-type AuditEntry struct {
-	TS      int64  `json:"ts"`
-	Tool    string `json:"tool"`
-	Action  string `json:"action"`
-	Reason  string `json:"reason,omitempty"`
-	Command string `json:"command,omitempty"`
-}
+type AuditEntry = guard.AuditEntry
 
 // AuditResponse is returned by GET /api/audit when a task is resolved.
 type AuditResponse struct {

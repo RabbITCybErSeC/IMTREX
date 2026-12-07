@@ -324,11 +324,11 @@ func TestSystemEndpoints(t *testing.T) {
 			wantBodyContain: `"latest":"v2.0.0"`,
 		},
 		{
-			name:       "update apply returns 202 accepted",
-			method:     http.MethodPost,
-			path:       "/api/update/apply",
-			service:    &stubSystemService{},
-			wantStatus: http.StatusAccepted,
+			name:            "update apply returns 202 accepted",
+			method:          http.MethodPost,
+			path:            "/api/update/apply",
+			service:         &stubSystemService{},
+			wantStatus:      http.StatusAccepted,
 			wantBodyContain: `"target":"v1.1.0"`,
 		},
 		{

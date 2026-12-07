@@ -4,10 +4,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"log"
-	"math"
 	"math/big"
-	"net"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -17,9 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
-	"github.com/RabbITCybErSeC/IMTREX/server/api"
 	"github.com/golang-jwt/jwt/v5"
-	"golang.org/x/crypto/bcrypt"
 )
 
 const (
@@ -158,29 +153,6 @@ func (store *tokenVersionStore) delete(server *Server) {
 	delete(store.entries, server)
 }
 
-func clientIPFromRequest(request *http.Request) string {
-	remoteAddr := strings.TrimSpace(request.RemoteAddr)
-	host, _, err := net.SplitHostPort(remoteAddr)
-	if err == nil && host != "" {
-		return host
-	}
-	return remoteAddr
-}
-
-func enforceAuthRateLimit(writer http.ResponseWriter, request *http.Request) bool {
-	allowed, retryAfter := defaultAuthLimiter.allow(clientIPFromRequest(request), time.Now())
-	if allowed {
-		return true
-	}
-	retrySeconds := int(math.Ceil(retryAfter.Seconds()))
-	if retrySeconds < 1 {
-		retrySeconds = 1
-	}
-	writer.Header().Set("Retry-After", strconv.Itoa(retrySeconds))
-	writeErr(writer, http.StatusTooManyRequests, "Too many authentication attempts. Please try again later.")
-	return false
-}
-
 // Shared error for failed password-related reads. These handlers must not confuse
 // a failed read with an unset password: that could allow an unauthenticated
 // request to overwrite an existing administrator password.
@@ -249,11 +221,6 @@ func signJWTForVersion(key []byte, version int) (string, error) {
 	}).SignedString(key)
 }
 
-// verifyJWT returns true when tokenStr is a valid, non-expired HS256 token at version 0.
-func verifyJWT(tokenStr string, key []byte) bool {
-	return verifyJWTForVersion(tokenStr, key, 0)
-}
-
 func verifyJWTForVersion(tokenStr string, key []byte, expectedVersion int) bool {
 	var claims jwt.RegisteredClaims
 	token, err := jwt.ParseWithClaims(tokenStr, &claims, func(token *jwt.Token) (any, error) {
@@ -309,183 +276,4 @@ func (server *Server) bumpTokenVersion(pg *db.DB) {
 // VerifyToken validates a JWT against the server's signing key and current token version.
 func (server *Server) VerifyToken(token string) bool {
 	return verifyJWTForVersion(token, server.jwtKey, server.currentTokenVersion())
-}
-
-func (s *Server) authDataSource(w http.ResponseWriter) (*db.DB, bool) {
-	if s.m == nil || s.m.PG() == nil {
-		writeErr(w, 503, errDataSourceUnavailable)
-		return nil, false
-	}
-	return s.m.PG(), true
-}
-
-// GET /api/auth/status — reports whether the admin password has been initialised.
-// A failed read must return 503 rather than initialized:false. Otherwise,
-// the login UI redirects to /setup even when the password already exists,
-// allowing a database outage to expose an unsafe setup flow.
-func (s *Server) authStatus(w http.ResponseWriter, r *http.Request) {
-	pg, ok := s.authDataSource(w)
-	if !ok {
-		return
-	}
-	hash, _, err := pg.GetSetting(authPassKey)
-	if err != nil {
-		writeErr(w, 503, errDataSourceUnavailable)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"initialized": hash != ""})
-}
-
-// POST /api/auth/init — sets the password for the first time; rejected if already set.
-func (s *Server) authInit(w http.ResponseWriter, r *http.Request) {
-	if !enforceAuthRateLimit(w, r) {
-		return
-	}
-	pg, ok := s.authDataSource(w)
-	if !ok {
-		return
-	}
-	existing, _, err := pg.GetSetting(authPassKey)
-	if err != nil {
-		writeErr(w, 503, errDataSourceUnavailable)
-		return
-	}
-	if existing != "" {
-		writeErr(w, 403, "Password has already been set")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodyBytes)
-	var req struct {
-		Password string `json:"password"`
-	}
-	if err := decode(r, &req); err != nil || req.Password == "" {
-		writeErr(w, 400, "Password cannot be empty")
-		return
-	}
-	if msg := validatePassword(req.Password); msg != "" {
-		writeErr(w, 400, msg)
-		return
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
-	if err != nil {
-		writeErr(w, 500, "Password hashing failed")
-		return
-	}
-	// Use INSERT ... ON CONFLICT DO NOTHING rather than upsert. GetSetting is only
-	// a fast-path check; the primary key enforces first-time initialization.
-	// Password hashing takes time and concurrent requests may win the race.
-	inserted, err := pg.InsertSettingIfAbsent(authPassKey, string(hash))
-	if err != nil {
-		log.Printf("[auth] save initial password: %v", err)
-		writeErr(w, 500, "Failed to save password")
-		return
-	}
-	if !inserted {
-		writeErr(w, 403, "Password has already been set")
-		return
-	}
-	tok, err := signJWTForVersion(s.jwtKey, s.currentTokenVersion())
-	if err != nil {
-		writeErr(w, 500, "Failed to generate token")
-		return
-	}
-	writeJSON(w, 200, map[string]any{"token": tok})
-}
-
-// POST /api/auth/change-password — changes the admin password. Requires a valid
-// JWT AND the current password.
-func (s *Server) authChangePassword(w http.ResponseWriter, r *http.Request) {
-	if !s.VerifyToken(api.ExtractToken(r)) {
-		writeErr(w, 401, "Unauthorized")
-		return
-	}
-	pg, ok := s.authDataSource(w)
-	if !ok {
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodyBytes)
-	var req struct {
-		OldPassword string `json:"old_password"`
-		NewPassword string `json:"new_password"`
-	}
-	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, "Invalid request format")
-		return
-	}
-	if req.NewPassword == "" {
-		writeErr(w, 400, "New password cannot be empty")
-		return
-	}
-	if msg := validatePassword(req.NewPassword); msg != "" {
-		writeErr(w, 400, msg)
-		return
-	}
-	hash, ok, err := pg.GetSetting(authPassKey)
-	if err != nil {
-		writeErr(w, 503, errDataSourceUnavailable)
-		return
-	}
-	if !ok || hash == "" {
-		writeErr(w, 403, "Password not initialized. Set a password first.")
-		return
-	}
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.OldPassword)); err != nil {
-		writeErr(w, 401, "Current password is incorrect")
-		return
-	}
-	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
-	if err != nil {
-		writeErr(w, 500, "Password hashing failed")
-		return
-	}
-	if err := pg.SetSetting(authPassKey, string(newHash)); err != nil {
-		log.Printf("[auth] update password: %v", err)
-		writeErr(w, 500, "Failed to save password")
-		return
-	}
-	s.bumpTokenVersion(pg)
-	writeJSON(w, 200, map[string]any{"ok": true})
-}
-
-// POST /api/auth/login — validates username/password and returns a JWT.
-func (s *Server) authLogin(w http.ResponseWriter, r *http.Request) {
-	if !enforceAuthRateLimit(w, r) {
-		return
-	}
-	pg, ok := s.authDataSource(w)
-	if !ok {
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxAuthBodyBytes)
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, "Invalid request format")
-		return
-	}
-	if req.Username != "IMTREX" {
-		writeErr(w, 401, "Incorrect username or password")
-		return
-	}
-	hash, ok, err := pg.GetSetting(authPassKey)
-	if err != nil {
-		writeErr(w, 503, errDataSourceUnavailable)
-		return
-	}
-	if !ok || hash == "" {
-		writeErr(w, 403, "Password not initialized. Set a password first.")
-		return
-	}
-	if err := bcrypt.CompareHashAndPassword([]byte(hash), []byte(req.Password)); err != nil {
-		writeErr(w, 401, "Incorrect username or password")
-		return
-	}
-	tok, err := signJWTForVersion(s.jwtKey, s.currentTokenVersion())
-	if err != nil {
-		writeErr(w, 500, "Failed to generate token")
-		return
-	}
-	writeJSON(w, 200, map[string]any{"token": tok})
 }

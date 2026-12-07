@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/gin-gonic/gin"
 )
 
@@ -36,7 +37,7 @@ type ExplorationService interface {
 	DeleteTrafficHosts(hosts []string) (int64, error)
 	DeleteAllTraffic() (int64, int64, error)
 	GetTrafficExchange(id string) (any, any, error)
-	GetTrafficBlob(hash string) (io.ReadCloser, int64, string, error)
+	GetTrafficBlob(hash string) (io.ReadCloser, int64, error)
 }
 
 // ExplorationNodesQuery carries filters and pagination for GET /api/exploration/nodes.
@@ -75,7 +76,8 @@ type ActivitySSEEvent struct {
 // ActivityStreamSession provides DB backlog replay and live activity updates.
 type ActivityStreamSession struct {
 	ReplayBatch func(since int64, batchSize int) ([]ActivitySSEEvent, int64, error)
-	Updates     <-chan ActivitySSEEvent
+	Updates     <-chan db.Activity
+	Format      func(db.Activity) (ActivitySSEEvent, bool)
 	Unsubscribe func()
 }
 
@@ -269,11 +271,15 @@ func (handler *ExplorationHandler) streamActivity(ginCtx *gin.Context) {
 		select {
 		case <-ctx.Done():
 			return
-		case event, ok := <-session.Updates:
+		case item, ok := <-session.Updates:
 			if !ok {
 				return
 			}
-			if event.ID <= since {
+			if session.Format == nil {
+				continue
+			}
+			event, include := session.Format(item)
+			if !include || event.ID <= since {
 				continue
 			}
 			since = event.ID
@@ -394,7 +400,7 @@ func (handler *ExplorationHandler) getTrafficExchange(ginCtx *gin.Context) {
 
 func (handler *ExplorationHandler) getTrafficBlob(ginCtx *gin.Context) {
 	hash := strings.TrimSpace(ginCtx.Query("hash"))
-	reader, _, sizeHeader, err := handler.service.GetTrafficBlob(hash)
+	reader, size, err := handler.service.GetTrafficBlob(hash)
 	if err != nil {
 		WriteError(ginCtx, err)
 		return
@@ -402,7 +408,7 @@ func (handler *ExplorationHandler) getTrafficBlob(ginCtx *gin.Context) {
 	defer reader.Close()
 
 	ginCtx.Header("Content-Type", "application/octet-stream")
-	ginCtx.Header("Content-Length", sizeHeader)
+	ginCtx.Header("Content-Length", strconv.FormatInt(size, 10))
 	ginCtx.Header("Content-Disposition", fmt.Sprintf("attachment; filename=%q", hash+".bin"))
 	ginCtx.Status(http.StatusOK)
 	if _, copyErr := io.Copy(ginCtx.Writer, reader); copyErr != nil {

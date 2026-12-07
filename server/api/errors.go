@@ -66,9 +66,68 @@ func (serviceErr *ServiceError) Unwrap() []error {
 	return unwrapped
 }
 
+// BindOption configures optional BindJSON decoding behavior.
+type BindOption func(*bindConfig)
+
+type bindConfig struct {
+	allowEmpty     bool
+	allowTrailing  bool
+	rawError       bool
+	invalidMessage string
+}
+
+// AllowEmptyBody treats an empty request body (io.EOF) as a valid zero value.
+func AllowEmptyBody() BindOption {
+	return func(cfg *bindConfig) { cfg.allowEmpty = true }
+}
+
+// AllowTrailing decodes only the first JSON value and ignores trailing data.
+func AllowTrailing() BindOption {
+	return func(cfg *bindConfig) { cfg.allowTrailing = true }
+}
+
+// RawDecodeError preserves the raw JSON decoder error without an "invalid JSON: " prefix.
+func RawDecodeError() BindOption {
+	return func(cfg *bindConfig) { cfg.rawError = true }
+}
+
+// InvalidMessage overrides the validation error message on malformed JSON.
+func InvalidMessage(message string) BindOption {
+	return func(cfg *bindConfig) { cfg.invalidMessage = message }
+}
+
 // WriteJSON serializes payload as JSON with the given HTTP status code.
 func WriteJSON(ginCtx *gin.Context, status int, payload any) {
 	ginCtx.JSON(status, payload)
+}
+
+func writeResult(ginCtx *gin.Context, status int, payload any, err error) {
+	if err != nil {
+		WriteError(ginCtx, err)
+		return
+	}
+	WriteJSON(ginCtx, status, payload)
+}
+
+func parsePositivePathInt64(ginCtx *gin.Context, param, invalidMsg string) (int64, bool) {
+	id, err := strconv.ParseInt(ginCtx.Param(param), 10, 64)
+	if err != nil || id <= 0 {
+		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: invalidMsg})
+		return 0, false
+	}
+	return id, true
+}
+
+func queryPositiveInt(ginCtx *gin.Context, key string, fallback int) int {
+	raw := ginCtx.Query(key)
+	if raw == "" {
+		return fallback
+	}
+	parsed, err := strconv.Atoi(raw)
+	if err != nil || parsed <= 0 {
+		return fallback
+	}
+	return parsed
 }
 
 // WriteError maps err to a JSON {"error": "..."} response and logs 5xx failures.
@@ -108,10 +167,19 @@ func WriteError(ginCtx *gin.Context, err error) {
 	WriteJSON(ginCtx, status, map[string]string{"error": message})
 }
 
-// BindJSON reads and decodes a single JSON value from the request body with an
-// optional byte cap, preserving MaxBytesError and EOF semantics.
-func BindJSON(ginCtx *gin.Context, maxBytes int64, dst any) error {
+// BindJSON reads and decodes a JSON value from the request body with an
+// optional byte cap and decoding options, preserving MaxBytesError semantics.
+func BindJSON(ginCtx *gin.Context, maxBytes int64, dst any, opts ...BindOption) error {
+	var cfg bindConfig
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	if ginCtx.Request == nil || ginCtx.Request.Body == nil {
+		if cfg.allowEmpty {
+			return nil
+		}
 		return &ServiceError{Kind: ErrValidation, Message: "request body is required"}
 	}
 	if maxBytes > 0 {
@@ -120,20 +188,31 @@ func BindJSON(ginCtx *gin.Context, maxBytes int64, dst any) error {
 
 	decoder := json.NewDecoder(ginCtx.Request.Body)
 	if err := decoder.Decode(dst); err != nil {
-		return classifyJSONError(err)
+		if cfg.allowEmpty && errors.Is(err, io.EOF) {
+			return nil
+		}
+		return classifyJSONError(err, cfg)
+	}
+
+	if cfg.allowTrailing {
+		return nil
 	}
 
 	var trailing any
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		if err == nil {
-			return &ServiceError{Kind: ErrValidation, Message: "invalid JSON: multiple values"}
+			msg := "invalid JSON: multiple values"
+			if cfg.invalidMessage != "" {
+				msg = cfg.invalidMessage
+			}
+			return &ServiceError{Kind: ErrValidation, Message: msg}
 		}
-		return classifyJSONError(err)
+		return classifyJSONError(err, cfg)
 	}
 	return nil
 }
 
-func classifyJSONError(err error) error {
+func classifyJSONError(err error, cfg bindConfig) error {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
 		return &ServiceError{
@@ -142,9 +221,15 @@ func classifyJSONError(err error) error {
 			Cause:   err,
 		}
 	}
+	message := "invalid JSON: " + err.Error()
+	if cfg.invalidMessage != "" {
+		message = cfg.invalidMessage
+	} else if cfg.rawError {
+		message = err.Error()
+	}
 	return &ServiceError{
 		Kind:    ErrValidation,
-		Message: "invalid JSON: " + err.Error(),
+		Message: message,
 		Cause:   err,
 	}
 }

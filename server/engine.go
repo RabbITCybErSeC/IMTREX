@@ -11,11 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/harness"
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/intercept"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/harness"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
