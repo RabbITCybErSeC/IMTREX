@@ -116,9 +116,7 @@ func TestSkillSymlinkEscapeAndNormalIO(t *testing.T) {
 
 	// 1. fsListFiles skips symlinks pointing outside the skill root and dangling symlinks.
 	listReq := httptest.NewRequest(http.MethodGet, "/api/skills/demo-skill/files", nil)
-	listReq.SetPathValue("name", "demo-skill")
-	listRec := httptest.NewRecorder()
-	srv.fsListFiles(listRec, listReq)
+	listRec := serveAPIRequest(srv, listReq)
 	if listRec.Code != http.StatusOK {
 		t.Fatalf("fsListFiles status = %d, body = %s", listRec.Code, listRec.Body.String())
 	}
@@ -137,10 +135,7 @@ func TestSkillSymlinkEscapeAndNormalIO(t *testing.T) {
 	// 2. fsReadFile rejects external, dangling, and parent-dir symlinks.
 	for _, badFile := range []string{"leak.txt", "dangling.txt", "escape-dir/secret.txt"} {
 		req := httptest.NewRequest(http.MethodGet, "/api/skills/demo-skill/files/"+badFile, nil)
-		req.SetPathValue("name", "demo-skill")
-		req.SetPathValue("file", badFile)
-		rec := httptest.NewRecorder()
-		srv.fsReadFile(rec, req)
+		rec := serveAPIRequest(srv, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("fsReadFile(%q) status = %d, want 400; body = %s", badFile, rec.Code, rec.Body.String())
 		}
@@ -149,10 +144,7 @@ func TestSkillSymlinkEscapeAndNormalIO(t *testing.T) {
 	// 3. fsWriteFile rejects external, dangling, and parent-dir symlinks.
 	for _, badFile := range []string{"leak.txt", "dangling.txt", "escape-dir/pwn.txt"} {
 		req := httptest.NewRequest(http.MethodPut, "/api/skills/demo-skill/files/"+badFile, strings.NewReader(`{"content":"pwned"}`))
-		req.SetPathValue("name", "demo-skill")
-		req.SetPathValue("file", badFile)
-		rec := httptest.NewRecorder()
-		srv.fsWriteFile(rec, req)
+		rec := serveAPIRequest(srv, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("fsWriteFile(%q) status = %d, want 400; body = %s", badFile, rec.Code, rec.Body.String())
 		}
@@ -165,10 +157,7 @@ func TestSkillSymlinkEscapeAndNormalIO(t *testing.T) {
 	// 4. fsDeletePath rejects external and dangling symlinks.
 	for _, badFile := range []string{"leak.txt", "dangling.txt", "escape-dir/secret.txt"} {
 		req := httptest.NewRequest(http.MethodDelete, "/api/skills/demo-skill/files/"+badFile, nil)
-		req.SetPathValue("name", "demo-skill")
-		req.SetPathValue("file", badFile)
-		rec := httptest.NewRecorder()
-		srv.fsDeletePath(rec, req)
+		rec := serveAPIRequest(srv, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Errorf("fsDeletePath(%q) status = %d, want 400; body = %s", badFile, rec.Code, rec.Body.String())
 		}
@@ -176,19 +165,25 @@ func TestSkillSymlinkEscapeAndNormalIO(t *testing.T) {
 
 	// 5. Normal write, read, and delete inside the skill directory succeed.
 	writeReq := httptest.NewRequest(http.MethodPut, "/api/skills/demo-skill/files/scripts/run.sh", strings.NewReader(`{"content":"echo ok"}`))
-	writeReq.SetPathValue("name", "demo-skill")
-	writeReq.SetPathValue("file", "scripts/run.sh")
-	writeRec := httptest.NewRecorder()
-	srv.fsWriteFile(writeRec, writeReq)
+	writeRec := serveAPIRequest(srv, writeReq)
 	if writeRec.Code != http.StatusOK {
 		t.Fatalf("normal fsWriteFile status = %d, body = %s", writeRec.Code, writeRec.Body.String())
 	}
 
+	dupSlashReq := httptest.NewRequest(http.MethodPut, "/api/skills/demo-skill/files/scripts//run.sh", strings.NewReader(`{"content":"unexpected overwrite"}`))
+	dupSlashRec := serveAPIRequest(srv, dupSlashReq)
+	if dupSlashRec.Code != http.StatusBadRequest || !strings.Contains(dupSlashRec.Body.String(), "no empty segments") {
+		t.Errorf("fsWriteFile with duplicate slash status = %d, want 400 for empty path segment; body = %s", dupSlashRec.Code, dupSlashRec.Body.String())
+	}
+
+	encodedSlashReq := httptest.NewRequest(http.MethodDelete, "/api/skills/demo-skill/files/scripts%2F/run.sh", nil)
+	encodedSlashRec := serveAPIRequest(srv, encodedSlashReq)
+	if encodedSlashRec.Code != http.StatusBadRequest || !strings.Contains(encodedSlashRec.Body.String(), "no empty segments") {
+		t.Errorf("fsDeletePath with encoded slash status = %d, want 400 for empty path segment; body = %s", encodedSlashRec.Code, encodedSlashRec.Body.String())
+	}
+
 	readReq := httptest.NewRequest(http.MethodGet, "/api/skills/demo-skill/files/scripts/run.sh", nil)
-	readReq.SetPathValue("name", "demo-skill")
-	readReq.SetPathValue("file", "scripts/run.sh")
-	readRec := httptest.NewRecorder()
-	srv.fsReadFile(readRec, readReq)
+	readRec := serveAPIRequest(srv, readReq)
 	if readRec.Code != http.StatusOK {
 		t.Fatalf("normal fsReadFile status = %d, body = %s", readRec.Code, readRec.Body.String())
 	}
@@ -199,20 +194,14 @@ func TestSkillSymlinkEscapeAndNormalIO(t *testing.T) {
 	// 6. Oversized fsWriteFile (>2 MiB) is rejected.
 	oversizePayload := `{"content":"` + strings.Repeat("a", maxSkillFileWrite+1024) + `"}`
 	bigReq := httptest.NewRequest(http.MethodPut, "/api/skills/demo-skill/files/big.txt", strings.NewReader(oversizePayload))
-	bigReq.SetPathValue("name", "demo-skill")
-	bigReq.SetPathValue("file", "big.txt")
-	bigRec := httptest.NewRecorder()
-	srv.fsWriteFile(bigRec, bigReq)
+	bigRec := serveAPIRequest(srv, bigReq)
 	if bigRec.Code != http.StatusBadRequest {
 		t.Errorf("oversized fsWriteFile status = %d, want 400", bigRec.Code)
 	}
 
 	// 7. 500 errors do not leak host skillDir path (reading a directory triggers an OS error).
 	dirReadReq := httptest.NewRequest(http.MethodGet, "/api/skills/demo-skill/files/scripts", nil)
-	dirReadReq.SetPathValue("name", "demo-skill")
-	dirReadReq.SetPathValue("file", "scripts")
-	dirReadRec := httptest.NewRecorder()
-	srv.fsReadFile(dirReadRec, dirReadReq)
+	dirReadRec := serveAPIRequest(srv, dirReadReq)
 	if dirReadRec.Code != http.StatusInternalServerError {
 		t.Errorf("fsReadFile on directory status = %d, want 500", dirReadRec.Code)
 	}
@@ -222,10 +211,7 @@ func TestSkillSymlinkEscapeAndNormalIO(t *testing.T) {
 
 	// 8. Normal delete succeeds.
 	delReq := httptest.NewRequest(http.MethodDelete, "/api/skills/demo-skill/files/scripts/run.sh", nil)
-	delReq.SetPathValue("name", "demo-skill")
-	delReq.SetPathValue("file", "scripts/run.sh")
-	delRec := httptest.NewRecorder()
-	srv.fsDeletePath(delRec, delReq)
+	delRec := serveAPIRequest(srv, delReq)
 	if delRec.Code != http.StatusOK {
 		t.Fatalf("normal fsDeletePath status = %d, body = %s", delRec.Code, delRec.Body.String())
 	}
@@ -243,8 +229,7 @@ func TestListModelsSSRFAndSchemeGuards(t *testing.T) {
 				"api_key":  "sk-test-key",
 			})
 			req := httptest.NewRequest(http.MethodPost, "/api/llm/models", bytes.NewReader(body))
-			rec := httptest.NewRecorder()
-			srv.pgListModels(rec, req)
+			rec := serveAPIRequest(srv, req)
 			if rec.Code != http.StatusBadRequest {
 				t.Errorf("base_url %q: status = %d, want 400; body = %s", badURL, rec.Code, rec.Body.String())
 			}
@@ -266,8 +251,7 @@ func TestListModelsSSRFAndSchemeGuards(t *testing.T) {
 			"api_key":  "sk-test-key",
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/llm/models", bytes.NewReader(body))
-		rec := httptest.NewRecorder()
-		srv.pgListModels(rec, req)
+		rec := serveAPIRequest(srv, req)
 
 		if hit {
 			t.Fatalf("SSRF guard failed: loopback server was contacted")
@@ -294,8 +278,7 @@ func TestListModelsSSRFAndSchemeGuards(t *testing.T) {
 			"api_key":  "sk-test-key",
 		})
 		req := httptest.NewRequest(http.MethodPost, "/api/llm/models", bytes.NewReader(body))
-		rec := httptest.NewRecorder()
-		srv.pgListModels(rec, req)
+		rec := serveAPIRequest(srv, req)
 
 		var resp struct {
 			OK    bool   `json:"ok"`

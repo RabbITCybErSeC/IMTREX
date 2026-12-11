@@ -12,17 +12,11 @@ import (
 	"time"
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/server/api"
 )
 
 // LogLine is one captured backend log entry exposed by the /api/logs endpoints.
-type LogLine struct {
-	Seq   int64  `json:"seq"`
-	DBID  int64  `json:"db_id,omitempty"` // server_logs.id; 0 for pre-persistence entries
-	TS    string `json:"ts"`
-	Level string `json:"level"` // info | warn | error
-	Tag   string `json:"tag"`   // the leading [tag] (pg / planner / activity / …), if any
-	Text  string `json:"text"`
-}
+type LogLine = api.LogLine
 
 // dbWriteReq carries a log line to the async DB writer.
 type dbWriteReq struct {

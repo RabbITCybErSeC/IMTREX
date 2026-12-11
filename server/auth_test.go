@@ -2,7 +2,6 @@ package server
 
 import (
 	"encoding/json"
-	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -25,8 +24,7 @@ func TestAuthStatusFailsClosedWhenDataSourceUnavailable(t *testing.T) {
 	}
 
 	s := &Server{m: m}
-	w := httptest.NewRecorder()
-	s.authStatus(w, httptest.NewRequest("GET", "/api/auth/status", nil))
+	w := serveAPI(s, "GET", "/api/auth/status", "")
 
 	if w.Code != 503 {
 		t.Fatalf("status=%d want 503 (failed read treated as uninitialized could redirect to /setup and overwrite the password); body=%s", w.Code, w.Body.String())
@@ -50,9 +48,7 @@ func TestAuthInitFailsClosedWhenDataSourceUnavailable(t *testing.T) {
 	}
 
 	s := &Server{m: m}
-	w := httptest.NewRecorder()
-	body := strings.NewReader(`{"password":"correct horse battery"}`)
-	s.authInit(w, httptest.NewRequest("POST", "/api/auth/init", body))
+	w := serveAPI(s, "POST", "/api/auth/init", `{"password":"correct horse battery"}`)
 
 	if w.Code != 503 {
 		t.Fatalf("status=%d want 503 (failed read must not allow unauthenticated password replacement); body=%s", w.Code, w.Body.String())

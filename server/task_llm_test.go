@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/harness"
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/harness"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 )
 
 type scriptedLLMProvider struct {

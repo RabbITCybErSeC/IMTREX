@@ -14,12 +14,13 @@ import (
 	"sync"
 	"time"
 
-	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	pgdb "github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/enrich"
 	"github.com/RabbITCybErSeC/IMTREX/guard"
 	"github.com/RabbITCybErSeC/IMTREX/intercept"
+	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
+	"github.com/RabbITCybErSeC/IMTREX/server/api"
 	"github.com/RabbITCybErSeC/IMTREX/traffic"
 )
 
@@ -193,13 +194,7 @@ func (t *Task) setLLMState(profileID, activeID *int64, profileIDs []int64, revis
 
 // DeleteTaskOptions controls cleanup of data stored outside the task's own
 // exploration graph. All options default to false for backward compatibility.
-type DeleteTaskOptions struct {
-	DeleteAssets     bool `json:"delete_assets"`
-	DeleteTraffic    bool `json:"delete_traffic"`
-	DeleteFiles      bool `json:"delete_files"`
-	DeleteFindings   bool `json:"delete_findings"`
-	DeleteLLMRecords bool `json:"delete_llm_records"`
-}
+type DeleteTaskOptions = api.DeleteTaskOptions
 
 // DeleteTaskResult makes destructive cleanup auditable to API callers.
 type DeleteTaskResult struct {

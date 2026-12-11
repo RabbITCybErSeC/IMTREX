@@ -78,6 +78,7 @@ type zipFile struct {
 	body    string
 	method  uint16
 	nonUTF8 bool // write the name bytes as-is (a GBK archive)
+	mode    os.FileMode
 }
 
 func buildZip(t *testing.T, files ...zipFile) []byte {
@@ -92,6 +93,9 @@ func buildZip(t *testing.T, files ...zipFile) []byte {
 	})
 	for _, f := range files {
 		h := &zip.FileHeader{Name: f.name, Method: f.method, NonUTF8: f.nonUTF8}
+		if f.mode != 0 {
+			h.SetMode(f.mode)
+		}
 		w, err := zw.CreateHeader(h)
 		if err != nil {
 			t.Fatalf("CreateHeader(%q): %v", f.name, err)
@@ -106,7 +110,7 @@ func buildZip(t *testing.T, files ...zipFile) []byte {
 	return buf.Bytes()
 }
 
-// uploadZip posts raw zip bytes to fsUploadSkill and returns the response.
+// uploadZip submits a multipart archive to the upload route.
 func uploadZip(t *testing.T, skillDir string, filename string, data []byte) (*httptest.ResponseRecorder, map[string]any) {
 	t.Helper()
 	var body bytes.Buffer
@@ -118,12 +122,13 @@ func uploadZip(t *testing.T, skillDir string, filename string, data []byte) (*ht
 	if _, err := fw.Write(data); err != nil {
 		t.Fatal(err)
 	}
-	mw.Close()
+	if err := mw.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/skills/upload", &body)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
-	rr := httptest.NewRecorder()
-	(&Server{skillDir: skillDir}).fsUploadSkill(rr, req)
+	rr := serveAPIRequest(&Server{skillDir: skillDir}, req)
 
 	var out map[string]any
 	_ = json.Unmarshal(rr.Body.Bytes(), &out)
@@ -235,6 +240,44 @@ func TestUploadSkillRejectsTraversal(t *testing.T) {
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 		t.Fatalf("upload left files behind: %v", entries)
+	}
+}
+
+func TestUploadSkillDoesNotCreateSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	data := buildZip(t,
+		zipFile{name: "SKILL.md", body: "---\nname: demo\n---\n", method: zip.Deflate},
+		zipFile{name: "link", body: "SKILL.md", method: zip.Store, mode: os.ModeSymlink | 0o777},
+	)
+	response, _ := uploadZip(t, dir, "demo.zip", data)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201; body = %s", response.Code, response.Body)
+	}
+	info, err := os.Lstat(filepath.Join(dir, "demo", "link"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !info.Mode().IsRegular() {
+		t.Errorf("uploaded symlink entry must be a regular file, got mode %v", info.Mode())
+	}
+}
+
+func TestUploadSkillRejectsOversizedEntry(t *testing.T) {
+	dir := t.TempDir()
+	data := buildZip(t,
+		zipFile{name: "SKILL.md", body: "---\nname: demo\n---\n", method: zip.Deflate},
+		zipFile{name: "large.txt", body: strings.Repeat("x", maxSkillFileBytes+1), method: zip.Deflate},
+	)
+	response, out := uploadZip(t, dir, "demo.zip", data)
+	if response.Code != http.StatusBadRequest || out["error"] != "file too large: large.txt" {
+		t.Fatalf("want 400 for oversized entry; got %d: %s", response.Code, response.Body)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("upload left files behind: %v", entries)
 	}
 }
 

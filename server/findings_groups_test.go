@@ -79,8 +79,7 @@ func TestFindingGroupsReturnsTaskBucketsAndNormalizesPagination(t *testing.T) {
 	s := &Server{m: m}
 	request := httptest.NewRequest(http.MethodGet,
 		"/api/exploration/findings/groups?vulnclass="+marker+"&sort=severity&page=1&limit=1", nil)
-	recorder := httptest.NewRecorder()
-	s.findingGroups(recorder, request)
+	recorder := serveAPIRequest(s, request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("groups status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -104,8 +103,7 @@ func TestFindingGroupsReturnsTaskBucketsAndNormalizesPagination(t *testing.T) {
 
 	request = httptest.NewRequest(http.MethodGet,
 		"/api/exploration/findings/groups?vulnclass="+marker+"&q=finding+2&page=1&limit=10", nil)
-	recorder = httptest.NewRecorder()
-	s.findingGroups(recorder, request)
+	recorder = serveAPIRequest(s, request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("searched groups status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -126,8 +124,7 @@ func TestFindingGroupsReturnsTaskBucketsAndNormalizesPagination(t *testing.T) {
 
 	request = httptest.NewRequest(http.MethodGet,
 		"/api/exploration/findings/groups?vulnclass="+marker+"&page=-4&limit=0", nil)
-	recorder = httptest.NewRecorder()
-	s.findingGroups(recorder, request)
+	recorder = serveAPIRequest(s, request)
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("normalized groups status=%d body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -179,10 +176,8 @@ func TestDeepenFindingCreatesAuditedIntentAndRevivesTask(t *testing.T) {
 	live, unsubscribe := s.engine.Broadcaster().Subscribe(task.ID)
 	defer unsubscribe()
 	body := bytes.NewBufferString(`{"description":"verify the full exploit chain and keep reproducible evidence"}`)
-	req := httptest.NewRequest(http.MethodPost, "/api/exploration/findings/1/deepen", body)
-	req.SetPathValue("id", strconv.FormatInt(findingID, 10))
-	rec := httptest.NewRecorder()
-	s.deepenFinding(rec, req)
+	req := httptest.NewRequest(http.MethodPost, "/api/exploration/findings/"+strconv.FormatInt(findingID, 10)+"/deepen", body)
+	rec := serveAPIRequest(s, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("deepen status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -244,10 +239,8 @@ func TestDeepenFindingCreatesAuditedIntentAndRevivesTask(t *testing.T) {
 	if err := m.pg.DeleteTask(taskID); err != nil {
 		t.Fatal(err)
 	}
-	req = httptest.NewRequest(http.MethodPost, "/api/exploration/findings/1/deepen", bytes.NewBufferString(`{"description":"retry"}`))
-	req.SetPathValue("id", strconv.FormatInt(findingID, 10))
-	rec = httptest.NewRecorder()
-	s.deepenFinding(rec, req)
+	req = httptest.NewRequest(http.MethodPost, "/api/exploration/findings/"+strconv.FormatInt(findingID, 10)+"/deepen", bytes.NewBufferString(`{"description":"retry"}`))
+	rec = serveAPIRequest(s, req)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("deleted origin status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -258,18 +251,14 @@ func TestDeepenFindingValidatesDescription(t *testing.T) {
 	tooLong, _ := json.Marshal(map[string]string{"description": strings.Repeat("x", maxFindingFollowUpRunes+1)})
 	for _, body := range []string{`{}`, `{"description":"   "}`, string(tooLong)} {
 		req := httptest.NewRequest(http.MethodPost, "/api/exploration/findings/1/deepen", bytes.NewBufferString(body))
-		req.SetPathValue("id", "1")
-		rec := httptest.NewRecorder()
-		s.deepenFinding(rec, req)
+		rec := serveAPIRequest(s, req)
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("body=%s status=%d response=%s", body, rec.Code, rec.Body.String())
 		}
 	}
 	oversized := `{"description":"` + strings.Repeat("x", (32<<10)+1) + `"}`
 	req := httptest.NewRequest(http.MethodPost, "/api/exploration/findings/1/deepen", strings.NewReader(oversized))
-	req.SetPathValue("id", "1")
-	rec := httptest.NewRecorder()
-	s.deepenFinding(rec, req)
+	rec := serveAPIRequest(s, req)
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized status=%d response=%s", rec.Code, rec.Body.String())
 	}
@@ -318,11 +307,9 @@ func TestDeepenAdmissionFailureDiscardsFollowUpIntent(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	s := &Server{m: m, engine: NewEngine(m), ctx: ctx}
-	req := httptest.NewRequest(http.MethodPost, "/api/exploration/findings/1/deepen",
+	req := httptest.NewRequest(http.MethodPost, "/api/exploration/findings/"+strconv.FormatInt(findingID, 10)+"/deepen",
 		bytes.NewBufferString(`{"description":"this intent must be rolled back"}`))
-	req.SetPathValue("id", strconv.FormatInt(findingID, 10))
-	rec := httptest.NewRecorder()
-	s.deepenFinding(rec, req)
+	rec := serveAPIRequest(s, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}

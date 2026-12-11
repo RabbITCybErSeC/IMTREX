@@ -1,8 +1,6 @@
 package server
 
 import (
-	"encoding/json"
-	"net/http"
 	"strconv"
 	"strings"
 
@@ -28,128 +26,6 @@ func (s *Server) constraintInjectPlanner() bool {
 
 func (s *Server) constraintInjectWorker() bool {
 	return s.m.pg.GetBool(settingConstraintsInjectWorker, true)
-}
-
-// listConstraints returns every operating constraint of this task (allow first, then deny).
-func (s *Server) listConstraints(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	rows, err := t.Store.ListConstraints()
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"constraints": constraintDTOs(rows)})
-}
-
-// addConstraint adds one operating constraint by hand (kind=allow|deny). It does not notify the planner.
-func (s *Server) addConstraint(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "the task is being deleted, so a constraint cannot be added")
-		return
-	}
-	defer s.engine.decInflight(t.ID)
-
-	var body struct {
-		Text string `json:"text"`
-		Kind string `json:"kind"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, 400, "invalid JSON")
-		return
-	}
-	text := strings.TrimSpace(body.Text)
-	if text == "" {
-		writeErr(w, 400, "the constraint content must not be empty")
-		return
-	}
-	kind := normalizeConstraintKind(body.Kind)
-	if kind == "" {
-		writeErr(w, 400, "kind must be allow or deny")
-		return
-	}
-	id, err := t.Store.AddConstraint(kind, text, "human")
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, ConstraintDTO{ID: strconv.FormatInt(id, 10), Kind: kind, Text: text, Origin: "human"})
-}
-
-// editConstraint edits one constraint by hand (kind + text). It does not notify the planner.
-func (s *Server) editConstraint(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "the task is being deleted, so a constraint cannot be edited")
-		return
-	}
-	defer s.engine.decInflight(t.ID)
-
-	cid, err := strconv.ParseInt(r.PathValue("cid"), 10, 64)
-	if err != nil || cid <= 0 {
-		writeErr(w, 400, "bad constraint id")
-		return
-	}
-	var body struct {
-		Text string `json:"text"`
-		Kind string `json:"kind"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		writeErr(w, 400, "invalid JSON")
-		return
-	}
-	text := strings.TrimSpace(body.Text)
-	if text == "" {
-		writeErr(w, 400, "the constraint content must not be empty")
-		return
-	}
-	kind := normalizeConstraintKind(body.Kind)
-	if kind == "" {
-		writeErr(w, 400, "kind must be allow or deny")
-		return
-	}
-	if err := t.Store.UpdateConstraint(cid, kind, text); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, ConstraintDTO{ID: strconv.FormatInt(cid, 10), Kind: kind, Text: text})
-}
-
-// deleteConstraint deletes one constraint by hand. It does not notify the planner.
-func (s *Server) deleteConstraint(w http.ResponseWriter, r *http.Request) {
-	t, ok := s.m.Task(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 404, "task not found")
-		return
-	}
-	if !s.engine.beginTaskOperation(t.ID) {
-		writeErr(w, 409, "the task is being deleted, so a constraint cannot be deleted")
-		return
-	}
-	defer s.engine.decInflight(t.ID)
-
-	cid, err := strconv.ParseInt(r.PathValue("cid"), 10, 64)
-	if err != nil || cid <= 0 {
-		writeErr(w, 400, "bad constraint id")
-		return
-	}
-	if err := t.Store.DeleteConstraint(cid); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]bool{"ok": true})
 }
 
 // normalizeConstraintKind lowercases + validates the kind; "" on invalid.

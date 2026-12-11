@@ -17,9 +17,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/permission"
 	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
-	"github.com/RabbITCybErSeC/IMTREX/db"
 )
 
 // This file implements the custom tool executor (docs/custom-tool-design.md). A tools row with system=false is dispatched by
@@ -29,154 +29,7 @@ import (
 
 // ---------- custom tool CRUD ----------
 
-type customToolReq struct {
-	Key         string          `json:"key"`
-	Description string          `json:"description"`
-	Schema      json.RawMessage `json:"schema"`
-	Agents      []string        `json:"agents"`
-	Enabled     bool            `json:"enabled"`
-	Kind        string          `json:"kind"` // command | script | http
-	Exec        json.RawMessage `json:"exec"`
-	Deferred    bool            `json:"deferred"`
-}
-
 var reToolKey = reAgentKey // the same rule as an agent key: a lowercase letter first, then lowercase letters/digits/underscores
-
-func (s *Server) pgCreateCustomTool(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	var req customToolReq
-	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	req.Key = strings.TrimSpace(req.Key)
-	if !reToolKey.MatchString(req.Key) {
-		writeErr(w, 400, "key must start with a lowercase letter and contain only lowercase letters/digits/underscores")
-		return
-	}
-	if req.Kind != "command" && req.Kind != "script" && req.Kind != "http" && req.Kind != "shell" {
-		writeErr(w, 400, "kind must be command / script / http / shell")
-		return
-	}
-	if req.Kind == "http" && !hasSchemaProps(req.Schema) {
-		writeErr(w, 400, "an http tool must provide a parameter JSON Schema (it cannot be empty)")
-		return
-	}
-	if exist, _ := pg.GetTool(req.Key); exist != nil {
-		writeErr(w, 409, "that key already exists (as a builtin or custom tool)")
-		return
-	}
-	if err := pg.CreateCustomTool(&db.Tool{
-		Key: req.Key, Description: req.Description, Schema: req.Schema, Agents: req.Agents,
-		Enabled: req.Enabled, Kind: req.Kind, Exec: req.Exec, Deferred: req.Deferred,
-	}); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"key": req.Key})
-}
-
-func (s *Server) pgUpdateCustomTool(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	key := r.PathValue("key")
-	existing, err := pg.GetTool(key)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if existing == nil || existing.System {
-		writeErr(w, 400, "only a custom tool can be edited")
-		return
-	}
-	var req customToolReq
-	if err := decode(r, &req); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	if req.Kind != "command" && req.Kind != "script" && req.Kind != "http" && req.Kind != "shell" {
-		writeErr(w, 400, "kind must be command / script / http / shell")
-		return
-	}
-	if req.Kind == "http" && !hasSchemaProps(req.Schema) {
-		writeErr(w, 400, "an http tool must provide a parameter JSON Schema (it cannot be empty)")
-		return
-	}
-	if err := pg.UpdateCustomTool(&db.Tool{
-		Key: key, Description: req.Description, Schema: req.Schema, Agents: req.Agents,
-		Enabled: req.Enabled, Kind: req.Kind, Exec: req.Exec, Deferred: req.Deferred,
-	}); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"ok": true})
-}
-
-func (s *Server) pgDeleteCustomTool(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	key := r.PathValue("key")
-	if err := pg.DeleteCustomTool(key); err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, map[string]any{"deleted": key})
-}
-
-// testToolReq is a dry-run request from the editor: run the given (possibly unsaved)
-// exec spec with sample params, without persisting the tool. Same executor path as a
-// real tool call — it runs arbitrary command/script/http on the server, which the
-// custom-tool feature already allows, so no new capability is granted.
-type testToolReq struct {
-	Kind   string          `json:"kind"` // command | script | http
-	Exec   json.RawMessage `json:"exec"`
-	Params map[string]any  `json:"params"`
-}
-
-// pgTestCustomTool executes an exec spec once and returns its raw output + error
-// flag, so the editor can debug a tool before saving it. Per-kind timeouts still
-// apply from the exec spec (with defaults); the outer ceiling is a hard backstop.
-func (s *Server) pgTestCustomTool(w http.ResponseWriter, r *http.Request) {
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	var req testToolReq
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, "invalid request body")
-		return
-	}
-	params := req.Params
-	if params == nil {
-		params = map[string]any{}
-	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
-	defer cancel()
-	tc := &actool.ToolContext{WorkingDir: s.m.dir} // run in the project dir, like a real call
-	var res actool.Result
-	switch req.Kind {
-	case "command":
-		res, _ = s.runCommandTool(ctx, req.Exec, params, tc)
-	case "script":
-		res, _ = s.runScriptTool(ctx, "test", req.Exec, params, tc)
-	case "http":
-		res, _ = s.runHTTPTool(ctx, req.Exec, params, tc)
-	case "shell":
-		writeErr(w, 400, "a shell-type tool is a bash environment declaration and has nothing to execute")
-		return
-	default:
-		writeErr(w, 400, "unknown tool type: "+req.Kind)
-		return
-	}
-	writeJSON(w, 200, map[string]any{"output": res.Flatten(), "is_error": res.IsError})
-}
 
 // ---------- the Python interpreter (detection + storage + override) ----------
 

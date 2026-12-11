@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
 	"github.com/RabbITCybErSeC/IMTREX/llmrec"
 )
 

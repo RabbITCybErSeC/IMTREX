@@ -307,11 +307,7 @@ func TestTaskChatStatusUsesAuthoritativeBusyState(t *testing.T) {
 		chatBusy:   map[string]bool{"7": true},
 		chatCancel: map[string]context.CancelCauseFunc{},
 	}
-	req := httptest.NewRequest(http.MethodGet, "/api/tasks/7/chat/status", nil)
-	req.SetPathValue("id", "7")
-	rec := httptest.NewRecorder()
-
-	s.taskChatStatus(rec, req)
+	rec := serveAPI(s, http.MethodGet, "/api/tasks/7/chat/status", "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s, want 200", rec.Code, rec.Body.String())
 	}
@@ -335,30 +331,11 @@ func TestTaskChatUploadRejectsDeleteBarrierBeforeCreatingDirectory(t *testing.T)
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/api/chat/upload?scope=task&id=7", nil)
-	rec := httptest.NewRecorder()
-	s.chatUpload(rec, req)
+	rec := serveAPIRequest(s, req)
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("expected 409 while deleting, got %d: %s", rec.Code, rec.Body.String())
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, "tasks", "7")); !os.IsNotExist(err) {
 		t.Fatalf("upload must not recreate task directory, stat err=%v", err)
-	}
-}
-
-func TestCommittedTaskDeleteReturnsSuccessWithCleanupWarning(t *testing.T) {
-	rec := httptest.NewRecorder()
-	result := DeleteTaskResult{Deleted: "7", FilesDeleted: true}
-	err := &taskDeleteCommittedError{err: errors.New("remove staged task files: permission denied")}
-
-	writeCommittedTaskDelete(rec, result, err)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status=%d body=%s, want 200", rec.Code, rec.Body.String())
-	}
-	var got DeleteTaskResult
-	if decodeErr := json.NewDecoder(rec.Body).Decode(&got); decodeErr != nil {
-		t.Fatal(decodeErr)
-	}
-	if got.Deleted != "7" || !got.FilesDeleted || !strings.Contains(got.CleanupWarning, "cleanup incomplete") {
-		t.Fatalf("unexpected response: %+v", got)
 	}
 }

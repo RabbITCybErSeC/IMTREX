@@ -4,13 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/server/api"
 )
 
 const maxChatMentions = 10
@@ -55,43 +55,20 @@ func parseChatMentions(message string) ([]chatMentionRef, error) {
 	return refs, nil
 }
 
-func (s *Server) searchChatMentions(w http.ResponseWriter, r *http.Request) {
-	kind, query := r.URL.Query().Get("kind"), strings.TrimSpace(r.URL.Query().Get("q"))
-	if (kind != "" && !db.ValidChatMentionKind(kind)) || utf8.RuneCountInString(query) > 200 {
-		writeErr(w, 400, "the reference type is invalid, or the search keyword exceeds 200 characters")
-		return
-	}
-	pg := s.pg(w)
-	if pg == nil {
-		return
-	}
-	page, err := pg.SearchChatMentionsPage(r.Context(), kind, query, r.URL.Query().Get("cursor"))
-	if err != nil {
-		if errors.Is(err, db.ErrInvalidChatMentionCursor) {
-			writeErr(w, 400, err.Error())
-			return
-		}
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, page)
-}
-
 // prepareChatMentionMessage fails before accepting/persisting a turn when a
 // selected record was deleted or its type does not match. Existing plain chat
 // continues to work without a database.
-func (s *Server) prepareChatMentionMessage(w http.ResponseWriter, message string) (string, bool) {
-	msg, err := composeChatMentionMessage(s.m.pg, message)
+func prepareChatMentionMessage(pg *db.DB, message string) (string, error) {
+	msg, err := composeChatMentionMessage(pg, message)
 	if err != nil {
-		status := http.StatusInternalServerError
+		serviceErr := &api.ServiceError{Message: err.Error(), Cause: err}
 		var inputErr *chatMentionInputError
 		if errors.As(err, &inputErr) {
-			status = http.StatusBadRequest
+			serviceErr.Kind = api.ErrValidation
 		}
-		writeErr(w, status, err.Error())
-		return "", false
+		return "", serviceErr
 	}
-	return msg, true
+	return msg, nil
 }
 
 func composeChatMentionMessage(pg *db.DB, message string) (string, error) {

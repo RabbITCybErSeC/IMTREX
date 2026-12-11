@@ -2,17 +2,39 @@
 
 Complete index of all HTTP endpoints exposed by the IMTREX server, together with a security and instance-information leakage audit.
 
-## HTTP Listeners & Middleware
+## HTTP Listeners, Router & Service Layer
 
-- **Primary HTTP API & WebUI** (`cmd/imtrex/main.go`, `server/server.go`):
+- **Primary HTTP API & WebUI** (`cmd/imtrex/main.go`, `server/server.go`, `server/api/`):
   - Default bind: `-addr :8787` (`ReadHeaderTimeout: 10s`).
-  - `/api/*` passes through security headers, CORS, and `requireAuth` (HS256 JWT via `Authorization: Bearer`, `imtrex_token` cookie, or `?token=`).
-  - Pre-auth allowlist (`server/auth.go`): `GET /api/health`, `GET /api/auth/status`, `POST /api/auth/init`, and `POST /api/auth/login`. Every other `/api/*` route requires a valid JWT.
-  - `/` serves the embedded Next.js static export (`server/webui_embed.go`, built with `-tags embedui`) or returns `404 Not Found` (`server/webui_stub.go`, default dev build).
+  - **Gin router** (`server/api/router.go`): `api.NewEngine()` configures single-pass path decoding parity (`UseRawPath=true`, `UnescapePathValues=true`, `RedirectTrailingSlash=false`, `RedirectFixedPath=false`, `RemoveExtraSlash=false`, `HandleMethodNotAllowed=true`) plus panic recovery. `api.NewRouter(...)` attaches `SecurityHeaders()`, `/api/`-scoped `CORS -> RequireAuth` (`server/api/middleware.go`), and `NoRoute` WebUI / `/api/*` 404 isolation.
+  - **Handler / Service boundary**: `Server.Handler()` mounts 15 dedicated Gin handlers in `server/api/` backed by transport-agnostic domain services in `server/*_service.go`. Services return `*api.ServiceError` and handlers map errors uniformly via `api.WriteError` (logging 5xx causes server-side and returning sanitized client messages).
+  - Pre-auth allowlist (`server/api/middleware.go`): `GET /api/health`, `GET /api/auth/status`, `POST /api/auth/init`, and `POST /api/auth/login`. Every other `/api/*` route requires a valid HS256 JWT (`Authorization: Bearer`, `imtrex_token` cookie, or `?token=` on SSE routes only).
+  - `/` falls through `NoRoute` to the embedded Next.js static export (`server/webui_embed.go`, built with `-tags embedui`) or returns `404 Not Found` (`server/webui_stub.go`, default dev build).
 - **Traffic Recording MITM Proxy** (`traffic/traffic.go`, started by `server/manager.go`):
   - Default bind: `-proxy 127.0.0.1:8788` (loopback only; empty disables). No proxy auth; CA files stored in `<dataDir>/traffic/_ca`.
 
-Total registered concrete routes: **262** (`server/server.go`: 243, `server/finding_traffic.go`: 7, `server/side_questions.go`: 11, WebUI fallback: 1).
+Total registered concrete routes: **262** (261 Gin API routes across `server/api/*.go` + 1 WebUI `NoRoute` fallback).
+
+### Handler & Service Layout
+
+| Domain | Gin Handler (`server/api/`) | Service (`server/`) | Routes |
+| --- | --- | --- | --- |
+| Auth | `AuthHandler` (`auth.go`) | `authService` (`auth_service.go`) | 4 |
+| System, Logs, Report & Update | `SystemHandler` (`system.go`) | `systemService` (`system_service.go`) | 12 |
+| Workspace & Chat Uploads | `WorkspaceHandler` (`workspace.go`) | `workspaceService` (`workspace_service.go`) | 8 |
+| Assets, Companies & ScopeSentry | `AssetHandler` (`assets.go`) | `assetService` (`assets_service.go`) | 15 |
+| Commands, LLM Records & Settings | `CommandsSettingsHandler` (`commands_settings.go`) | `commandsSettingsService` (`commands_settings_service.go`) | 12 |
+| Notifications | `NotifyHandler` (`notify.go`) | `notifyService` (`notify_service.go`) | 8 |
+| Interception & Asset Blocklist | `InterceptHandler` (`intercept.go`) | `interceptService` (`intercept_service.go`) | 27 |
+| Task Auxiliary (Meta/Cat/Tpl/Archive/Assets/LLM) | `TaskAuxHandler` (`task_aux.go`) | `taskAuxService` (`task_aux_service.go`) | 23 |
+| Tasks Lifecycle, Control, Scope, Goals & Constraints | `TaskHandler` (`tasks.go`) | `taskService` (`tasks_service.go`) | 26 |
+| Findings, Groups, Retests & Evidence | `FindingHandler` (`findings.go`) | `findingService` (`findings_service.go`) | 20 |
+| Exploration Graph, Activity SSE & Traffic | `ExplorationHandler` (`exploration.go`) | `explorationService` (`exploration_service.go`) | 20 |
+| Chat, Conversations, Mentions & Side Questions | `ConversationHandler` (`conversations.go`) | `conversationService` + `sideQuestionService` (`conversations_service.go`) | 25 |
+| Agents, Prompts, Wrapup, Triggers & Visibility | `AgentsHandler` (`agents.go`) | `agentService` (`agents_service.go`) | 25 |
+| Tools, Custom Tools, MCP & Skills FS | `ToolsSkillsHandler` (`tools_skills.go`) | `toolService` + `mcpService` + `skillService` (`tools_skills_service.go`) | 24 |
+| LLM Config, Profiles, Pool & Retry | `LLMHandler` (`llm.go`) | `llmService` (`llm_service.go`) | 12 |
+| WebUI Fallback | `NoRoute` (`router.go`) | `webui_embed.go` / `webui_stub.go` | 1 |
 
 ---
 
@@ -375,30 +397,31 @@ Total registered concrete routes: **262** (`server/server.go`: 243, `server/find
 
 ### Controls Implemented
 
-1. **Unauthenticated `/api/health` fingerprinting removed** (`server/server.go`, `web/src/app/(main)/system/settings/_components/update-card.tsx`):
+1. **Unauthenticated `/api/health` fingerprinting removed** (`server/api/system.go`, `server/system_service.go`, `web/src/app/(main)/system/settings/_components/update-card.tsx`):
    - Unauthenticated `GET /api/health` returns only `{"ok": true}` without `service` or `version`.
    - Authenticated `GET /api/health` (valid current-version JWT) continues returning `service` and `version` for the top bar and post-update restart check.
-2. **Non-embedded WebUI fallback sanitized** (`server/webui_stub.go`):
+2. **Non-embedded WebUI fallback sanitized** (`server/webui_stub.go`, `server/api/router.go`):
    - Replaced the verbose build-tag / `next dev` error body with standard `404 Not Found`.
-3. **Auth, session & query-token hardening** (`server/auth.go`, `web/src/lib/auth.ts`):
+3. **Auth, session & query-token hardening** (`server/api/middleware.go`, `server/api/auth.go`, `server/auth_service.go`, `web/src/lib/auth.ts`):
    - Explicit pre-auth allowlist (`/api/health`, `/api/auth/status`, `/api/auth/init`, `/api/auth/login`), enforcing JWT at middleware for `/api/auth/change-password` and any future `/api/auth/*` routes.
    - Per-IP sliding-window rate limiting (10 attempts / 5 min, bounded map) on `POST /api/auth/login` and `POST /api/auth/init` returning `429 Too Many Requests` + `Retry-After`.
    - Persisted `auth.token_version` JWT revocation: changing the password increments the version so all previously issued JWTs are immediately rejected.
-   - `?token=` query-string JWT restricted strictly to SSE routes (`/api/logs/stream`, `/api/update/stream`, `/api/exploration/activity/stream`, `/api/side-questions/{id}/events`).
-   - Removed PostgreSQL engine disclosure when disconnected (`503`), removed raw DB `err.Error()` from auth 500s, capped auth POST bodies to `4 KiB`, and added `; Secure` cookie flag on HTTPS.
-4. **Baseline security headers & restricted CORS** (`server/server.go`):
+   - `?token=` query-string JWT restricted strictly to SSE routes (`/api/logs/stream`, `/api/update/stream`, `/api/exploration/activity/stream`, `/api/side-questions/:requestID/events`).
+   - Removed PostgreSQL engine disclosure when disconnected (`503` via unified `(*Server).requirePG()`), removed raw DB `err.Error()` from auth 500s, capped auth POST bodies to `4 KiB`, and added `; Secure` cookie flag on HTTPS.
+4. **Baseline security headers, restricted CORS & centralized 5xx redaction** (`server/api/middleware.go`, `server/api/errors.go`, `server/api/router.go`):
    - Added `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer` on all responses, plus `Cache-Control: no-store` on `/api/*` responses.
    - Restricted CORS to `http(s)://localhost[:port]`, `http(s)://127.0.0.1[:port]`, and optional `IMTREX_CORS_ORIGINS`, setting `Vary: Origin` and aligning `PATCH` + `Authorization`.
-5. **Stored secret isolation & SSRF guards on probe/test endpoints** (`notify/http.go`, `server/server.go`, `server/server_mgmt.go`, `server/dto.go`):
+   - Centralized 5xx error logging and client-message redaction in `api.WriteError` and custom panic recovery in `api.NewEngine()`.
+5. **Stored secret isolation & SSRF guards on probe/test endpoints** (`notify/http.go`, `server/llm_service.go`, `server/commands_settings_service.go`, `server/dto.go`):
    - `POST /api/llm/test`, `POST /api/llm/models`, and `POST /api/settings/web-search/test` reject `400` when reusing stored API keys while overriding `base_url` or `proxy`.
    - Reused `notify.BlockInternalDial` and `notify.CheckSameHostRedirect` to block non-http(s) schemes, loopback/link-local/metadata targets (unless `IMTREX_NOTIFY_ALLOW_LOCAL=1`), and cross-host redirects on `/api/llm/models`, plus pre-dial scheme/IP/DNS validation on `/api/llm/test` and `/api/settings/web-search/test`.
    - Masked proxy URL `user:pass@` credentials on read in `/api/settings`, `/api/llm`, and `/api/llm/profiles`, preserving stored proxy credentials when unchanged masked placeholders are submitted back.
-6. **MCP secret masking** (`server/server_mgmt.go`):
+6. **MCP secret masking** (`server/tools_skills_service.go`):
    - `GET /api/mcp` masks sensitive `env` values using `notify.MaskedValue`; `POST /api/mcp` restores stored values when `notify.IsMasked` placeholders are submitted on update.
-7. **Workspace & skills filesystem confinement** (`server/workspace.go`, `server/server_mgmt.go`):
-   - Blocked `traffic/_ca` (MITM CA private key) from workspace access/listings and enforced `filepath.EvalSymlinks` confinement (including dangling symlinks) on both `/api/workspace/*` and `/api/skills/{name}/files...`.
+7. **Workspace & skills filesystem confinement** (`server/workspace_service.go`, `server/tools_skills_service.go`):
+   - Blocked `traffic/_ca` (MITM CA private key) from workspace access/listings and enforced `filepath.EvalSymlinks` confinement (including dangling symlinks) on both `/api/workspace/*` and `/api/skills/:name/files/*file`.
    - Added write body caps (`4 MiB` workspace, `2 MiB` skills) and replaced raw OS `err.Error()` in 500 responses with server-side logging + generic messages.
-8. **Chat upload absolute path scoping & centralized log redaction** (`server/chatupload.go`, `server/logsink.go`):
+8. **Chat upload absolute path scoping & centralized log redaction** (`server/workspace_service.go`, `server/logsink.go`):
    - Restricted `"abs"` path emission on `/api/chat/upload` to `scope=staging` and removed raw `err.Error()` from 500s.
    - Centralized URL credential (`scheme://***@host`) and host home/cwd path redaction in `server/logsink.go` before entries reach the ring buffer, SSE stream, or `server_logs` table.
 
@@ -406,7 +429,6 @@ Total registered concrete routes: **262** (`server/server.go`: 243, `server/find
 
 | Severity | Confidence | Finding | Location | Preconditions & Impact | Recommended Fix |
 | --- | --- | --- | --- | --- | --- |
-| **Medium** | High | **Client JWT stored in `localStorage` + non-`HttpOnly` cookie; unprotected `/api/auth/init` on fresh exposed install**: Auth cookie is now `Secure` on HTTPS, but `localStorage` remains readable to XSS, and a fresh uninitialized instance exposed on `:8787` accepts the first `/api/auth/init` caller. | `web/src/lib/auth.ts`, `server/auth.go` | Requires XSS (for token theft) or network access before initial setup. | Migrate frontend auth & SSE to `HttpOnly` session cookies (removing `localStorage`) and require a startup bootstrap token or localhost bind for `/api/auth/init`. |
+| **Medium** | High | **Client JWT stored in `localStorage` + non-`HttpOnly` cookie; unprotected `/api/auth/init` on fresh exposed install**: Auth cookie is now `Secure` on HTTPS, but `localStorage` remains readable to XSS, and a fresh uninitialized instance exposed on `:8787` accepts the first `/api/auth/init` caller. | `web/src/lib/auth.ts`, `server/auth_service.go` | Requires XSS (for token theft) or network access before initial setup. | Migrate frontend auth & SSE to `HttpOnly` session cookies (removing `localStorage`) and require a startup bootstrap token or localhost bind for `/api/auth/init`. |
 | **Medium** | High | **Dial-time DNS rebinding inside `agent.TestConnection` / `actool.WebSearchProbe`**: `testLLM` and `testWebSearch` now validate schemes and resolved IPs before dialing, but `agent/` and `internal/agentkit/tool/` construct their own HTTP clients without `notify.BlockInternalDial` / `CheckSameHostRedirect`. | `agent/provider.go`, `internal/agentkit/tool/` | Requires valid JWT + attacker-controlled DNS rebinding server. | Wire `notify.BlockInternalDial` and `notify.CheckSameHostRedirect` into the underlying HTTP transports in `agent` and `internal/agentkit/tool`. |
-| **Medium** | High | **Raw `err.Error()` in remaining authenticated `writeErr` sites**: Auth, workspace, skills, and chat upload 500s are sanitized, but other authenticated handlers still pass raw DB/OS errors to `writeErr`. | `server/*.go` | Requires valid JWT. Can expose SQL/schema or internal error strings. | Centralize 5xx error logging/redaction in a shared `writeInternalErr` helper across remaining handlers. |
-| **Low** | High | **Authenticated host metadata disclosure**: `/api/update/check` returns `os`, `arch`, `mode`, `boot_notice`; `/api/settings` returns `python_interpreter`; `/api/traffic` returns internal proxy bind address. | `server/update.go`, `server/server.go` | Requires valid JWT. Used by current UI cards (`update-card.tsx`, `settings/page.tsx`). | Trim host metadata if UI cards no longer require it. |
+| **Low** | High | **Authenticated host metadata disclosure**: `/api/update/check` returns `os`, `arch`, `mode`, `boot_notice`; `/api/settings` returns `python_interpreter`; `/api/traffic` returns internal proxy bind address. | `server/system_service.go`, `server/commands_settings_service.go`, `server/exploration_service.go` | Requires valid JWT. Used by current UI cards (`update-card.tsx`, `settings/page.tsx`). | Trim host metadata if UI cards no longer require it. |

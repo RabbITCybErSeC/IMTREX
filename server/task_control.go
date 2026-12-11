@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net/http"
 	"strings"
 
 	"github.com/RabbITCybErSeC/IMTREX/agent"
@@ -241,48 +240,4 @@ func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, act
 		return out, fmt.Errorf("action must be pause|resume|cancel")
 	}
 	return out, nil
-}
-
-func (s *Server) controlTasksBatch(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
-	var req struct {
-		TaskIDs []string `json:"task_ids"`
-		Action  string   `json:"action"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, 400, "bad json: "+err.Error())
-		return
-	}
-	if req.Action != "pause" && req.Action != "resume" {
-		writeErr(w, 400, "action must be pause|resume")
-		return
-	}
-	taskIDs := normalizeBatchTaskIDs(req.TaskIDs)
-	if len(taskIDs) == 0 || len(taskIDs) > maxBatchControlIDs {
-		writeErr(w, 400, fmt.Sprintf("the number of task_ids must be between 1 and %d", maxBatchControlIDs))
-		return
-	}
-	items := make([]batchControlItem, 0, len(taskIDs))
-	for _, parsed := range taskIDs {
-		item := batchControlItem{ID: parsed.id}
-		if !parsed.valid {
-			item.Error = "bad task id"
-			items = append(items, item)
-			continue
-		}
-		t, ok := s.m.Task(parsed.id)
-		if !ok {
-			item.Error = "task not found"
-			items = append(items, item)
-			continue
-		}
-		result, err := s.applyTaskControl(t, req.Action)
-		if err != nil {
-			item.Error = err.Error()
-		} else {
-			item.OK, item.Status, item.Queued = true, result.Status, result.Queued
-		}
-		items = append(items, item)
-	}
-	writeJSON(w, 200, map[string]any{"items": items})
 }

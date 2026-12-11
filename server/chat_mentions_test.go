@@ -13,9 +13,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 )
 
 func TestChatMentionParsing(t *testing.T) {
@@ -109,8 +109,7 @@ func TestChatMentionPagination(t *testing.T) {
 			t.Fatal("exact id repeated on second page")
 		}
 	}
-	w := httptest.NewRecorder()
-	s.searchChatMentions(w, httptest.NewRequest("GET", "/api/chat/mentions?cursor=invalid", nil))
+	w := serveAPI(s, http.MethodGet, "/api/chat/mentions?cursor=invalid", "")
 	if w.Code != 400 {
 		t.Fatalf("bad cursor: %d", w.Code)
 	}
@@ -155,12 +154,7 @@ func TestChatMentionWorkerReceivesServerDetails(t *testing.T) {
 	})
 	send := func(message string) *httptest.ResponseRecorder {
 		body, _ := json.Marshal(map[string]string{"message": message, "request_id": "worker-mention-test"})
-		r := httptest.NewRequest("POST", "/", strings.NewReader(string(body)))
-		r.SetPathValue("id", task.ID)
-		r.SetPathValue("iid", fmt.Sprint(iid))
-		w := httptest.NewRecorder()
-		s.sendWorkerMessage(w, r)
-		return w
+		return serveAPI(s, "POST", fmt.Sprintf("/api/tasks/%s/intents/%d/messages", task.ID, iid), string(body))
 	}
 	if w := send("@[Finding#9223372036854775807]"); w.Code != 400 {
 		t.Fatalf("invalid ref accepted: %d %s", w.Code, w.Body)
@@ -279,16 +273,13 @@ func TestChatMentionCatalogAndContext(t *testing.T) {
 		t.Fatal("accepted missing record")
 	}
 	for _, kind := range []string{"finding", "company", "asset", ""} {
-		r := httptest.NewRequest("GET", "/api/chat/mentions?kind="+kind+"&q="+url.QueryEscape("mention"), nil)
-		w := httptest.NewRecorder()
-		s.searchChatMentions(w, r)
+		w := serveAPI(s, http.MethodGet, "/api/chat/mentions?kind="+kind+"&q="+url.QueryEscape("mention"), "")
 		if w.Code != 200 {
 			t.Fatalf("search %s: %d %s", kind, w.Code, w.Body)
 		}
 	}
 	for _, query := range []string{"kind=unsupported", "q=" + url.QueryEscape(strings.Repeat("x", 201))} {
-		w := httptest.NewRecorder()
-		s.searchChatMentions(w, httptest.NewRequest("GET", "/api/chat/mentions?"+query, nil))
+		w := serveAPI(s, http.MethodGet, "/api/chat/mentions?"+query, "")
 		if w.Code != 400 {
 			t.Fatalf("invalid search: %d", w.Code)
 		}
@@ -316,7 +307,8 @@ func TestChatMentionConversationReceivesServerDetails(t *testing.T) {
 	t.Cleanup(func() { waitRetestIdle(t, s); _, _ = s.m.pg.Exec(`DELETE FROM conversations WHERE id=$1`, c.ID) })
 	message := fmt.Sprintf("please look at @[Finding#%d example]", fid)
 	body, _ := json.Marshal(map[string]any{"message": message})
-	w := retestRequest(s.pgSendConversationMessage, http.MethodPost, c.ID, string(body))
+	path := fmt.Sprintf("/api/conversations/%d/messages", c.ID)
+	w := serveAPI(s, http.MethodPost, path, string(body))
 	if w.Code != 202 {
 		t.Fatalf("send: %d %s", w.Code, w.Body)
 	}
@@ -340,7 +332,7 @@ func TestChatMentionConversationReceivesServerDetails(t *testing.T) {
 	if !foundUser || !foundResult {
 		t.Fatalf("turn incomplete: user=%v result=%v", foundUser, foundResult)
 	}
-	w = retestRequest(s.pgSendConversationMessage, http.MethodPost, c.ID, `{"message":"@[Finding#9223372036854775807]"}`)
+	w = serveAPI(s, http.MethodPost, path, `{"message":"@[Finding#9223372036854775807]"}`)
 	if w.Code != 400 {
 		t.Fatalf("missing ref send: %d %s", w.Code, w.Body)
 	}

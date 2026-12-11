@@ -8,8 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 )
 
 // Platform operation tools (for the builtin Auto agent): creating/editing skills, custom tools and MCP servers. They are all host tools,

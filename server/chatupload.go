@@ -3,8 +3,6 @@ package server
 import (
 	"encoding/json"
 	"fmt"
-	"log"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -13,8 +11,7 @@ import (
 	"github.com/RabbITCybErSeC/IMTREX/db"
 )
 
-// maxChatUpload caps a single chat-attachment upload request (memory + spill).
-const maxChatUpload = 128 << 20 // 128 MiB
+// 128 MiB
 
 // safeChatID guards the {id} path segment against traversal — task ids are numeric,
 // session ids are alnum/_/- ; anything with "/" or ".." is rejected.
@@ -31,88 +28,6 @@ type chatAttachment struct {
 	// (scope=staging) the frontend needs it to write the path into the description;
 	// task/session go through composeAgentMessage, which assembles the path on the server and does not use this field.
 	Abs string `json:"abs,omitempty"`
-}
-
-// chatUpload implements method-1 file support: it saves one or more files into a chat's
-// working dir under uploads/, so the agent opens them with its existing Read/Bash tools
-// and the sent message carries their paths. No LLM-layer change, no multimodal.
-//
-// POST /api/chat/upload?scope=task|session|staging&id=<id>, multipart field "file"
-// (repeatable). Returns {attachments:[{name,path,size,abs}]}. Target dir mirrors the
-// agent CWD layout:
-//
-//	scope=task    → <workDir>/tasks/<id>/uploads/
-//	scope=session → <workDir>/sessions/<id>/uploads/
-//	scope=staging → <workDir>/drafts/<id>/uploads/   (staging before task creation: the task has no ID yet,
-//	                so files land here first and the frontend writes the returned abs path into the task description)
-func (s *Server) chatUpload(w http.ResponseWriter, r *http.Request) {
-	var sub string
-	taskScoped := false
-	switch r.URL.Query().Get("scope") {
-	case "task":
-		sub = "tasks"
-		taskScoped = true
-	case "session":
-		sub = "sessions"
-	case "staging":
-		sub = "drafts"
-	default:
-		writeErr(w, 400, "scope must be task / session / staging")
-		return
-	}
-	id := r.URL.Query().Get("id")
-	if !safeChatID.MatchString(id) {
-		writeErr(w, 400, "illegal id")
-		return
-	}
-	if taskScoped {
-		if s.m.ResolveTask(id) == nil {
-			writeErr(w, 404, "task not found")
-			return
-		}
-		if !s.engine.beginTaskOperation(id) {
-			writeErr(w, http.StatusConflict, "the task is being deleted, so an attachment cannot be uploaded")
-			return
-		}
-		defer s.engine.decInflight(id)
-	}
-	dir := filepath.Join(s.m.dir, sub, id, "uploads")
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		log.Printf("[chatupload] mkdir %s: %v", dir, err)
-		writeErr(w, 500, "failed to create the upload directory")
-		return
-	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxChatUpload)
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
-		writeErr(w, 400, "failed to parse the upload, or it exceeds the size limit")
-		return
-	}
-	files := r.MultipartForm.File["file"]
-	if len(files) == 0 {
-		writeErr(w, 400, "the uploaded file is missing (form field file)")
-		return
-	}
-	includeAbs := sub == "drafts"
-	out := make([]chatAttachment, 0, len(files))
-	for _, hdr := range files {
-		name := filepath.Base(hdr.Filename) // strip any path component
-		if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\`) {
-			continue
-		}
-		dest := uniqueUploadPath(dir, name)
-		if err := saveUpload(hdr, dest); err != nil {
-			log.Printf("[chatupload] save %s: %v", dest, err)
-			writeErr(w, 500, "failed to save uploaded file")
-			return
-		}
-		base := filepath.Base(dest)
-		attachment := chatAttachment{Name: base, Path: "uploads/" + base, Size: hdr.Size}
-		if includeAbs {
-			attachment.Abs = dest
-		}
-		out = append(out, attachment)
-	}
-	writeJSON(w, 200, map[string]any{"attachments": out})
 }
 
 // uniqueUploadPath returns dir/name, or dir/name-1, dir/name-2… when it already exists,

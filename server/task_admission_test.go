@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -518,11 +517,8 @@ func TestRerunAdmissionFailureRestoresIntentState(t *testing.T) {
 	}
 
 	s := newAdmissionTestServer(m, nil)
-	req := httptest.NewRequest(http.MethodPost, "/api/tasks/1/intents/1/rerun", nil)
-	req.SetPathValue("id", task.ID)
-	req.SetPathValue("iid", fmt.Sprintf("%d", intentID))
-	rec := httptest.NewRecorder()
-	s.rerunIntent(rec, req)
+	req := httptest.NewRequest(http.MethodPost, "/api/tasks/"+task.ID+"/intents/"+fmt.Sprintf("%d", intentID)+"/rerun", nil)
+	rec := serveAPIRequest(s, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -655,10 +651,8 @@ func TestTaskLLMResolutionReportsDatabaseFailure(t *testing.T) {
 	}
 
 	s := &Server{m: m}
-	req := httptest.NewRequest(http.MethodGet, "/api/tasks/1/llm/resolution", nil)
-	req.SetPathValue("id", task.ID)
-	rec := httptest.NewRecorder()
-	s.taskLLMResolutionHandler(rec, req)
+	req := httptest.NewRequest(http.MethodGet, "/api/tasks/"+task.ID+"/llm/resolution", nil)
+	rec := serveAPIRequest(s, req)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -667,8 +661,7 @@ func TestTaskLLMResolutionReportsDatabaseFailure(t *testing.T) {
 func TestTokenStatsWithoutTaskReturnsStableShape(t *testing.T) {
 	s := &Server{m: &Manager{tasks: map[string]*Task{}}}
 	req := httptest.NewRequest(http.MethodGet, "/api/exploration/tokens?task=missing", nil)
-	rec := httptest.NewRecorder()
-	s.tokenStats(rec, req)
+	rec := serveAPIRequest(s, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -693,20 +686,14 @@ func TestBatchControlLimitCountsDeduplicatedIDs(t *testing.T) {
 	defer m.Close()
 	s := newAdmissionTestServer(m, nil)
 
-	request := func(handler http.HandlerFunc, path string, pathValues map[string]string, payload any) *httptest.ResponseRecorder {
+	request := func(path string, payload any) *httptest.ResponseRecorder {
 		body, marshalErr := json.Marshal(payload)
 		if marshalErr != nil {
 			t.Fatal(marshalErr)
 		}
-		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body))
-		for key, value := range pathValues {
-			req.SetPathValue(key, value)
-		}
-		rec := httptest.NewRecorder()
-		handler(rec, req)
-		return rec
+		return serveAPI(s, http.MethodPost, path, string(body))
 	}
-	rec := request(s.controlTasksBatch, "/api/tasks/control/batch", nil, map[string]any{
+	rec := request("/api/tasks/control/batch", map[string]any{
 		"task_ids": []string{" 0009223372036854775807 ", "9223372036854775807", " bad-id ", "bad-id"},
 		"action":   "pause",
 	})
@@ -728,7 +715,7 @@ func TestBatchControlLimitCountsDeduplicatedIDs(t *testing.T) {
 	for i := range repeatedTasks {
 		repeatedTasks[i] = "missing"
 	}
-	rec = request(s.controlTasksBatch, "/api/tasks/control/batch", nil, map[string]any{
+	rec = request("/api/tasks/control/batch", map[string]any{
 		"task_ids": repeatedTasks,
 		"action":   "pause",
 	})
@@ -749,7 +736,7 @@ func TestBatchControlLimitCountsDeduplicatedIDs(t *testing.T) {
 	for i := range uniqueTasks {
 		uniqueTasks[i] = fmt.Sprintf("missing-%d", i)
 	}
-	rec = request(s.controlTasksBatch, "/api/tasks/control/batch", nil, map[string]any{
+	rec = request("/api/tasks/control/batch", map[string]any{
 		"task_ids": uniqueTasks,
 		"action":   "pause",
 	})

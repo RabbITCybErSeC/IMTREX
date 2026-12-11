@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -19,11 +18,6 @@ import (
 )
 
 const taskArchivePollInterval = 2 * time.Second
-
-type archiveBatchRequest struct {
-	TaskIDs    []string `json:"task_ids"`
-	ArchiveIDs []int64  `json:"archive_ids"`
-}
 
 type archiveBatchItem struct {
 	ID      string `json:"id"`
@@ -435,161 +429,6 @@ func validateArchivePath(dataDir, candidate string) error {
 	return nil
 }
 
-func (s *Server) listTaskArchives(w http.ResponseWriter, r *http.Request) {
-	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
-	size, _ := strconv.Atoi(r.URL.Query().Get("size"))
-	result, err := s.m.pg.ListTaskArchives(r.URL.Query().Get("q"), r.URL.Query().Get("state"), page, size)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	writeJSON(w, 200, result)
-}
-
-func (s *Server) getTaskArchive(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathInt(r, "id")
-	if !ok {
-		writeErr(w, 400, "invalid archive id")
-		return
-	}
-	item, err := s.m.pg.GetTaskArchive(id)
-	if err != nil {
-		writeErr(w, 500, err.Error())
-		return
-	}
-	if item == nil {
-		writeErr(w, 404, "the archive does not exist")
-		return
-	}
-	writeJSON(w, 200, item)
-}
-
-func (s *Server) queueTaskArchive(w http.ResponseWriter, r *http.Request) {
-	id, ok := canonicalTaskID(r.PathValue("id"))
-	if !ok {
-		writeErr(w, 400, "invalid task id")
-		return
-	}
-	numeric, _ := strconv.ParseInt(id, 10, 64)
-	item, err := s.m.pg.QueueTaskArchive(numeric)
-	if err != nil {
-		writeArchiveError(w, err)
-		return
-	}
-	s.notifyTaskArchiveWorker()
-	writeJSON(w, http.StatusAccepted, item)
-}
-
-func (s *Server) queueTaskArchiveRestore(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathInt(r, "id")
-	if !ok {
-		writeErr(w, 400, "invalid archive id")
-		return
-	}
-	item, err := s.m.pg.QueueTaskArchiveRestore(id)
-	if err != nil {
-		writeArchiveError(w, err)
-		return
-	}
-	s.notifyTaskArchiveWorker()
-	writeJSON(w, http.StatusAccepted, item)
-}
-
-func (s *Server) queueTaskArchiveDelete(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathInt(r, "id")
-	if !ok {
-		writeErr(w, 400, "invalid archive id")
-		return
-	}
-	item, err := s.m.pg.QueueTaskArchiveDelete(id)
-	if err != nil {
-		writeArchiveError(w, err)
-		return
-	}
-	s.notifyTaskArchiveWorker()
-	writeJSON(w, http.StatusAccepted, item)
-}
-
-func (s *Server) queueTaskArchivesBatch(w http.ResponseWriter, r *http.Request) {
-	var request archiveBatchRequest
-	if err := decode(r, &request); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	parsed := normalizeBatchTaskIDs(request.TaskIDs)
-	if len(parsed) == 0 {
-		writeErr(w, 400, "task_ids must not be empty")
-		return
-	}
-	if len(parsed) > 100 {
-		writeErr(w, 400, "at most 100 tasks can be processed at once")
-		return
-	}
-	ids := make([]string, 0, len(parsed))
-	items := make([]archiveBatchItem, 0, len(parsed))
-	for _, item := range parsed {
-		if !item.valid {
-			items = append(items, archiveBatchItem{ID: item.id, Error: "invalid task id"})
-			continue
-		}
-		ids = append(ids, item.id)
-	}
-	ids = s.orderLiveTaskArchiveBatch(ids)
-	for _, id := range ids {
-		numeric, _ := strconv.ParseInt(id, 10, 64)
-		archive, err := s.m.pg.QueueTaskArchive(numeric)
-		item := archiveBatchItem{ID: id, OK: err == nil, Queued: err == nil}
-		if err != nil {
-			item.Error = err.Error()
-		} else {
-			item.Archive = archive.ID
-		}
-		items = append(items, item)
-	}
-	s.notifyTaskArchiveWorker()
-	writeJSON(w, http.StatusAccepted, map[string]any{"items": items})
-}
-
-func (s *Server) queueTaskArchiveActionBatch(w http.ResponseWriter, r *http.Request, action string) {
-	var request archiveBatchRequest
-	if err := decode(r, &request); err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	ids, err := normalizeArchiveIDs(request.ArchiveIDs)
-	if err != nil {
-		writeErr(w, 400, err.Error())
-		return
-	}
-	ids = s.orderColdTaskArchiveBatch(ids, action == "restore")
-	items := make([]archiveBatchItem, 0, len(ids))
-	for _, id := range ids {
-		var archive *pgdb.TaskArchive
-		if action == "restore" {
-			archive, err = s.m.pg.QueueTaskArchiveRestore(id)
-		} else {
-			archive, err = s.m.pg.QueueTaskArchiveDelete(id)
-		}
-		item := archiveBatchItem{ID: strconv.FormatInt(id, 10), Archive: id, OK: err == nil, Queued: err == nil}
-		if err != nil {
-			item.Error = err.Error()
-		} else if archive != nil {
-			item.Archive = archive.ID
-		}
-		items = append(items, item)
-	}
-	s.notifyTaskArchiveWorker()
-	writeJSON(w, http.StatusAccepted, map[string]any{"items": items})
-}
-
-func (s *Server) restoreTaskArchivesBatch(w http.ResponseWriter, r *http.Request) {
-	s.queueTaskArchiveActionBatch(w, r, "restore")
-}
-
-func (s *Server) deleteTaskArchivesBatch(w http.ResponseWriter, r *http.Request) {
-	s.queueTaskArchiveActionBatch(w, r, "delete")
-}
-
 func normalizeArchiveIDs(ids []int64) ([]int64, error) {
 	if len(ids) == 0 {
 		return nil, errors.New("archive_ids must not be empty")
@@ -711,18 +550,4 @@ func topoTaskIDs(ids []string, sources map[string][]string, restore bool) []stri
 		}
 	}
 	return ordered
-}
-
-func writeArchiveError(w http.ResponseWriter, err error) {
-	status := http.StatusConflict
-	if errors.Is(err, pgdb.ErrTaskArchiveNotFound) {
-		status = http.StatusNotFound
-	} else if !errors.Is(err, pgdb.ErrTaskArchiveIneligible) &&
-		!errors.Is(err, pgdb.ErrTaskArchiveQueued) &&
-		!errors.Is(err, pgdb.ErrTaskArchiveDependent) &&
-		!errors.Is(err, pgdb.ErrTaskArchiveState) &&
-		!errors.Is(err, pgdb.ErrTaskArchiveDeleteBlocked) {
-		status = http.StatusInternalServerError
-	}
-	writeErr(w, status, err.Error())
 }
