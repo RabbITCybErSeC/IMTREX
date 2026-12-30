@@ -1,0 +1,22 @@
+# syntax=docker/dockerfile:1
+
+FROM golang:1.26.3-bookworm@sha256:386d475a660466863d9f8c766fec64d7fdad3edac2c6a05020c09534d71edb4b AS build
+ENV CGO_ENABLED=0 GOTOOLCHAIN=local
+WORKDIR /src
+COPY go.mod go.sum ./
+COPY sandbox ./sandbox
+COPY cmd/imtrex-egress-proxy ./cmd/imtrex-egress-proxy
+RUN go build -trimpath -ldflags="-s -w" -o /out/imtrex-egress-proxy ./cmd/imtrex-egress-proxy
+
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+ENV DEBIAN_FRONTEND=noninteractive HOME=/tmp TMPDIR=/tmp
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /var/lib/imtrex /run/imtrex \
+    && touch /run/imtrex/capture-ca.pem \
+    && chmod 0444 /run/imtrex/capture-ca.pem \
+    && chown 10001:10001 /var/lib/imtrex
+COPY --from=build /out/imtrex-egress-proxy /usr/local/bin/imtrex-egress-proxy
+USER 10001:10001
+ENTRYPOINT ["/usr/local/bin/imtrex-egress-proxy"]

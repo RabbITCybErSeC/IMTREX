@@ -1,0 +1,1296 @@
+{
+  "id": "wstg",
+  "name": "OWASP Web Security Testing Guide (WSTG) v4.2",
+  "upstream_url": "https://wstg.owasp.org/v4.2/",
+  "license": "CC-BY-SA-4.0",
+  "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "retrieved": "2026-12-19",
+  "entries": [
+    {
+      "id": "WSTG-INFO-01",
+      "source": "wstg",
+      "title": "Conduct Search Engine Discovery Reconnaissance for Information Leakage",
+      "summary": "Use search engines and dorking to find leaked documents, exposed panels, internal data, and infrastructure details indexed for the target.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/01-Information_Gathering/01-Conduct_Search_Engine_Discovery_Reconnaissance_for_Information_Leakage/",
+      "keywords": [
+        "reconnaissance",
+        "osint",
+        "search engines",
+        "dorking",
+        "information leakage"
+      ]
+    },
+    {
+      "id": "WSTG-INFO-02",
+      "source": "wstg",
+      "title": "Fingerprint Web Server",
+      "summary": "Identify the web server software, version, and operating system from response headers, error pages, and behavioral probing.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/01-Information_Gathering/02-Fingerprint_Web_Server/",
+      "keywords": [
+        "reconnaissance",
+        "fingerprinting",
+        "web server",
+        "banner",
+        "version detection"
+      ]
+    },
+    {
+      "id": "WSTG-INFO-03",
+      "source": "wstg",
+      "title": "Review Webserver Metafiles for Information Leakage",
+      "summary": "Inspect robots.txt, sitemap, security.txt, and other metafiles for hidden paths, disallowed directories, and sensitive disclosures.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/01-Information_Gathering/03-Review_Webserver_Metafiles_for_Information_Leakage/",
+      "keywords": [
+        "reconnaissance",
+        "robots.txt",
+        "sitemap",
+        "metafiles",
+        "information leakage"
+      ]
+    },
+    {
+      "id": "WSTG-INFO-04",
+      "source": "wstg",
+      "title": "Enumerate Applications on Webserver",
+      "summary": "Discover hosted applications, virtual hosts, and alternate services on a web server that may expand the attack surface.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/01-Information_Gathering/04-Enumerate_Applications_on_Webserver/",
+      "keywords": [
+        "reconnaissance",
+        "virtual hosts",
+        "application enumeration",
+        "vhost",
+        "attack surface"
+      ]
+    },
+    {
+      "id": "WSTG-INFO-05",
+      "source": "wstg",
+      "title": "Review Webpage Content for Information Leakage",
+      "summary": "Review HTML, JavaScript, comments, and metadata for leaked secrets, internal paths, developer notes, and API details.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/01-Information_Gathering/05-Review_Webpage_Content_for_Information_Leakage/",
+      "keywords": [
+        "reconnaissance",
+        "source review",
+        "comments",
+        "information disclosure",
+        "secrets"
+      ]
+    },
+    {
+      "id": "WSTG-INFO-06",
+      "source": "wstg",
+      "title": "Identify Application Entry Points",
+      "summary": "Map all HTTP parameters, headers, cookies, and request paths that accept or influence user input for later testing.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/01-Information_Gathering/06-Identify_Application_Entry_Points/",
+      "keywords": [
+        "reconnaissance",
+        "entry points",
+        "parameters",
+        "attack surface",
+        "mapping"
+      ]
+    },
+    {
+      "id": "WSTG-INFO-07",
+      "source": "wstg",
+      "title": "Map Execution Paths Through Application",
+      "summary": "Trace application workflows and request sequences to understand how features process input and enforce state.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/01-Information_Gathering/07-Map_Execution_Paths_Through_Application/",
+      "keywords": [
+        "reconnaissance",
+        "workflow",
+        "mapping",
+        "execution paths"
+      ]
+    },
+    {
+      "id": "WSTG-INFO-08",
+      "source": "wstg",
+      "title": "Fingerprint Web Application Framework",
+      "summary": "Identify the web framework, component versions, and known weaknesses from cookies, headers, assets, and error behavior.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/01-Information_Gathering/08-Fingerprint_Web_Application_Framework/",
+      "keywords": [
+        "reconnaissance",
+        "framework",
+        "fingerprinting",
+        "technology detection"
+      ]
+    },
+    {
+      "id": "WSTG-INFO-09",
+      "source": "wstg",
+      "title": "Fingerprint Web Application",
+      "summary": "Determine application identity, version, and architecture from public assets, behavior, and technology indicators.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/01-Information_Gathering/09-Fingerprint_Web_Application/",
+      "keywords": [
+        "reconnaissance",
+        "fingerprinting",
+        "application detection"
+      ]
+    },
+    {
+      "id": "WSTG-INFO-10",
+      "source": "wstg",
+      "title": "Map Application Architecture",
+      "summary": "Build a picture of components, proxies, data stores, and trust boundaries to prioritize security testing.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/01-Information_Gathering/10-Map_Application_Architecture/",
+      "keywords": [
+        "reconnaissance",
+        "architecture",
+        "components",
+        "trust boundaries"
+      ]
+    },
+    {
+      "id": "WSTG-CONF-01",
+      "source": "wstg",
+      "title": "Test Network Infrastructure Configuration",
+      "summary": "Review network device and host configurations for exposed management interfaces, weak services, and insecure defaults.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/01-Test_Network_Infrastructure_Configuration/",
+      "keywords": [
+        "configuration",
+        "network",
+        "infrastructure",
+        "management interfaces"
+      ]
+    },
+    {
+      "id": "WSTG-CONF-02",
+      "source": "wstg",
+      "title": "Test Application Platform Configuration",
+      "summary": "Check web server and runtime configuration for default files, verbose errors, unnecessary modules, and insecure settings.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/02-Test_Application_Platform_Configuration/",
+      "keywords": [
+        "configuration",
+        "platform",
+        "default files",
+        "hardening"
+      ]
+    },
+    {
+      "id": "WSTG-CONF-03",
+      "source": "wstg",
+      "title": "Test File Extensions Handling for Sensitive Information",
+      "summary": "Test how the server handles sensitive file extensions and backup files that may disclose source code or credentials.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/03-Test_File_Extensions_Handling_for_Sensitive_Information/",
+      "keywords": [
+        "configuration",
+        "file extensions",
+        "source disclosure",
+        "backup files"
+      ]
+    },
+    {
+      "id": "WSTG-CONF-04",
+      "source": "wstg",
+      "title": "Review Old Backup and Unreferenced Files for Sensitive Information",
+      "summary": "Enumerate backup archives, temporary files, and unreferenced files left on the server that may expose sensitive data.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/04-Review_Old_Backup_and_Unreferenced_Files_for_Sensitive_Information/",
+      "keywords": [
+        "configuration",
+        "backup files",
+        "exposed files",
+        "information disclosure"
+      ]
+    },
+    {
+      "id": "WSTG-CONF-05",
+      "source": "wstg",
+      "title": "Enumerate Infrastructure and Application Admin Interfaces",
+      "summary": "Discover administrative interfaces, consoles, and management endpoints that should be restricted and strongly authenticated.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/05-Enumerate_Infrastructure_and_Application_Admin_Interfaces/",
+      "keywords": [
+        "configuration",
+        "admin interface",
+        "enumeration",
+        "access control"
+      ]
+    },
+    {
+      "id": "WSTG-CONF-06",
+      "source": "wstg",
+      "title": "Test HTTP Methods",
+      "summary": "Check which HTTP methods are enabled and whether risky methods such as PUT, DELETE, or TRACE expose functionality or data.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/06-Test_HTTP_Methods/",
+      "keywords": [
+        "configuration",
+        "http methods",
+        "put",
+        "trace",
+        "verb tampering"
+      ]
+    },
+    {
+      "id": "WSTG-CONF-07",
+      "source": "wstg",
+      "title": "Test HTTP Strict Transport Security",
+      "summary": "Verify that HSTS is configured with suitable max-age and directives to prevent protocol downgrade and cookie leakage.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/07-Test_HTTP_Strict_Transport_Security/",
+      "keywords": [
+        "configuration",
+        "hsts",
+        "tls",
+        "transport security",
+        "headers"
+      ]
+    },
+    {
+      "id": "WSTG-CONF-08",
+      "source": "wstg",
+      "title": "Test RIA Cross Domain Policy",
+      "summary": "Review cross-domain policy files and rich internet application settings for overly permissive origins.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/08-Test_RIA_Cross_Domain_Policy/",
+      "keywords": [
+        "configuration",
+        "crossdomain.xml",
+        "ria",
+        "cors",
+        "cross-domain"
+      ]
+    },
+    {
+      "id": "WSTG-CONF-09",
+      "source": "wstg",
+      "title": "Test File Permission",
+      "summary": "Check filesystem permissions and sensitive file exposure that could allow unauthorized reading or modification.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/09-Test_File_Permission/",
+      "keywords": [
+        "configuration",
+        "file permissions",
+        "access control",
+        "sensitive files"
+      ]
+    },
+    {
+      "id": "WSTG-CONF-10",
+      "source": "wstg",
+      "title": "Test for Subdomain Takeover",
+      "summary": "Identify dangling DNS records pointing to unclaimed cloud or third-party resources that an attacker could take over.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/10-Test_for_Subdomain_Takeover/",
+      "keywords": [
+        "configuration",
+        "subdomain takeover",
+        "dns",
+        "dangling record",
+        "cloud"
+      ]
+    },
+    {
+      "id": "WSTG-CONF-11",
+      "source": "wstg",
+      "title": "Test Cloud Storage",
+      "summary": "Check cloud storage buckets and objects for weak access controls, public listings, and sensitive data exposure.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/02-Configuration_and_Deployment_Management_Testing/11-Test_Cloud_Storage/",
+      "keywords": [
+        "configuration",
+        "cloud storage",
+        "s3",
+        "bucket",
+        "access control"
+      ]
+    },
+    {
+      "id": "WSTG-IDNT-01",
+      "source": "wstg",
+      "title": "Test Role Definitions",
+      "summary": "Review role definitions and permission mappings to ensure roles enforce least privilege and cannot be abused across tenants or workflows.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/03-Identity_Management_Testing/01-Test_Role_Definitions/",
+      "keywords": [
+        "identity",
+        "roles",
+        "permissions",
+        "rbac",
+        "least privilege"
+      ]
+    },
+    {
+      "id": "WSTG-IDNT-02",
+      "source": "wstg",
+      "title": "Test User Registration Process",
+      "summary": "Assess registration flows for weak verification, duplicate accounts, role manipulation, and abuse of automated signup.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/03-Identity_Management_Testing/02-Test_User_Registration_Process/",
+      "keywords": [
+        "identity",
+        "registration",
+        "account creation",
+        "verification"
+      ]
+    },
+    {
+      "id": "WSTG-IDNT-03",
+      "source": "wstg",
+      "title": "Test Account Provisioning Process",
+      "summary": "Review how accounts and entitlements are provisioned, changed, and deprovisioned, looking for authorization or lifecycle gaps.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/03-Identity_Management_Testing/03-Test_Account_Provisioning_Process/",
+      "keywords": [
+        "identity",
+        "provisioning",
+        "account lifecycle",
+        "authorization"
+      ]
+    },
+    {
+      "id": "WSTG-IDNT-04",
+      "source": "wstg",
+      "title": "Testing for Account Enumeration and Guessable User Account",
+      "summary": "Check whether responses and timing reveal valid usernames and whether account names can be guessed or enumerated.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/03-Identity_Management_Testing/04-Testing_for_Account_Enumeration_and_Guessable_User_Account/",
+      "keywords": [
+        "identity",
+        "account enumeration",
+        "username enumeration",
+        "user discovery"
+      ]
+    },
+    {
+      "id": "WSTG-IDNT-05",
+      "source": "wstg",
+      "title": "Testing for Weak or Unenforced Username Policy",
+      "summary": "Assess username rules for predictability, collisions, impersonation, and lack of normalization or uniqueness enforcement.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/03-Identity_Management_Testing/05-Testing_for_Weak_or_Unenforced_Username_Policy/",
+      "keywords": [
+        "identity",
+        "username policy",
+        "account registration",
+        "impersonation"
+      ]
+    },
+    {
+      "id": "WSTG-ATHN-01",
+      "source": "wstg",
+      "title": "Testing for Credentials Transported over an Encrypted Channel",
+      "summary": "Verify that authentication credentials are transmitted only over encrypted channels and are not leaked by redirects or mixed content.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/04-Authentication_Testing/01-Testing_for_Credentials_Transported_over_an_Encrypted_Channel/",
+      "keywords": [
+        "authentication",
+        "tls",
+        "https",
+        "credentials",
+        "transport security"
+      ]
+    },
+    {
+      "id": "WSTG-ATHN-02",
+      "source": "wstg",
+      "title": "Testing for Default Credentials",
+      "summary": "Check applications, appliances, and admin interfaces for unchanged default usernames and passwords.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/04-Authentication_Testing/02-Testing_for_Default_Credentials/",
+      "keywords": [
+        "authentication",
+        "default credentials",
+        "weak passwords",
+        "login"
+      ]
+    },
+    {
+      "id": "WSTG-ATHN-03",
+      "source": "wstg",
+      "title": "Testing for Weak Lock Out Mechanism",
+      "summary": "Evaluate account lockout and rate limiting controls for bypasses, denial-of-service risk, and ineffective thresholds.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/04-Authentication_Testing/03-Testing_for_Weak_Lock_Out_Mechanism/",
+      "keywords": [
+        "authentication",
+        "lockout",
+        "rate limiting",
+        "brute force"
+      ]
+    },
+    {
+      "id": "WSTG-ATHN-04",
+      "source": "wstg",
+      "title": "Testing for Bypassing Authentication Schema",
+      "summary": "Attempt to bypass authentication through forced browsing, parameter manipulation, alternate paths, or flawed session checks.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/04-Authentication_Testing/04-Testing_for_Bypassing_Authentication_Schema/",
+      "keywords": [
+        "authentication",
+        "auth bypass",
+        "forced browsing",
+        "access control"
+      ]
+    },
+    {
+      "id": "WSTG-ATHN-05",
+      "source": "wstg",
+      "title": "Testing for Vulnerable Remember Password",
+      "summary": "Review persistent login and remember-me features for insecure storage, weak tokens, and indefinite session lifetime.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/04-Authentication_Testing/05-Testing_for_Vulnerable_Remember_Password/",
+      "keywords": [
+        "authentication",
+        "remember me",
+        "persistent cookie",
+        "token"
+      ]
+    },
+    {
+      "id": "WSTG-ATHN-06",
+      "source": "wstg",
+      "title": "Testing for Browser Cache Weaknesses",
+      "summary": "Check cache-control headers on authenticated and sensitive responses to prevent exposure through browser or intermediary caches.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/04-Authentication_Testing/06-Testing_for_Browser_Cache_Weaknesses/",
+      "keywords": [
+        "authentication",
+        "browser cache",
+        "cache-control",
+        "sensitive data"
+      ]
+    },
+    {
+      "id": "WSTG-ATHN-07",
+      "source": "wstg",
+      "title": "Testing for Weak Password Policy",
+      "summary": "Assess password requirements, breach checks, and account protections for weaknesses that enable guessing or reuse attacks.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/04-Authentication_Testing/07-Testing_for_Weak_Password_Policy/",
+      "keywords": [
+        "authentication",
+        "password policy",
+        "weak passwords",
+        "credential stuffing"
+      ]
+    },
+    {
+      "id": "WSTG-ATHN-08",
+      "source": "wstg",
+      "title": "Testing for Weak Security Question Answer",
+      "summary": "Evaluate knowledge-based recovery questions for guessable, publicly discoverable, or brute-forceable answers.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/04-Authentication_Testing/08-Testing_for_Weak_Security_Question_Answer/",
+      "keywords": [
+        "authentication",
+        "security questions",
+        "password reset",
+        "account recovery"
+      ]
+    },
+    {
+      "id": "WSTG-ATHN-09",
+      "source": "wstg",
+      "title": "Testing for Weak Password Change or Reset Functionalities",
+      "summary": "Review password change and reset flows for token flaws, user enumeration, missing verification, and session invalidation gaps.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/04-Authentication_Testing/09-Testing_for_Weak_Password_Change_or_Reset_Functionalities/",
+      "keywords": [
+        "authentication",
+        "password reset",
+        "password change",
+        "token"
+      ]
+    },
+    {
+      "id": "WSTG-ATHN-10",
+      "source": "wstg",
+      "title": "Testing for Weaker Authentication in Alternative Channel",
+      "summary": "Check mobile apps, APIs, and secondary channels for authentication controls weaker than the primary web flow.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/04-Authentication_Testing/10-Testing_for_Weaker_Authentication_in_Alternative_Channel/",
+      "keywords": [
+        "authentication",
+        "alternative channel",
+        "mobile",
+        "api"
+      ]
+    },
+    {
+      "id": "WSTG-ATHZ-01",
+      "source": "wstg",
+      "title": "Testing Directory Traversal File Include",
+      "summary": "Test path parameters and file handlers for directory traversal and local or remote file inclusion vulnerabilities.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/05-Authorization_Testing/01-Testing_Directory_Traversal_File_Include/",
+      "keywords": [
+        "authorization",
+        "directory traversal",
+        "path traversal",
+        "lfi",
+        "rfi",
+        "file inclusion"
+      ]
+    },
+    {
+      "id": "WSTG-ATHZ-02",
+      "source": "wstg",
+      "title": "Testing for Bypassing Authorization Schema",
+      "summary": "Attempt to access privileged functions and data by bypassing role checks, path restrictions, or HTTP method controls.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/05-Authorization_Testing/02-Testing_for_Bypassing_Authorization_Schema/",
+      "keywords": [
+        "authorization",
+        "auth bypass",
+        "privilege escalation",
+        "access control"
+      ]
+    },
+    {
+      "id": "WSTG-ATHZ-03",
+      "source": "wstg",
+      "title": "Testing for Privilege Escalation",
+      "summary": "Check whether a lower-privileged user can gain administrative rights through role manipulation, hidden functions, or trust flaws.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/05-Authorization_Testing/03-Testing_for_Privilege_Escalation/",
+      "keywords": [
+        "authorization",
+        "privilege escalation",
+        "admin access",
+        "role manipulation"
+      ]
+    },
+    {
+      "id": "WSTG-ATHZ-04",
+      "source": "wstg",
+      "title": "Testing for Insecure Direct Object References",
+      "summary": "Verify that object identifiers cannot be swapped to read or modify other users' records without authorization.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/05-Authorization_Testing/04-Testing_for_Insecure_Direct_Object_References/",
+      "keywords": [
+        "authorization",
+        "idor",
+        "insecure direct object reference",
+        "horizontal privilege escalation"
+      ]
+    },
+    {
+      "id": "WSTG-SESS-01",
+      "source": "wstg",
+      "title": "Testing for Session Management Schema",
+      "summary": "Analyze session token generation, storage, and binding for predictability, insufficient entropy, and weak protections.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/06-Session_Management_Testing/01-Testing_for_Session_Management_Schema/",
+      "keywords": [
+        "session management",
+        "session token",
+        "cookie",
+        "entropy"
+      ]
+    },
+    {
+      "id": "WSTG-SESS-02",
+      "source": "wstg",
+      "title": "Testing for Cookies Attributes",
+      "summary": "Review cookie flags such as Secure, HttpOnly, SameSite, Domain, Path, and expiration for missing or unsafe settings.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/06-Session_Management_Testing/02-Testing_for_Cookies_Attributes/",
+      "keywords": [
+        "session management",
+        "cookies",
+        "httponly",
+        "samesite",
+        "secure flag"
+      ]
+    },
+    {
+      "id": "WSTG-SESS-03",
+      "source": "wstg",
+      "title": "Testing for Session Fixation",
+      "summary": "Check whether the application issues a new session identifier after authentication and rejects attacker-supplied session IDs.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/06-Session_Management_Testing/03-Testing_for_Session_Fixation/",
+      "keywords": [
+        "session management",
+        "session fixation",
+        "authentication",
+        "session id"
+      ]
+    },
+    {
+      "id": "WSTG-SESS-04",
+      "source": "wstg",
+      "title": "Testing for Exposed Session Variables",
+      "summary": "Review URLs, logs, referrers, and caches for exposure of session identifiers or sensitive tokens.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/06-Session_Management_Testing/04-Testing_for_Exposed_Session_Variables/",
+      "keywords": [
+        "session management",
+        "session exposure",
+        "referrer",
+        "url tokens"
+      ]
+    },
+    {
+      "id": "WSTG-SESS-05",
+      "source": "wstg",
+      "title": "Testing for Cross Site Request Forgery",
+      "summary": "Verify anti-CSRF protections on state-changing requests, including token validation and SameSite cookie behavior.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/06-Session_Management_Testing/05-Testing_for_Cross_Site_Request_Forgery/",
+      "keywords": [
+        "session management",
+        "csrf",
+        "cross-site request forgery",
+        "state-changing request"
+      ]
+    },
+    {
+      "id": "WSTG-SESS-06",
+      "source": "wstg",
+      "title": "Testing for Logout Functionality",
+      "summary": "Confirm logout invalidates server-side sessions and tokens and that browser history or caches do not retain authenticated data.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/06-Session_Management_Testing/06-Testing_for_Logout_Functionality/",
+      "keywords": [
+        "session management",
+        "logout",
+        "session invalidation",
+        "token revocation"
+      ]
+    },
+    {
+      "id": "WSTG-SESS-07",
+      "source": "wstg",
+      "title": "Testing Session Timeout",
+      "summary": "Verify idle and absolute session timeouts are enforced server-side and expire both session identifiers and tokens.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/06-Session_Management_Testing/07-Testing_Session_Timeout/",
+      "keywords": [
+        "session management",
+        "session timeout",
+        "idle timeout",
+        "expiration"
+      ]
+    },
+    {
+      "id": "WSTG-SESS-08",
+      "source": "wstg",
+      "title": "Testing for Session Puzzling",
+      "summary": "Check for session variable reuse and pollution across features that could bypass authentication or authorization.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/06-Session_Management_Testing/08-Testing_for_Session_Puzzling/",
+      "keywords": [
+        "session management",
+        "session puzzling",
+        "variable reuse",
+        "auth bypass"
+      ]
+    },
+    {
+      "id": "WSTG-SESS-09",
+      "source": "wstg",
+      "title": "Testing for Session Hijacking",
+      "summary": "Assess whether stolen or guessed session tokens can be reused from another client, IP address, or context.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/06-Session_Management_Testing/09-Testing_for_Session_Hijacking/",
+      "keywords": [
+        "session management",
+        "session hijacking",
+        "token theft",
+        "cookie theft"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-01",
+      "source": "wstg",
+      "title": "Testing for Reflected Cross Site Scripting",
+      "summary": "Test reflected input handling for executable script injection across HTML, attributes, JavaScript, and URL contexts.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/01-Testing_for_Reflected_Cross_Site_Scripting/",
+      "keywords": [
+        "input validation",
+        "xss",
+        "cross-site scripting",
+        "reflected xss",
+        "injection"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-02",
+      "source": "wstg",
+      "title": "Testing for Stored Cross Site Scripting",
+      "summary": "Check whether user-supplied content persisted by the application executes as script for other users.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/02-Testing_for_Stored_Cross_Site_Scripting/",
+      "keywords": [
+        "input validation",
+        "xss",
+        "cross-site scripting",
+        "stored xss",
+        "persistent xss"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-03",
+      "source": "wstg",
+      "title": "Testing for HTTP Verb Tampering",
+      "summary": "Verify authorization and input handling for alternate HTTP methods that may bypass access controls or reach hidden handlers.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/03-Testing_for_HTTP_Verb_Tampering/",
+      "keywords": [
+        "input validation",
+        "http methods",
+        "verb tampering",
+        "access control"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-04",
+      "source": "wstg",
+      "title": "Testing for HTTP Parameter Pollution",
+      "summary": "Test how duplicate or conflicting parameters are parsed across components to bypass validation or alter application logic.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/04-Testing_for_HTTP_Parameter_Pollution/",
+      "keywords": [
+        "input validation",
+        "parameter pollution",
+        "hpp",
+        "parameter parsing"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-05",
+      "source": "wstg",
+      "title": "Testing for SQL Injection",
+      "summary": "Test every user-controlled input and request path for SQL injection across databases and query contexts, including error-based, blind, and time-based techniques.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/05-Testing_for_SQL_Injection/",
+      "keywords": [
+        "input validation",
+        "sql injection",
+        "sqli",
+        "sql",
+        "database",
+        "injection",
+        "blind sql"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-06",
+      "source": "wstg",
+      "title": "Testing for LDAP Injection",
+      "summary": "Test directory-backed authentication and search features for LDAP filter injection that alters query results or bypasses checks.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/06-Testing_for_LDAP_Injection/",
+      "keywords": [
+        "input validation",
+        "ldap injection",
+        "ldap",
+        "injection",
+        "authentication"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-07",
+      "source": "wstg",
+      "title": "Testing for XML Injection",
+      "summary": "Assess XML parsers and request bodies for injection flaws, malformed XML handling, and insecure external entity processing.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/07-Testing_for_XML_Injection/",
+      "keywords": [
+        "input validation",
+        "xml injection",
+        "xxe",
+        "xml",
+        "external entity"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-08",
+      "source": "wstg",
+      "title": "Testing for SSI Injection",
+      "summary": "Test inputs rendered by servers with server-side includes for directive injection that can execute commands or leak files.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/08-Testing_for_SSI_Injection/",
+      "keywords": [
+        "input validation",
+        "ssi injection",
+        "server-side includes",
+        "injection"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-09",
+      "source": "wstg",
+      "title": "Testing for XPath Injection",
+      "summary": "Test XML-backed lookup and authentication logic for XPath injection that alters queries or bypasses authentication.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/09-Testing_for_XPath_Injection/",
+      "keywords": [
+        "input validation",
+        "xpath injection",
+        "xml",
+        "injection",
+        "authentication bypass"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-10",
+      "source": "wstg",
+      "title": "Testing for IMAP SMTP Injection",
+      "summary": "Check email integration inputs for SMTP or IMAP command injection that enables header injection or message manipulation.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/10-Testing_for_IMAP_SMTP_Injection/",
+      "keywords": [
+        "input validation",
+        "smtp injection",
+        "imap injection",
+        "email injection"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-11",
+      "source": "wstg",
+      "title": "Testing for Code Injection",
+      "summary": "Test inputs processed by dynamic evaluation, templates, or interpreters for code injection and remote code execution.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/11-Testing_for_Code_Injection/",
+      "keywords": [
+        "input validation",
+        "code injection",
+        "rce",
+        "remote code execution",
+        "injection"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-11.1",
+      "source": "wstg",
+      "title": "Testing for Local File Inclusion",
+      "summary": "Test file path parameters for local file inclusion that can read source code, configuration, secrets, or execute uploaded files.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/11.1-Testing_for_Local_File_Inclusion/",
+      "keywords": [
+        "input validation",
+        "lfi",
+        "local file inclusion",
+        "path traversal",
+        "file inclusion"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-11.2",
+      "source": "wstg",
+      "title": "Testing for Remote File Inclusion",
+      "summary": "Test file inclusion parameters for loading attacker-controlled remote resources that lead to code execution or data theft.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/11.2-Testing_for_Remote_File_Inclusion/",
+      "keywords": [
+        "input validation",
+        "rfi",
+        "remote file inclusion",
+        "file inclusion",
+        "rce"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-12",
+      "source": "wstg",
+      "title": "Testing for Command Injection",
+      "summary": "Test inputs passed to operating system commands or shells for command injection and blind execution through timing or outbound callbacks.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/12-Testing_for_Command_Injection/",
+      "keywords": [
+        "input validation",
+        "command injection",
+        "os command injection",
+        "rce",
+        "shell injection"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-15",
+      "source": "wstg",
+      "title": "Testing for HTTP Splitting Smuggling",
+      "summary": "Test header and request parsing for HTTP response splitting, request smuggling, and cache poisoning across front-end and back-end servers.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/15-Testing_for_HTTP_Splitting_Smuggling/",
+      "keywords": [
+        "input validation",
+        "http smuggling",
+        "request smuggling",
+        "response splitting",
+        "cache poisoning"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-16",
+      "source": "wstg",
+      "title": "Testing for HTTP Incoming Requests",
+      "summary": "Review how the server handles incoming HTTP requests, methods, headers, and callbacks for unexpected or dangerous behavior.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/16-Testing_for_HTTP_Incoming_Requests/",
+      "keywords": [
+        "input validation",
+        "http request",
+        "headers",
+        "request handling"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-17",
+      "source": "wstg",
+      "title": "Testing for Host Header Injection",
+      "summary": "Test Host header trust for password reset poisoning, cache poisoning, routing bypass, and reflected link generation.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/17-Testing_for_Host_Header_Injection/",
+      "keywords": [
+        "input validation",
+        "host header injection",
+        "password reset poisoning",
+        "cache poisoning"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-18",
+      "source": "wstg",
+      "title": "Testing for Server-side Template Injection",
+      "summary": "Test template-rendered inputs for server-side template injection that can read data, execute code, or disclose internals.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/18-Testing_for_Server-side_Template_Injection/",
+      "keywords": [
+        "input validation",
+        "ssti",
+        "server-side template injection",
+        "template injection",
+        "rce"
+      ]
+    },
+    {
+      "id": "WSTG-INPV-19",
+      "source": "wstg",
+      "title": "Testing for Server-Side Request Forgery",
+      "summary": "Test URL, webhook, and file fetch features for SSRF that can reach internal services, metadata endpoints, or local files.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/07-Input_Validation_Testing/19-Testing_for_Server-Side_Request_Forgery/",
+      "keywords": [
+        "input validation",
+        "ssrf",
+        "server-side request forgery",
+        "url fetch",
+        "metadata"
+      ]
+    },
+    {
+      "id": "WSTG-ERRH-01",
+      "source": "wstg",
+      "title": "Testing For Improper Error Handling",
+      "summary": "Review error responses and handling for leaked stack traces, internal paths, database errors, and inconsistent failure behavior.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/08-Testing_for_Error_Handling/01-Testing_For_Improper_Error_Handling/",
+      "keywords": [
+        "error handling",
+        "error messages",
+        "information disclosure",
+        "stack trace"
+      ]
+    },
+    {
+      "id": "WSTG-ERRH-02",
+      "source": "wstg",
+      "title": "Testing for Stack Traces",
+      "summary": "Check whether crashes and malformed inputs trigger stack traces or debug output that expose internals.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/08-Testing_for_Error_Handling/02-Testing_for_Stack_Traces/",
+      "keywords": [
+        "error handling",
+        "stack traces",
+        "debug output",
+        "information disclosure"
+      ]
+    },
+    {
+      "id": "WSTG-CRYP-01",
+      "source": "wstg",
+      "title": "Testing for Weak Transport Layer Security",
+      "summary": "Evaluate TLS versions, cipher suites, certificate validation, and configuration for weak or obsolete transport security.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/09-Testing_for_Weak_Cryptography/01-Testing_for_Weak_Transport_Layer_Security/",
+      "keywords": [
+        "cryptography",
+        "tls",
+        "ssl",
+        "certificate",
+        "weak ciphers"
+      ]
+    },
+    {
+      "id": "WSTG-CRYP-02",
+      "source": "wstg",
+      "title": "Testing for Padding Oracle",
+      "summary": "Test encrypted values and error behavior for padding oracle flaws that allow decryption or forgery of ciphertext.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/09-Testing_for_Weak_Cryptography/02-Testing_for_Padding_Oracle/",
+      "keywords": [
+        "cryptography",
+        "padding oracle",
+        "encryption",
+        "cipher",
+        "decryption"
+      ]
+    },
+    {
+      "id": "WSTG-CRYP-03",
+      "source": "wstg",
+      "title": "Testing for Sensitive Information Sent via Unencrypted Channels",
+      "summary": "Check all client-server channels for sensitive data sent over cleartext protocols or mixed-content requests.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/09-Testing_for_Weak_Cryptography/03-Testing_for_Sensitive_Information_Sent_via_Unencrypted_Channels/",
+      "keywords": [
+        "cryptography",
+        "cleartext",
+        "http",
+        "sensitive data",
+        "encryption"
+      ]
+    },
+    {
+      "id": "WSTG-CRYP-04",
+      "source": "wstg",
+      "title": "Testing for Weak Encryption",
+      "summary": "Review cryptographic algorithms, key management, randomness, and modes for weak or homegrown encryption.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/09-Testing_for_Weak_Cryptography/04-Testing_for_Weak_Encryption/",
+      "keywords": [
+        "cryptography",
+        "weak encryption",
+        "algorithm",
+        "keys",
+        "randomness"
+      ]
+    },
+    {
+      "id": "WSTG-BUSL-01",
+      "source": "wstg",
+      "title": "Test Business Logic Data Validation",
+      "summary": "Test whether business rules and data constraints are enforced server-side against negative, out-of-range, or forged values.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/10-Business_Logic_Testing/01-Test_Business_Logic_Data_Validation/",
+      "keywords": [
+        "business logic",
+        "data validation",
+        "integrity",
+        "workflow"
+      ]
+    },
+    {
+      "id": "WSTG-BUSL-02",
+      "source": "wstg",
+      "title": "Test Ability to Forge Requests",
+      "summary": "Check whether clients can forge requests, parameters, or state transitions that bypass intended business workflows.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/10-Business_Logic_Testing/02-Test_Ability_to_Forge_Requests/",
+      "keywords": [
+        "business logic",
+        "request forgery",
+        "parameter tampering",
+        "workflow bypass"
+      ]
+    },
+    {
+      "id": "WSTG-BUSL-03",
+      "source": "wstg",
+      "title": "Test Integrity Checks",
+      "summary": "Review integrity controls over prices, balances, tokens, and signed data to ensure server-side verification.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/10-Business_Logic_Testing/03-Test_Integrity_Checks/",
+      "keywords": [
+        "business logic",
+        "integrity",
+        "tampering",
+        "checksum"
+      ]
+    },
+    {
+      "id": "WSTG-BUSL-04",
+      "source": "wstg",
+      "title": "Test for Process Timing",
+      "summary": "Test timing-sensitive workflows and race windows that could allow duplicate actions or inconsistent state.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/10-Business_Logic_Testing/04-Test_for_Process_Timing/",
+      "keywords": [
+        "business logic",
+        "timing",
+        "race condition",
+        "workflow"
+      ]
+    },
+    {
+      "id": "WSTG-BUSL-05",
+      "source": "wstg",
+      "title": "Test Number of Times a Function Can Be Used Limits",
+      "summary": "Verify that limited actions such as coupons, voting, and redemptions enforce usage counts server-side.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/10-Business_Logic_Testing/05-Test_Number_of_Times_a_Function_Can_Be_Used_Limits/",
+      "keywords": [
+        "business logic",
+        "rate limiting",
+        "usage limits",
+        "abuse"
+      ]
+    },
+    {
+      "id": "WSTG-BUSL-06",
+      "source": "wstg",
+      "title": "Testing for the Circumvention of Work Flows",
+      "summary": "Test whether workflow steps can be skipped, reordered, or replayed to reach privileged states without required checks.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/10-Business_Logic_Testing/06-Testing_for_the_Circumvention_of_Work_Flows/",
+      "keywords": [
+        "business logic",
+        "workflow bypass",
+        "state machine",
+        "process"
+      ]
+    },
+    {
+      "id": "WSTG-BUSL-07",
+      "source": "wstg",
+      "title": "Test Defenses Against Application Misuse",
+      "summary": "Assess monitoring, throttling, and response controls that limit automated abuse and misuse of legitimate features.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/10-Business_Logic_Testing/07-Test_Defenses_Against_Application_Misuse/",
+      "keywords": [
+        "business logic",
+        "application misuse",
+        "throttling",
+        "monitoring"
+      ]
+    },
+    {
+      "id": "WSTG-BUSL-08",
+      "source": "wstg",
+      "title": "Test Upload of Unexpected File Types",
+      "summary": "Test file upload restrictions for bypasses that allow unexpected extensions, content types, or executable files.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/10-Business_Logic_Testing/08-Test_Upload_of_Unexpected_File_Types/",
+      "keywords": [
+        "business logic",
+        "file upload",
+        "unexpected file types",
+        "upload bypass"
+      ]
+    },
+    {
+      "id": "WSTG-BUSL-09",
+      "source": "wstg",
+      "title": "Test Upload of Malicious Files",
+      "summary": "Test whether malicious files such as web shells or scripts can be uploaded, stored, and executed by the server.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/10-Business_Logic_Testing/09-Test_Upload_of_Malicious_Files/",
+      "keywords": [
+        "business logic",
+        "file upload",
+        "malicious file",
+        "web shell",
+        "rce"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-01",
+      "source": "wstg",
+      "title": "Testing for DOM-based Cross Site Scripting",
+      "summary": "Analyze client-side JavaScript sources and sinks for DOM-based cross-site scripting reachable from attacker-controlled input.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/01-Testing_for_DOM-based_Cross_Site_Scripting/",
+      "keywords": [
+        "client-side",
+        "xss",
+        "dom xss",
+        "cross-site scripting",
+        "javascript"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-02",
+      "source": "wstg",
+      "title": "Testing for JavaScript Execution",
+      "summary": "Test client-side input handling and dynamic code execution for script injection and JavaScript execution sinks.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/02-Testing_for_JavaScript_Execution/",
+      "keywords": [
+        "client-side",
+        "javascript",
+        "injection",
+        "xss"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-03",
+      "source": "wstg",
+      "title": "Testing for HTML Injection",
+      "summary": "Test inputs rendered into HTML for markup injection that enables UI redressing, phishing, or script execution.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/03-Testing_for_HTML_Injection/",
+      "keywords": [
+        "client-side",
+        "html injection",
+        "markup injection",
+        "xss"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-04",
+      "source": "wstg",
+      "title": "Testing for Client-side URL Redirect",
+      "summary": "Test client-side redirects and navigation parameters for open redirect and script execution through URL schemes.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/04-Testing_for_Client-side_URL_Redirect/",
+      "keywords": [
+        "client-side",
+        "open redirect",
+        "client-side redirect",
+        "url redirect"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-05",
+      "source": "wstg",
+      "title": "Testing for CSS Injection",
+      "summary": "Test user-controlled CSS content for injection that can exfiltrate data, alter UI, or load attacker resources.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/05-Testing_for_CSS_Injection/",
+      "keywords": [
+        "client-side",
+        "css injection",
+        "injection",
+        "data exfiltration"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-06",
+      "source": "wstg",
+      "title": "Testing for Client-side Resource Manipulation",
+      "summary": "Check how client-side code loads scripts, styles, and other resources for manipulation that leads to code execution or data theft.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/06-Testing_for_Client-side_Resource_Manipulation/",
+      "keywords": [
+        "client-side",
+        "resource manipulation",
+        "script injection",
+        "jsonp"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-07",
+      "source": "wstg",
+      "title": "Testing Cross Origin Resource Sharing",
+      "summary": "Review CORS configuration for overly permissive origins, credential sharing, and origin validation flaws.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/07-Testing_Cross_Origin_Resource_Sharing/",
+      "keywords": [
+        "client-side",
+        "cors",
+        "cross-origin",
+        "access control"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-08",
+      "source": "wstg",
+      "title": "Testing for Cross Site Flashing",
+      "summary": "Review legacy Flash and rich internet application configurations for cross-domain data access and script execution risks.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/08-Testing_for_Cross_Site_Flashing/",
+      "keywords": [
+        "client-side",
+        "cross site flashing",
+        "flash",
+        "cross-domain"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-09",
+      "source": "wstg",
+      "title": "Testing for Clickjacking",
+      "summary": "Check framing protections and UI redress defenses to ensure sensitive actions cannot be overlaid or tricked.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/09-Testing_for_Clickjacking/",
+      "keywords": [
+        "client-side",
+        "clickjacking",
+        "iframe",
+        "frame-ancestors",
+        "ui redress"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-10",
+      "source": "wstg",
+      "title": "Testing WebSockets",
+      "summary": "Assess WebSocket origins, authentication, authorization, and message handling for injection and channel hijacking.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/10-Testing_WebSockets/",
+      "keywords": [
+        "client-side",
+        "websockets",
+        "origin validation",
+        "message injection"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-11",
+      "source": "wstg",
+      "title": "Testing Web Messaging",
+      "summary": "Review postMessage handlers for missing origin checks and unsafe message processing that enables script execution.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/11-Testing_Web_Messaging/",
+      "keywords": [
+        "client-side",
+        "postmessage",
+        "web messaging",
+        "origin validation"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-12",
+      "source": "wstg",
+      "title": "Testing Browser Storage",
+      "summary": "Check local storage, session storage, and other browser stores for sensitive data and injection into client-side sinks.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/12-Testing_Browser_Storage/",
+      "keywords": [
+        "client-side",
+        "browser storage",
+        "localstorage",
+        "sensitive data"
+      ]
+    },
+    {
+      "id": "WSTG-CLNT-13",
+      "source": "wstg",
+      "title": "Testing for Cross Site Script Inclusion",
+      "summary": "Test whether JavaScript responses or JSONP endpoints can be included cross-origin to leak sensitive data.",
+      "url": "https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/11-Client-side_Testing/13-Testing_for_Cross_Site_Script_Inclusion/",
+      "keywords": [
+        "client-side",
+        "cross site script inclusion",
+        "jsonp",
+        "javascript",
+        "data leakage"
+      ]
+    }
+  ]
+}

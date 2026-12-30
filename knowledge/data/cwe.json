@@ -1,0 +1,732 @@
+{
+  "id": "cwe",
+  "name": "MITRE Common Weakness Enumeration (CWE)",
+  "upstream_url": "https://cwe.mitre.org/",
+  "license": "CWE Terms of Use",
+  "license_url": "https://cwe.mitre.org/about/termsofuse.html",
+  "retrieved": "2026-12-19",
+  "entries": [
+    {
+      "id": "CWE-20",
+      "source": "cwe",
+      "title": "Improper Input Validation",
+      "summary": "The product receives input or data but does not validate or incorrectly validates the input, allowing unexpected or dangerous values to affect behavior.",
+      "url": "https://cwe.mitre.org/data/definitions/20.html",
+      "keywords": [
+        "input validation",
+        "validation",
+        "malformed input"
+      ]
+    },
+    {
+      "id": "CWE-22",
+      "source": "cwe",
+      "title": "Improper Limitation of a Pathname to a Restricted Directory ('Path Traversal')",
+      "summary": "The product uses external input to construct a pathname without neutralizing traversal sequences, allowing access to files outside the intended directory.",
+      "url": "https://cwe.mitre.org/data/definitions/22.html",
+      "keywords": [
+        "path traversal",
+        "directory traversal",
+        "lfi",
+        "dotdot",
+        "file path"
+      ]
+    },
+    {
+      "id": "CWE-74",
+      "source": "cwe",
+      "title": "Improper Neutralization of Special Elements in Output Used by a Downstream Component ('Injection')",
+      "summary": "The product constructs output from externally influenced input without neutralizing special elements, enabling injection into downstream interpreters or consumers.",
+      "url": "https://cwe.mitre.org/data/definitions/74.html",
+      "keywords": [
+        "injection",
+        "special elements",
+        "neutralization",
+        "downstream component"
+      ]
+    },
+    {
+      "id": "CWE-77",
+      "source": "cwe",
+      "title": "Improper Neutralization of Special Elements used in a Command ('Command Injection')",
+      "summary": "The product constructs a command from externally influenced input without neutralizing special elements that change command syntax or arguments.",
+      "url": "https://cwe.mitre.org/data/definitions/77.html",
+      "keywords": [
+        "command injection",
+        "injection",
+        "shell command",
+        "special elements"
+      ]
+    },
+    {
+      "id": "CWE-78",
+      "source": "cwe",
+      "title": "Improper Neutralization of Special Elements used in an OS Command ('OS Command Injection')",
+      "summary": "The product executes an operating system command using externally influenced input without neutralizing special elements, often enabling arbitrary command execution.",
+      "url": "https://cwe.mitre.org/data/definitions/78.html",
+      "keywords": [
+        "command injection",
+        "os command injection",
+        "shell injection",
+        "rce",
+        "shell"
+      ]
+    },
+    {
+      "id": "CWE-79",
+      "source": "cwe",
+      "title": "Improper Neutralization of Input During Web Page Generation ('Cross-site Scripting')",
+      "summary": "The product does not neutralize or incorrectly neutralizes untrusted input during web page generation, allowing script execution in another user's browser.",
+      "url": "https://cwe.mitre.org/data/definitions/79.html",
+      "keywords": [
+        "xss",
+        "cross-site scripting",
+        "web page generation",
+        "html injection",
+        "javascript"
+      ]
+    },
+    {
+      "id": "CWE-89",
+      "source": "cwe",
+      "title": "Improper Neutralization of Special Elements used in an SQL Command ('SQL Injection')",
+      "summary": "The product constructs SQL commands from externally influenced input without neutralizing special elements, allowing an attacker to alter queries and access or modify data.",
+      "url": "https://cwe.mitre.org/data/definitions/89.html",
+      "keywords": [
+        "sql injection",
+        "sqli",
+        "sql",
+        "database",
+        "injection",
+        "blind sql injection"
+      ]
+    },
+    {
+      "id": "CWE-90",
+      "source": "cwe",
+      "title": "Improper Neutralization of Special Elements used in an LDAP Query ('LDAP Injection')",
+      "summary": "The product constructs LDAP queries from externally influenced input without neutralizing special elements, allowing query alteration or authentication bypass.",
+      "url": "https://cwe.mitre.org/data/definitions/90.html",
+      "keywords": [
+        "ldap injection",
+        "ldap",
+        "directory",
+        "injection"
+      ]
+    },
+    {
+      "id": "CWE-94",
+      "source": "cwe",
+      "title": "Improper Control of Generation of Code ('Code Injection')",
+      "summary": "The product constructs code or code segments from externally influenced input without neutralizing special elements, allowing injected code execution.",
+      "url": "https://cwe.mitre.org/data/definitions/94.html",
+      "keywords": [
+        "code injection",
+        "rce",
+        "eval",
+        "injection",
+        "dynamic code"
+      ]
+    },
+    {
+      "id": "CWE-116",
+      "source": "cwe",
+      "title": "Improper Encoding or Escaping of Output",
+      "summary": "The product prepares a structured message for another component but fails to encode or escape output correctly, enabling injection or misinterpretation.",
+      "url": "https://cwe.mitre.org/data/definitions/116.html",
+      "keywords": [
+        "encoding",
+        "escaping",
+        "output encoding",
+        "injection"
+      ]
+    },
+    {
+      "id": "CWE-117",
+      "source": "cwe",
+      "title": "Improper Output Neutralization for Logs",
+      "summary": "The product writes externally influenced input to log files without neutralizing special characters, allowing log injection or forging.",
+      "url": "https://cwe.mitre.org/data/definitions/117.html",
+      "keywords": [
+        "log injection",
+        "log forging",
+        "logging",
+        "neutralization"
+      ]
+    },
+    {
+      "id": "CWE-200",
+      "source": "cwe",
+      "title": "Exposure of Sensitive Information to an Unauthorized Actor",
+      "summary": "The product exposes sensitive information to an actor not explicitly authorized to access it, often through responses, files, or side channels.",
+      "url": "https://cwe.mitre.org/data/definitions/200.html",
+      "keywords": [
+        "information disclosure",
+        "sensitive data",
+        "data exposure",
+        "leak"
+      ]
+    },
+    {
+      "id": "CWE-209",
+      "source": "cwe",
+      "title": "Generation of Error Message Containing Sensitive Information",
+      "summary": "The product generates an error message that includes sensitive information such as stack traces, paths, queries, or internal state.",
+      "url": "https://cwe.mitre.org/data/definitions/209.html",
+      "keywords": [
+        "error message",
+        "stack trace",
+        "information disclosure",
+        "debug"
+      ]
+    },
+    {
+      "id": "CWE-269",
+      "source": "cwe",
+      "title": "Improper Privilege Management",
+      "summary": "The product does not properly assign, modify, track, or check privileges, allowing an actor to operate with unintended capabilities.",
+      "url": "https://cwe.mitre.org/data/definitions/269.html",
+      "keywords": [
+        "privilege management",
+        "privilege escalation",
+        "permissions",
+        "authorization"
+      ]
+    },
+    {
+      "id": "CWE-287",
+      "source": "cwe",
+      "title": "Improper Authentication",
+      "summary": "The product does not prove or incorrectly proves that an actor is who it claims to be, allowing authentication bypass or account takeover.",
+      "url": "https://cwe.mitre.org/data/definitions/287.html",
+      "keywords": [
+        "authentication",
+        "auth bypass",
+        "login",
+        "account takeover"
+      ]
+    },
+    {
+      "id": "CWE-295",
+      "source": "cwe",
+      "title": "Improper Certificate Validation",
+      "summary": "The product does not validate or incorrectly validates a certificate, allowing attackers to spoof trusted endpoints or intercept traffic.",
+      "url": "https://cwe.mitre.org/data/definitions/295.html",
+      "keywords": [
+        "certificate validation",
+        "tls",
+        "ssl",
+        "mitm",
+        "certificate"
+      ]
+    },
+    {
+      "id": "CWE-306",
+      "source": "cwe",
+      "title": "Missing Authentication for Critical Function",
+      "summary": "The product does not require authentication for a critical function, allowing unauthenticated access to sensitive operations.",
+      "url": "https://cwe.mitre.org/data/definitions/306.html",
+      "keywords": [
+        "missing authentication",
+        "auth bypass",
+        "critical function",
+        "access control"
+      ]
+    },
+    {
+      "id": "CWE-307",
+      "source": "cwe",
+      "title": "Improper Restriction of Excessive Authentication Attempts",
+      "summary": "The product does not implement sufficient limits on authentication attempts, enabling brute force, spraying, or credential stuffing.",
+      "url": "https://cwe.mitre.org/data/definitions/307.html",
+      "keywords": [
+        "brute force",
+        "rate limiting",
+        "lockout",
+        "password spraying",
+        "authentication"
+      ]
+    },
+    {
+      "id": "CWE-311",
+      "source": "cwe",
+      "title": "Missing Encryption of Sensitive Data",
+      "summary": "The product does not encrypt sensitive data at rest or in transit, exposing it to unauthorized readers or interception.",
+      "url": "https://cwe.mitre.org/data/definitions/311.html",
+      "keywords": [
+        "missing encryption",
+        "sensitive data",
+        "cleartext",
+        "cryptography"
+      ]
+    },
+    {
+      "id": "CWE-319",
+      "source": "cwe",
+      "title": "Cleartext Transmission of Sensitive Information",
+      "summary": "The product transmits sensitive data in cleartext over a network, exposing it to interception or modification.",
+      "url": "https://cwe.mitre.org/data/definitions/319.html",
+      "keywords": [
+        "cleartext",
+        "transport security",
+        "http",
+        "sensitive data",
+        "sniffing"
+      ]
+    },
+    {
+      "id": "CWE-321",
+      "source": "cwe",
+      "title": "Use of Hard-coded Cryptographic Key",
+      "summary": "The product uses a hard-coded cryptographic key, allowing attackers who obtain the code or binary to compromise protected data.",
+      "url": "https://cwe.mitre.org/data/definitions/321.html",
+      "keywords": [
+        "hard-coded key",
+        "cryptographic key",
+        "secrets",
+        "credential exposure"
+      ]
+    },
+    {
+      "id": "CWE-326",
+      "source": "cwe",
+      "title": "Inadequate Encryption Strength",
+      "summary": "The product uses an encryption algorithm, key size, or mode that is too weak to provide adequate protection.",
+      "url": "https://cwe.mitre.org/data/definitions/326.html",
+      "keywords": [
+        "weak encryption",
+        "encryption strength",
+        "cryptography",
+        "weak cipher"
+      ]
+    },
+    {
+      "id": "CWE-327",
+      "source": "cwe",
+      "title": "Use of a Broken or Risky Cryptographic Algorithm",
+      "summary": "The product uses a broken or risky cryptographic algorithm or protocol that does not provide the intended security.",
+      "url": "https://cwe.mitre.org/data/definitions/327.html",
+      "keywords": [
+        "weak cryptography",
+        "broken algorithm",
+        "md5",
+        "sha1",
+        "des",
+        "cryptography"
+      ]
+    },
+    {
+      "id": "CWE-328",
+      "source": "cwe",
+      "title": "Use of Weak Hash",
+      "summary": "The product uses a weak hash algorithm for integrity or password protection, allowing collisions or efficient cracking.",
+      "url": "https://cwe.mitre.org/data/definitions/328.html",
+      "keywords": [
+        "weak hash",
+        "md5",
+        "sha1",
+        "password hash",
+        "hashing"
+      ]
+    },
+    {
+      "id": "CWE-330",
+      "source": "cwe",
+      "title": "Use of Insufficiently Random Values",
+      "summary": "The product uses a predictable or insufficiently random value where unpredictability is required, such as tokens or keys.",
+      "url": "https://cwe.mitre.org/data/definitions/330.html",
+      "keywords": [
+        "randomness",
+        "predictable token",
+        "weak prng",
+        "session id",
+        "nonce"
+      ]
+    },
+    {
+      "id": "CWE-338",
+      "source": "cwe",
+      "title": "Use of Cryptographically Weak Pseudo-Random Number Generator (PRNG)",
+      "summary": "The product uses a pseudo-random number generator that is not cryptographically strong for security-sensitive values.",
+      "url": "https://cwe.mitre.org/data/definitions/338.html",
+      "keywords": [
+        "prng",
+        "weak random",
+        "predictable",
+        "cryptography",
+        "token"
+      ]
+    },
+    {
+      "id": "CWE-347",
+      "source": "cwe",
+      "title": "Improper Verification of Cryptographic Signature",
+      "summary": "The product does not verify or incorrectly verifies a cryptographic signature, allowing forged or modified artifacts to be trusted.",
+      "url": "https://cwe.mitre.org/data/definitions/347.html",
+      "keywords": [
+        "signature verification",
+        "jwt",
+        "cryptography",
+        "forgery",
+        "integrity"
+      ]
+    },
+    {
+      "id": "CWE-352",
+      "source": "cwe",
+      "title": "Cross-Site Request Forgery (CSRF)",
+      "summary": "The product does not verify that a request originated from a trusted source, allowing an attacker to trigger state-changing actions as another user.",
+      "url": "https://cwe.mitre.org/data/definitions/352.html",
+      "keywords": [
+        "csrf",
+        "cross-site request forgery",
+        "state-changing request",
+        "forged request"
+      ]
+    },
+    {
+      "id": "CWE-362",
+      "source": "cwe",
+      "title": "Concurrent Execution using Shared Resource with Improper Synchronization ('Race Condition')",
+      "summary": "The product uses a shared resource concurrently without proper synchronization, allowing race conditions and inconsistent state.",
+      "url": "https://cwe.mitre.org/data/definitions/362.html",
+      "keywords": [
+        "race condition",
+        "concurrency",
+        "toctou",
+        "shared resource"
+      ]
+    },
+    {
+      "id": "CWE-384",
+      "source": "cwe",
+      "title": "Session Fixation",
+      "summary": "The product authenticates a user but does not renew or invalidate the session identifier, allowing an attacker to fix and reuse a known session.",
+      "url": "https://cwe.mitre.org/data/definitions/384.html",
+      "keywords": [
+        "session fixation",
+        "session management",
+        "session id",
+        "authentication"
+      ]
+    },
+    {
+      "id": "CWE-400",
+      "source": "cwe",
+      "title": "Uncontrolled Resource Consumption",
+      "summary": "The product does not properly control the allocation and consumption of limited resources, enabling denial of service through exhaustion.",
+      "url": "https://cwe.mitre.org/data/definitions/400.html",
+      "keywords": [
+        "resource exhaustion",
+        "dos",
+        "denial of service",
+        "uncontrolled consumption"
+      ]
+    },
+    {
+      "id": "CWE-401",
+      "source": "cwe",
+      "title": "Missing Release of Memory after Effective Lifetime",
+      "summary": "The product does not release allocated memory after use, leading to memory exhaustion and denial of service over time.",
+      "url": "https://cwe.mitre.org/data/definitions/401.html",
+      "keywords": [
+        "memory leak",
+        "resource exhaustion",
+        "dos"
+      ]
+    },
+    {
+      "id": "CWE-434",
+      "source": "cwe",
+      "title": "Unrestricted Upload of File with Dangerous Type",
+      "summary": "The product allows upload of files with dangerous types without validation, enabling code execution or server compromise.",
+      "url": "https://cwe.mitre.org/data/definitions/434.html",
+      "keywords": [
+        "file upload",
+        "unrestricted upload",
+        "web shell",
+        "rce",
+        "malicious file"
+      ]
+    },
+    {
+      "id": "CWE-444",
+      "source": "cwe",
+      "title": "Inconsistent Interpretation of HTTP Requests ('HTTP Request/Response Smuggling')",
+      "summary": "The product acts as an HTTP intermediary or server but does not parse requests consistently with other components, enabling smuggling and cache poisoning.",
+      "url": "https://cwe.mitre.org/data/definitions/444.html",
+      "keywords": [
+        "http smuggling",
+        "request smuggling",
+        "response splitting",
+        "desync"
+      ]
+    },
+    {
+      "id": "CWE-476",
+      "source": "cwe",
+      "title": "NULL Pointer Dereference",
+      "summary": "The product dereferences a pointer that is expected to be valid but is NULL, causing crashes or denial of service.",
+      "url": "https://cwe.mitre.org/data/definitions/476.html",
+      "keywords": [
+        "null pointer",
+        "crash",
+        "dos",
+        "memory"
+      ]
+    },
+    {
+      "id": "CWE-502",
+      "source": "cwe",
+      "title": "Deserialization of Untrusted Data",
+      "summary": "The product deserializes untrusted data without sufficient validation, enabling object injection, code execution, or tampering.",
+      "url": "https://cwe.mitre.org/data/definitions/502.html",
+      "keywords": [
+        "deserialization",
+        "insecure deserialization",
+        "serialization",
+        "rce",
+        "object injection"
+      ]
+    },
+    {
+      "id": "CWE-522",
+      "source": "cwe",
+      "title": "Insufficiently Protected Credentials",
+      "summary": "The product transmits or stores credentials without sufficient protection, enabling interception, disclosure, or reuse.",
+      "url": "https://cwe.mitre.org/data/definitions/522.html",
+      "keywords": [
+        "credentials",
+        "password storage",
+        "credential exposure",
+        "secrets"
+      ]
+    },
+    {
+      "id": "CWE-532",
+      "source": "cwe",
+      "title": "Insertion of Sensitive Information into Log File",
+      "summary": "The product logs sensitive information such as credentials, tokens, or personal data, exposing it to unauthorized access.",
+      "url": "https://cwe.mitre.org/data/definitions/532.html",
+      "keywords": [
+        "logging",
+        "sensitive data",
+        "log file",
+        "information disclosure",
+        "secrets in logs"
+      ]
+    },
+    {
+      "id": "CWE-601",
+      "source": "cwe",
+      "title": "URL Redirection to Untrusted Site ('Open Redirect')",
+      "summary": "The product uses a user-controlled redirect target without validation, allowing attackers to redirect victims to untrusted sites.",
+      "url": "https://cwe.mitre.org/data/definitions/601.html",
+      "keywords": [
+        "open redirect",
+        "url redirect",
+        "redirection",
+        "phishing"
+      ]
+    },
+    {
+      "id": "CWE-611",
+      "source": "cwe",
+      "title": "Improper Restriction of XML External Entity Reference",
+      "summary": "The product processes XML input with external entity references enabled, allowing file disclosure, SSRF, or denial of service.",
+      "url": "https://cwe.mitre.org/data/definitions/611.html",
+      "keywords": [
+        "xxe",
+        "xml external entity",
+        "xml",
+        "entity injection",
+        "file disclosure"
+      ]
+    },
+    {
+      "id": "CWE-613",
+      "source": "cwe",
+      "title": "Insufficient Session Expiration",
+      "summary": "The product retains a session beyond its intended lifetime, allowing reuse of stolen or abandoned session identifiers.",
+      "url": "https://cwe.mitre.org/data/definitions/613.html",
+      "keywords": [
+        "session expiration",
+        "session timeout",
+        "session management",
+        "cookie"
+      ]
+    },
+    {
+      "id": "CWE-614",
+      "source": "cwe",
+      "title": "Sensitive Cookie in HTTPS Session Without 'Secure' Attribute",
+      "summary": "The product sets a sensitive cookie over HTTPS without the Secure attribute, allowing transmission over unencrypted channels.",
+      "url": "https://cwe.mitre.org/data/definitions/614.html",
+      "keywords": [
+        "cookie",
+        "secure flag",
+        "session management",
+        "cleartext"
+      ]
+    },
+    {
+      "id": "CWE-639",
+      "source": "cwe",
+      "title": "Authorization Bypass Through User-Controlled Key",
+      "summary": "The product uses a user-controlled key to access a resource without verifying authorization, enabling insecure direct object reference attacks.",
+      "url": "https://cwe.mitre.org/data/definitions/639.html",
+      "keywords": [
+        "idor",
+        "insecure direct object reference",
+        "authorization bypass",
+        "user-controlled key"
+      ]
+    },
+    {
+      "id": "CWE-770",
+      "source": "cwe",
+      "title": "Allocation of Resources Without Limits or Throttling",
+      "summary": "The product allocates resources without limits or throttling, allowing attackers to exhaust capacity and cause denial of service.",
+      "url": "https://cwe.mitre.org/data/definitions/770.html",
+      "keywords": [
+        "resource allocation",
+        "rate limiting",
+        "throttling",
+        "dos"
+      ]
+    },
+    {
+      "id": "CWE-798",
+      "source": "cwe",
+      "title": "Use of Hard-coded Credentials",
+      "summary": "The product contains hard-coded credentials such as passwords or keys, allowing attackers who obtain the code or binary to authenticate.",
+      "url": "https://cwe.mitre.org/data/definitions/798.html",
+      "keywords": [
+        "hard-coded credentials",
+        "default credentials",
+        "secrets",
+        "password"
+      ]
+    },
+    {
+      "id": "CWE-862",
+      "source": "cwe",
+      "title": "Missing Authorization",
+      "summary": "The product does not perform an authorization check when an actor attempts to access a resource or perform an action.",
+      "url": "https://cwe.mitre.org/data/definitions/862.html",
+      "keywords": [
+        "missing authorization",
+        "access control",
+        "authorization bypass",
+        "privilege escalation"
+      ]
+    },
+    {
+      "id": "CWE-863",
+      "source": "cwe",
+      "title": "Incorrect Authorization",
+      "summary": "The product performs an authorization check but does not correctly enforce it, allowing unintended access to resources or actions.",
+      "url": "https://cwe.mitre.org/data/definitions/863.html",
+      "keywords": [
+        "incorrect authorization",
+        "access control",
+        "authorization bypass",
+        "privilege escalation"
+      ]
+    },
+    {
+      "id": "CWE-915",
+      "source": "cwe",
+      "title": "Improperly Controlled Modification of Dynamically-Determined Object Attributes",
+      "summary": "The product allows automatic binding of externally controlled attributes to internal objects, enabling mass assignment and privilege changes.",
+      "url": "https://cwe.mitre.org/data/definitions/915.html",
+      "keywords": [
+        "mass assignment",
+        "object injection",
+        "binding",
+        "privilege escalation"
+      ]
+    },
+    {
+      "id": "CWE-918",
+      "source": "cwe",
+      "title": "Server-Side Request Forgery (SSRF)",
+      "summary": "The product fetches a remote resource using a URL controlled by an attacker without restricting the target, enabling access to internal services or metadata.",
+      "url": "https://cwe.mitre.org/data/definitions/918.html",
+      "keywords": [
+        "ssrf",
+        "server-side request forgery",
+        "url fetch",
+        "metadata",
+        "internal access"
+      ]
+    },
+    {
+      "id": "CWE-943",
+      "source": "cwe",
+      "title": "Improper Neutralization of Special Elements in Data Query Logic",
+      "summary": "The product constructs a data query from externally influenced input without neutralizing special elements, enabling query injection into non-SQL data stores.",
+      "url": "https://cwe.mitre.org/data/definitions/943.html",
+      "keywords": [
+        "nosql injection",
+        "query injection",
+        "ldap injection",
+        "xpath injection",
+        "data query"
+      ]
+    },
+    {
+      "id": "CWE-1004",
+      "source": "cwe",
+      "title": "Sensitive Cookie Without 'HttpOnly' Flag",
+      "summary": "The product sets a sensitive cookie without the HttpOnly flag, allowing client-side scripts to read it.",
+      "url": "https://cwe.mitre.org/data/definitions/1004.html",
+      "keywords": [
+        "cookie",
+        "httponly",
+        "session management",
+        "xss"
+      ]
+    },
+    {
+      "id": "CWE-1021",
+      "source": "cwe",
+      "title": "Improper Restriction of Rendered UI Layers or Frames",
+      "summary": "The product does not restrict how its UI can be embedded in frames, enabling clickjacking and UI redress attacks.",
+      "url": "https://cwe.mitre.org/data/definitions/1021.html",
+      "keywords": [
+        "clickjacking",
+        "iframe",
+        "frame-ancestors",
+        "ui redress"
+      ]
+    },
+    {
+      "id": "CWE-1321",
+      "source": "cwe",
+      "title": "Improperly Controlled Modification of Object Prototype Attributes ('Prototype Pollution')",
+      "summary": "The product allows externally controlled input to modify object prototype attributes, enabling logic manipulation or code execution in JavaScript runtimes.",
+      "url": "https://cwe.mitre.org/data/definitions/1321.html",
+      "keywords": [
+        "prototype pollution",
+        "javascript",
+        "object injection",
+        "npm"
+      ]
+    },
+    {
+      "id": "CWE-1333",
+      "source": "cwe",
+      "title": "Inefficient Regular Expression Complexity",
+      "summary": "The product uses a regular expression with inefficient complexity on untrusted input, allowing resource exhaustion and denial of service.",
+      "url": "https://cwe.mitre.org/data/definitions/1333.html",
+      "keywords": [
+        "redos",
+        "regex dos",
+        "regular expression",
+        "dos",
+        "complexity"
+      ]
+    }
+  ]
+}

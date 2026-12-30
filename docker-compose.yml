@@ -1,0 +1,121 @@
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-imtrex}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?please set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-imtrex}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-imtrex} -d ${POSTGRES_DB:-imtrex}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+    logging: *default-logging
+
+  imtrex-runner:
+    image: ${IMTREX_RUNNER_IMAGE:-ghcr.io/rabbitcybersec/imtrex-runner}:${IMTREX_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile.runner
+    environment:
+      IMTREX_RUNNER_ADDR: ":8790"
+      IMTREX_RUNNER_TOKEN: ${IMTREX_RUNNER_TOKEN:?please set IMTREX_RUNNER_TOKEN in .env}
+      IMTREX_RUNNER_DOCKER_SOCKET: /var/run/docker.sock
+      # Docker-out-of-Docker: set IMTREX_RUNNER_WORKSPACE_ROOT to the absolute host
+      # path of ./data so per-task bind mounts passed to the Docker daemon resolve.
+      IMTREX_RUNNER_WORKSPACE_ROOT: ${IMTREX_RUNNER_WORKSPACE_ROOT:-/app/data}
+      IMTREX_RUNNER_WORKER_IMAGE: ${IMTREX_WORKER_IMAGE:-imtrex-worker:latest}
+      IMTREX_RUNNER_PROXY_IMAGE: ${IMTREX_EGRESS_PROXY_IMAGE:-imtrex-egress-proxy:latest}
+      IMTREX_RUNNER_EGRESS_NETWORK: imtrex-egress-net
+      IMTREX_RUNNER_CAPTURE_NETWORK: imtrex-capture-net
+      IMTREX_CAPTURE_UPSTREAM: ${IMTREX_CAPTURE_UPSTREAM:-}
+      IMTREX_CAPTURE_TOKEN: ${IMTREX_CAPTURE_TOKEN:-}
+      IMTREX_CAPTURE_CA_PATH: ${IMTREX_CAPTURE_CA_PATH:-}
+      IMTREX_TASK_DNS: ${IMTREX_TASK_DNS:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data:${IMTREX_RUNNER_WORKSPACE_ROOT:-/app/data}
+    networks:
+      default: {}
+      imtrex-egress-net: {}
+      imtrex-capture-net: {}
+    restart: unless-stopped
+    logging: *default-logging
+
+  imtrex:
+    image: ${IMTREX_IMAGE:-ghcr.io/rabbitcybersec/imtrex}:${IMTREX_TAG:-latest}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      IMTREX_PG_DSN: postgres://${POSTGRES_USER:-imtrex}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-imtrex}?sslmode=disable
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      IMTREX_LLM_PROVIDER: ${IMTREX_LLM_PROVIDER:-}
+      IMTREX_LLM_MODEL: ${IMTREX_LLM_MODEL:-}
+      IMTREX_LLM_BASE_URL: ${IMTREX_LLM_BASE_URL:-}
+      IMTREX_LLM_PROXY: ${IMTREX_LLM_PROXY:-}
+      IMTREX_JWT_KEY_DIR: /app/keys
+      IMTREX_SECRET_KEY: ${IMTREX_SECRET_KEY:-}
+      IMTREX_SANDBOX: ${IMTREX_SANDBOX:-required}
+      IMTREX_RUNNER_URL: http://imtrex-runner:8790
+      IMTREX_RUNNER_TOKEN: ${IMTREX_RUNNER_TOKEN:?please set IMTREX_RUNNER_TOKEN in .env}
+      IMTREX_EGRESS_AUDIT_DIR: ${IMTREX_EGRESS_AUDIT_DIR:-/app/data/egress}
+      IMTREX_CAPTURE_TOKEN: ${IMTREX_CAPTURE_TOKEN:-}
+    ports:
+      - "${IMTREX_BIND_ADDR:-127.0.0.1}:8787:8787"
+      - "127.0.0.1:8788:8788"
+    volumes:
+      # Bind the data directory (SQLite-era workspace files) to data/ at the project root
+      # so it can be inspected/backed up directly on the host and survives container recreation.
+      - ./data:/app/data
+      # Key material (jwt.key, secret.key) lives outside ./data and survives rebuilds.
+      - ./keys:/app/keys
+      # Mount the project root's skills into the container (shadowing the image's built-in /app/skills);
+      # editing a skill needs no image rebuild, the container reads this copy from the host.
+      - ./skills:/app/skills
+    networks:
+      default: {}
+      imtrex-capture-net: {}
+    restart: unless-stopped
+    logging: *default-logging
+
+  # Build-only images for the Docker sandbox runner: docker compose --profile sandbox-images build
+  imtrex-worker:
+    profiles: ["sandbox-images"]
+    build:
+      context: .
+      dockerfile: Dockerfile.worker
+    image: ${IMTREX_WORKER_IMAGE:-imtrex-worker:latest}
+    restart: "no"
+    logging: *default-logging
+
+  imtrex-egress-proxy:
+    profiles: ["sandbox-images"]
+    build:
+      context: .
+      dockerfile: Dockerfile.egress-proxy
+    image: ${IMTREX_EGRESS_PROXY_IMAGE:-imtrex-egress-proxy:latest}
+    restart: "no"
+    logging: *default-logging
+
+networks:
+  imtrex-egress-net:
+    name: imtrex-egress-net
+    driver: bridge
+  imtrex-capture-net:
+    name: imtrex-capture-net
+    driver: bridge
+    internal: true
+
+volumes:
+  pgdata:

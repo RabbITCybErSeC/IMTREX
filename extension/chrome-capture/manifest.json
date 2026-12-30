@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "IMTREX Capture",
+  "version": "1.0.0",
+  "description": "Authenticated Chrome and Edge traffic capture for IMTREX.",
+  "permissions": [
+    "debugger",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "IMTREX Capture",
+    "default_popup": "popup.html"
+  }
+}

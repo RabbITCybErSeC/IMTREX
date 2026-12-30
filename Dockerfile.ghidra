@@ -1,0 +1,442 @@
+# syntax=docker/dockerfile:1
+#
+# Optional headless Ghidra REST sidecar for IMTREX (opt-in; not part of the
+# default docker-compose.yml). The sidecar never executes uploaded binaries:
+# it only imports them into a headless Ghidra project for static analysis.
+
+FROM eclipse-temurin:21-jre-jammy@sha256:c49679030e6d840bd2ec87f6f0fe4bef44f788db4b80128c2b09f71563aa1a7f
+
+ARG GHIDRA_VERSION=11.4.2
+ARG GHIDRA_ARCHIVE=ghidra_11.4.2_PUBLIC_20250826.zip
+ARG GHIDRA_SHA256=795a02076af16257bd6f3f4736c4fc152ce9ff1f95df35cd47e2adc086e037a6
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    GHIDRA_HOME=/opt/ghidra \
+    GHIDRA_SIDECAR_PORT=8080 \
+    HOME=/home/ghidra \
+    TMPDIR=/tmp
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl python3 unzip \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL --retry 5 --retry-delay 2 \
+         -o /tmp/ghidra.zip \
+         "https://github.com/NationalSecurityAgency/ghidra/releases/download/Ghidra_${GHIDRA_VERSION}_build/${GHIDRA_ARCHIVE}" \
+    && echo "${GHIDRA_SHA256}  /tmp/ghidra.zip" | sha256sum -c - \
+    && mkdir -p /opt/ghidra-unpack \
+    && unzip -q /tmp/ghidra.zip -d /opt/ghidra-unpack \
+    && mkdir -p "${GHIDRA_HOME}" \
+    && mv /opt/ghidra-unpack/ghidra_*/* "${GHIDRA_HOME}/" \
+    && rm -rf /tmp/ghidra.zip /opt/ghidra-unpack \
+    && groupadd --gid 10001 ghidra \
+    && useradd --system --uid 10001 --gid 10001 --home-dir /home/ghidra --create-home --shell /usr/sbin/nologin ghidra \
+    && mkdir -p /work /projects /opt/ghidra-sidecar/scripts \
+    && chown -R ghidra:ghidra /work /projects /opt/ghidra-sidecar /home/ghidra
+
+RUN cat > /opt/ghidra-sidecar/scripts/ImtrexSidecarScript.java <<'JAVA'
+// Headless Ghidra extraction helper for the IMTREX sidecar REST API.
+import ghidra.app.decompiler.DecompInterface;
+import ghidra.app.decompiler.DecompileResults;
+import ghidra.app.script.GhidraScript;
+import ghidra.program.model.listing.Data;
+import ghidra.program.model.listing.DataIterator;
+import ghidra.program.model.listing.Function;
+import ghidra.program.model.listing.FunctionIterator;
+import ghidra.program.model.listing.FunctionManager;
+import ghidra.program.model.symbol.Symbol;
+import ghidra.program.model.symbol.SymbolIterator;
+import ghidra.program.model.symbol.SymbolTable;
+import java.io.FileOutputStream;
+import java.io.OutputStreamWriter;
+import java.io.Writer;
+
+public class ImtrexSidecarScript extends GhidraScript {
+    private static String jsonString(String value) {
+        if (value == null) {
+            return "";
+        }
+        StringBuilder builder = new StringBuilder();
+        for (int index = 0; index < value.length(); index++) {
+            char current = value.charAt(index);
+            if (current == '"' || current == '\\') {
+                builder.append('\\').append(current);
+            } else if (current == '\n') {
+                builder.append("\\n");
+            } else if (current == '\r') {
+                builder.append("\\r");
+            } else if (current == '\t') {
+                builder.append("\\t");
+            } else if (current < 0x20) {
+                builder.append(String.format("\\u%04x", (int) current));
+            } else {
+                builder.append(current);
+            }
+        }
+        return builder.toString();
+    }
+
+    @Override
+    public void run() throws Exception {
+        String[] arguments = getScriptArgs();
+        if (arguments.length < 4) {
+            throw new IllegalArgumentException("usage: mode target limit output");
+        }
+        String mode = arguments[0];
+        String target = arguments[1];
+        int limit = Integer.parseInt(arguments[2]);
+        String outputPath = arguments[3];
+        StringBuilder output = new StringBuilder();
+        FunctionManager functionManager = currentProgram.getFunctionManager();
+        if ("decompile".equals(mode)) {
+            Function selected = null;
+            if (target.startsWith("0x") || target.startsWith("0X")) {
+                selected = functionManager.getFunctionAt(toAddr(target));
+            }
+            if (selected == null) {
+                FunctionIterator functions = functionManager.getFunctions(true);
+                while (functions.hasNext()) {
+                    Function candidate = functions.next();
+                    if (candidate.getName().equals(target)) {
+                        selected = candidate;
+                        break;
+                    }
+                }
+            }
+            if (selected == null) {
+                throw new IllegalArgumentException("function not found: " + target);
+            }
+            DecompInterface decompiler = new DecompInterface();
+            decompiler.openProgram(currentProgram);
+            DecompileResults results = decompiler.decompileFunction(selected, 60, monitor);
+            String code = "";
+            if (results != null && results.getDecompiledFunction() != null) {
+                code = results.getDecompiledFunction().getC();
+            }
+            decompiler.dispose();
+            output.append("{\"function\":\"").append(jsonString(selected.getName()))
+                .append("\",\"address\":\"").append(jsonString(selected.getEntryPoint().toString()))
+                .append("\",\"signature\":\"").append(jsonString(selected.getSignature().toString()))
+                .append("\",\"code\":\"").append(jsonString(code)).append("\"}");
+        } else if ("strings".equals(mode)) {
+            output.append("{\"strings\":[");
+            DataIterator dataIterator = currentProgram.getListing().getDefinedData(true);
+            int count = 0;
+            while (dataIterator.hasNext() && count < limit) {
+                Data data = dataIterator.next();
+                Object value = data.getValue();
+                if (!(value instanceof String)) {
+                    continue;
+                }
+                if (count > 0) {
+                    output.append(',');
+                }
+                output.append('"').append(jsonString((String) value)).append('"');
+                count++;
+            }
+            output.append("]}");
+        } else if ("imports".equals(mode)) {
+            output.append("{\"imports\":[");
+            SymbolTable symbolTable = currentProgram.getSymbolTable();
+            SymbolIterator symbols = symbolTable.getExternalSymbols();
+            int count = 0;
+            while (symbols.hasNext() && count < limit) {
+                Symbol symbol = symbols.next();
+                String library = symbol.getParentNamespace() == null ? "" : symbol.getParentNamespace().getName();
+                String address = symbol.getAddress() == null ? "" : symbol.getAddress().toString();
+                if (count > 0) {
+                    output.append(',');
+                }
+                output.append("{\"name\":\"").append(jsonString(symbol.getName()))
+                    .append("\",\"library\":\"").append(jsonString(library))
+                    .append("\",\"address\":\"").append(jsonString(address)).append("\"}");
+                count++;
+            }
+            output.append("]}");
+        } else if ("functions".equals(mode)) {
+            output.append("{\"functions\":[");
+            FunctionIterator functions = functionManager.getFunctions(true);
+            int count = 0;
+            while (functions.hasNext() && count < limit) {
+                Function function = functions.next();
+                if (count > 0) {
+                    output.append(',');
+                }
+                output.append("{\"name\":\"").append(jsonString(function.getName()))
+                    .append("\",\"address\":\"").append(jsonString(function.getEntryPoint().toString())).append("\"}");
+                count++;
+            }
+            output.append("]}");
+        } else {
+            throw new IllegalArgumentException("unknown mode: " + mode);
+        }
+        try (Writer writer = new OutputStreamWriter(new FileOutputStream(outputPath), "UTF-8")) {
+            writer.write(output.toString());
+        }
+    }
+}
+JAVA
+RUN chmod 0444 /opt/ghidra-sidecar/scripts/ImtrexSidecarScript.java \
+    && chown -R ghidra:ghidra /opt/ghidra-sidecar
+
+RUN cat > /opt/ghidra-sidecar/server.py <<'PY'
+#!/usr/bin/env python3
+"""Minimal headless Ghidra REST sidecar for the optional IMTREX integration."""
+import cgi
+import hashlib
+import hmac
+import json
+import os
+import subprocess
+import threading
+import uuid
+import http.server
+
+GHIDRA_HOME = os.environ.get("GHIDRA_HOME", "/opt/ghidra")
+PORT = int(os.environ.get("GHIDRA_SIDECAR_PORT", "8080"))
+API_TOKEN = os.environ.get("IMTREX_GHIDRA_API_TOKEN", "").strip()
+MAX_UPLOAD_BYTES = 64 << 20
+SCRIPT_PATH = "/opt/ghidra-sidecar/scripts"
+SCRIPT_NAME = "ImtrexSidecarScript.java"
+PROJECT_ROOT = "/projects"
+WORK_ROOT = "/work"
+
+BINARIES = {}
+BINARIES_LOCK = threading.Lock()
+
+
+def run_analyze(binary_id, project_dir, binary_path):
+    try:
+        result = subprocess.run(
+            [os.path.join(GHIDRA_HOME, "support", "analyzeHeadless"), project_dir, "project", "-import", binary_path, "-overwrite"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=900,
+        )
+        with BINARIES_LOCK:
+            state = BINARIES.get(binary_id)
+            if state is None:
+                return
+            if result.returncode == 0:
+                state["status"] = "completed"
+                state["message"] = ""
+            else:
+                state["status"] = "failed"
+                state["message"] = (result.stdout or "analysisHeadless failed")[-1000:]
+    except Exception as error:
+        with BINARIES_LOCK:
+            state = BINARIES.get(binary_id)
+            if state is not None:
+                state["status"] = "failed"
+                state["message"] = str(error)
+
+
+def run_extraction(binary_id, mode, target, limit):
+    with BINARIES_LOCK:
+        state = BINARIES.get(binary_id)
+    if state is None:
+        raise KeyError("unknown binary")
+    if state["status"] != "completed":
+        raise RuntimeError("binary analysis is not complete")
+    output_path = os.path.join(WORK_ROOT, binary_id, "extract-%s.json" % uuid.uuid4().hex)
+    command = [
+        os.path.join(GHIDRA_HOME, "support", "analyzeHeadless"),
+        state["project_dir"],
+        "project",
+        "-process",
+        state["program_name"],
+        "-noanalysis",
+        "-scriptPath",
+        SCRIPT_PATH,
+        "-postScript",
+        SCRIPT_NAME,
+        mode,
+        str(target),
+        str(limit),
+        output_path,
+    ]
+    result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=180)
+    if result.returncode != 0 or not os.path.isfile(output_path):
+        raise RuntimeError((result.stdout or "Ghidra extraction failed")[-1000:])
+    with open(output_path, "r", encoding="utf-8") as handle:
+        payload = json.load(handle)
+    try:
+        os.remove(output_path)
+    except OSError:
+        pass
+    return payload
+
+
+class SidecarHandler(http.server.BaseHTTPRequestHandler):
+    server_version = "imtrex-ghidra-sidecar/1"
+
+    def log_message(self, format, *args):
+        return
+
+    def send_json(self, status, payload):
+        encoded = json.dumps(payload, ensure_ascii=True).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(encoded)))
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def authorized(self):
+        if not API_TOKEN:
+            return True
+        header = self.headers.get("Authorization", "")
+        return hmac.compare_digest(header, "Bearer " + API_TOKEN)
+
+    def read_json(self):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length < 0 or length > (1 << 20):
+            raise ValueError("request body is too large")
+        raw = self.rfile.read(length) if length else b"{}"
+        payload = json.loads(raw.decode("utf-8"))
+        if not isinstance(payload, dict):
+            raise ValueError("request body must be a JSON object")
+        return payload
+
+    def do_GET(self):
+        if self.path == "/health":
+            self.send_json(200, {"status": "ok"})
+            return
+        if not self.authorized():
+            self.send_json(401, {"error": "unauthorized"})
+            return
+        prefix = "/api/v1/binaries/"
+        if self.path.startswith(prefix) and self.path.endswith("/analysis"):
+            binary_id = self.path[len(prefix):-len("/analysis")]
+            with BINARIES_LOCK:
+                state = BINARIES.get(binary_id)
+                if state is None:
+                    self.send_json(404, {"error": "unknown binary"})
+                    return
+                self.send_json(200, {"binary_id": binary_id, "status": state["status"], "message": state["message"]})
+            return
+        self.send_json(404, {"error": "not found"})
+
+    def do_POST(self):
+        if not self.authorized():
+            self.send_json(401, {"error": "unauthorized"})
+            return
+        try:
+            if self.path == "/api/v1/upload":
+                self.handle_upload()
+            elif self.path == "/api/v1/analyze":
+                self.handle_analyze()
+            elif self.path == "/api/v1/decompile":
+                self.handle_extraction("decompile", "function", 1)
+            elif self.path == "/api/v1/strings":
+                self.handle_extraction("strings", "min_length", 200)
+            elif self.path == "/api/v1/imports":
+                self.handle_extraction("imports", None, 500)
+            elif self.path == "/api/v1/functions":
+                self.handle_extraction("functions", None, 500)
+            else:
+                self.send_json(404, {"error": "not found"})
+        except Exception as error:
+            self.send_json(400, {"error": str(error)})
+
+    def handle_upload(self):
+        length = int(self.headers.get("Content-Length", "0") or "0")
+        if length <= 0 or length > MAX_UPLOAD_BYTES + (1 << 20):
+            self.send_json(413, {"error": "upload is too large or empty"})
+            return
+        form = cgi.FieldStorage(
+            fp=self.rfile,
+            headers=self.headers,
+            environ={"REQUEST_METHOD": "POST", "CONTENT_TYPE": self.headers.get("Content-Type", "")},
+        )
+        if "file" not in form or not getattr(form["file"], "filename", ""):
+            self.send_json(400, {"error": "multipart field 'file' is required"})
+            return
+        filename = os.path.basename(form["file"].filename.replace("\\", "/"))
+        if not filename or filename in (".", ".."):
+            self.send_json(400, {"error": "invalid filename"})
+            return
+        data = form["file"].file.read(MAX_UPLOAD_BYTES + 1)
+        if len(data) > MAX_UPLOAD_BYTES:
+            self.send_json(413, {"error": "upload is too large"})
+            return
+        binary_id = uuid.uuid4().hex
+        binary_dir = os.path.join(WORK_ROOT, binary_id)
+        project_dir = os.path.join(PROJECT_ROOT, binary_id)
+        os.makedirs(binary_dir, exist_ok=True)
+        os.makedirs(project_dir, exist_ok=True)
+        binary_path = os.path.join(binary_dir, filename)
+        with open(binary_path, "wb") as handle:
+            handle.write(data)
+        digest = hashlib.sha256(data).hexdigest()
+        with BINARIES_LOCK:
+            BINARIES[binary_id] = {
+                "name": filename,
+                "path": binary_path,
+                "project_dir": project_dir,
+                "program_name": filename,
+                "status": "uploaded",
+                "message": "",
+            }
+        self.send_json(200, {"binary_id": binary_id, "name": filename, "sha256": digest, "size": len(data), "status": "uploaded"})
+
+    def handle_analyze(self):
+        payload = self.read_json()
+        binary_id = str(payload.get("binary_id", "")).strip()
+        with BINARIES_LOCK:
+            state = BINARIES.get(binary_id)
+            if state is None:
+                self.send_json(404, {"error": "unknown binary"})
+                return
+            if state["status"] not in ("queued", "running", "completed"):
+                state["status"] = "running"
+                thread = threading.Thread(
+                    target=run_analyze,
+                    args=(binary_id, state["project_dir"], state["path"]),
+                    daemon=True,
+                )
+                thread.start()
+            response = {"binary_id": binary_id, "status": state["status"], "message": state["message"]}
+        self.send_json(200, response)
+
+    def handle_extraction(self, mode, target_key, default_limit):
+        payload = self.read_json()
+        binary_id = str(payload.get("binary_id", "")).strip()
+        target = str(payload.get(target_key, "") if target_key else "")
+        if mode == "decompile":
+            target = str(payload.get("function", "")).strip()
+            if not target:
+                self.send_json(400, {"error": "function is required"})
+                return
+        limit = payload.get("limit", default_limit)
+        try:
+            limit = max(1, min(int(limit), 5000))
+        except (TypeError, ValueError):
+            limit = default_limit
+        try:
+            result = run_extraction(binary_id, mode, target, limit)
+        except KeyError:
+            self.send_json(404, {"error": "unknown binary"})
+            return
+        except Exception as error:
+            self.send_json(502, {"error": str(error)})
+            return
+        result["binary_id"] = binary_id
+        self.send_json(200, result)
+
+
+def main():
+    os.makedirs(WORK_ROOT, exist_ok=True)
+    os.makedirs(PROJECT_ROOT, exist_ok=True)
+    server = http.server.ThreadingHTTPServer(("0.0.0.0", PORT), SidecarHandler)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
+PY
+RUN chmod 0555 /opt/ghidra-sidecar/server.py \
+    && chown -R ghidra:ghidra /opt/ghidra-sidecar
+
+USER 10001:10001
+EXPOSE 8080
+ENTRYPOINT ["python3", "/opt/ghidra-sidecar/server.py"]

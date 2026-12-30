@@ -1,0 +1,45 @@
+# Opt-in egress-guard overlay. Always combine it with the base compose file so
+# build contexts and default networks resolve from the project root:
+#
+#   go build -o bin/imtrex-scope-export ./cmd/imtrex-scope-export
+#   bin/imtrex-scope-export -input scope.json -output egress-guard/allowlist.json
+#   docker compose -f docker-compose.yml -f egress-guard/docker-compose.egress-guard.yml up -d --build
+#
+# The base docker-compose.yml stays untouched and does not require the guard.
+# The guard reuses the sandbox egress proxy image and fails closed when the
+# policy file is missing or invalid.
+x-egress-guard-logging: &egress-guard-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  egress-guard:
+    image: ${IMTREX_EGRESS_GUARD_IMAGE:-imtrex-egress-guard:local}
+    build:
+      context: .
+      dockerfile: Dockerfile.egress-proxy
+    environment:
+      IMTREX_EGRESS_HTTP_ADDR: ":3128"
+      IMTREX_EGRESS_SOCKS5_ADDR: ":1080"
+      IMTREX_EGRESS_BACKLEG_ADDR: ":3129"
+      IMTREX_EGRESS_POLICY_FILE: /etc/imtrex/egress-guard/allowlist.json
+      IMTREX_EGRESS_AUDIT_PATH: /var/lib/imtrex/egress-guard/egress.jsonl
+      IMTREX_NEVER_CIDRS: ${IMTREX_EGRESS_GUARD_NEVER_CIDRS:-}
+    volumes:
+      - ${IMTREX_EGRESS_GUARD_POLICY_FILE:-./egress-guard/allowlist.json}:/etc/imtrex/egress-guard/allowlist.json:ro
+      - egress-guard-audit:/var/lib/imtrex
+    ports:
+      - "127.0.0.1:${IMTREX_EGRESS_GUARD_HTTP_PORT:-3128}:3128"
+      - "127.0.0.1:${IMTREX_EGRESS_GUARD_SOCKS5_PORT:-1080}:1080"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    logging: *egress-guard-logging
+
+volumes:
+  egress-guard-audit:

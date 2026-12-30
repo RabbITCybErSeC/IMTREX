@@ -1,0 +1,874 @@
+{
+  "id": "attack",
+  "name": "MITRE ATT&CK Enterprise",
+  "upstream_url": "https://attack.mitre.org/",
+  "license": "MITRE ATT&CK Terms of Use",
+  "license_url": "https://attack.mitre.org/resources/legal-and-branding/terms-of-use/",
+  "retrieved": "2026-12-19",
+  "entries": [
+    {
+      "id": "T1595",
+      "source": "attack",
+      "title": "Active Scanning",
+      "summary": "Adversaries probe victim infrastructure with network, vulnerability, and application scans to discover hosts, services, and exploitable weaknesses.",
+      "url": "https://attack.mitre.org/techniques/T1595/",
+      "keywords": [
+        "reconnaissance",
+        "scanning",
+        "port scan",
+        "vulnerability scan",
+        "nmap",
+        "nuclei"
+      ]
+    },
+    {
+      "id": "T1592",
+      "source": "attack",
+      "title": "Gather Victim Host Information",
+      "summary": "Adversaries collect details about victim hosts such as hardware, software, firmware, and client configurations to plan later access or exploitation.",
+      "url": "https://attack.mitre.org/techniques/T1592/",
+      "keywords": [
+        "reconnaissance",
+        "host enumeration",
+        "fingerprinting",
+        "version detection"
+      ]
+    },
+    {
+      "id": "T1590",
+      "source": "attack",
+      "title": "Gather Victim Network Information",
+      "summary": "Adversaries gather network topology, domain, IP, and security configuration details to identify targets and shape follow-on access paths.",
+      "url": "https://attack.mitre.org/techniques/T1590/",
+      "keywords": [
+        "reconnaissance",
+        "network enumeration",
+        "dns",
+        "subdomain",
+        "ip ranges"
+      ]
+    },
+    {
+      "id": "T1591",
+      "source": "attack",
+      "title": "Gather Victim Org Information",
+      "summary": "Adversaries research an organization's business relationships, physical locations, roles, and employee details to support targeting and social engineering.",
+      "url": "https://attack.mitre.org/techniques/T1591/",
+      "keywords": [
+        "reconnaissance",
+        "osint",
+        "organization",
+        "employees",
+        "business relationships"
+      ]
+    },
+    {
+      "id": "T1598",
+      "source": "attack",
+      "title": "Phishing for Information",
+      "summary": "Adversaries send deceptive messages to elicit information such as credentials, multi-factor codes, or internal details without necessarily delivering malware.",
+      "url": "https://attack.mitre.org/techniques/T1598/",
+      "keywords": [
+        "reconnaissance",
+        "phishing",
+        "social engineering",
+        "credential harvesting"
+      ]
+    },
+    {
+      "id": "T1583",
+      "source": "attack",
+      "title": "Acquire Infrastructure",
+      "summary": "Adversaries procure or lease infrastructure such as domains, servers, cloud accounts, or proxy services to support operations and evade attribution.",
+      "url": "https://attack.mitre.org/techniques/T1583/",
+      "keywords": [
+        "resource development",
+        "infrastructure",
+        "domains",
+        "cloud",
+        "c2"
+      ]
+    },
+    {
+      "id": "T1608",
+      "source": "attack",
+      "title": "Stage Capabilities",
+      "summary": "Adversaries upload or install tools, malware, and resources on infrastructure they control so victims can retrieve them during an operation.",
+      "url": "https://attack.mitre.org/techniques/T1608/",
+      "keywords": [
+        "resource development",
+        "staging",
+        "malware hosting",
+        "watering hole"
+      ]
+    },
+    {
+      "id": "T1190",
+      "source": "attack",
+      "title": "Exploit Public-Facing Application",
+      "summary": "Adversaries exploit weaknesses in internet-facing applications, services, or appliances, such as SQL injection, SSRF, deserialization, or remote code execution, to gain initial access.",
+      "url": "https://attack.mitre.org/techniques/T1190/",
+      "keywords": [
+        "initial access",
+        "web",
+        "sql injection",
+        "sqli",
+        "ssrf",
+        "rce",
+        "remote code execution",
+        "deserialization",
+        "public-facing"
+      ]
+    },
+    {
+      "id": "T1078",
+      "source": "attack",
+      "title": "Valid Accounts",
+      "summary": "Adversaries use legitimate credentials, including default, local, domain, or cloud accounts, to access systems and blend in with normal activity.",
+      "url": "https://attack.mitre.org/techniques/T1078/",
+      "keywords": [
+        "initial access",
+        "credentials",
+        "default credentials",
+        "account takeover",
+        "persistence"
+      ]
+    },
+    {
+      "id": "T1133",
+      "source": "attack",
+      "title": "External Remote Services",
+      "summary": "Adversaries leverage internet-facing remote services such as VPN, RDP, SSH, or remote management portals with valid accounts to enter a network.",
+      "url": "https://attack.mitre.org/techniques/T1133/",
+      "keywords": [
+        "initial access",
+        "vpn",
+        "rdp",
+        "ssh",
+        "remote access",
+        "persistence"
+      ]
+    },
+    {
+      "id": "T1566",
+      "source": "attack",
+      "title": "Phishing",
+      "summary": "Adversaries send fraudulent messages with malicious attachments or links to trick users into opening content, running code, or disclosing credentials.",
+      "url": "https://attack.mitre.org/techniques/T1566/",
+      "keywords": [
+        "initial access",
+        "phishing",
+        "email",
+        "social engineering",
+        "malicious attachment"
+      ]
+    },
+    {
+      "id": "T1195",
+      "source": "attack",
+      "title": "Supply Chain Compromise",
+      "summary": "Adversaries manipulate products or delivery mechanisms such as software dependencies, update channels, or hardware before they reach the victim.",
+      "url": "https://attack.mitre.org/techniques/T1195/",
+      "keywords": [
+        "initial access",
+        "supply chain",
+        "dependency",
+        "third-party",
+        "compromised update"
+      ]
+    },
+    {
+      "id": "T1199",
+      "source": "attack",
+      "title": "Trusted Relationship",
+      "summary": "Adversaries use access established through a trusted third party such as a managed service provider, partner, or contractor to enter victim systems.",
+      "url": "https://attack.mitre.org/techniques/T1199/",
+      "keywords": [
+        "initial access",
+        "trusted relationship",
+        "third-party",
+        "msp",
+        "partner access"
+      ]
+    },
+    {
+      "id": "T1059",
+      "source": "attack",
+      "title": "Command and Scripting Interpreter",
+      "summary": "Adversaries execute commands and scripts through interpreters such as PowerShell, Bash, Python, or JavaScript to run actions on a host.",
+      "url": "https://attack.mitre.org/techniques/T1059/",
+      "keywords": [
+        "execution",
+        "shell",
+        "powershell",
+        "bash",
+        "python",
+        "scripting",
+        "command"
+      ]
+    },
+    {
+      "id": "T1203",
+      "source": "attack",
+      "title": "Exploitation for Client Execution",
+      "summary": "Adversaries exploit vulnerabilities in client software such as browsers, plugins, or document readers to execute code when a user opens crafted content.",
+      "url": "https://attack.mitre.org/techniques/T1203/",
+      "keywords": [
+        "execution",
+        "client-side",
+        "browser exploit",
+        "document exploit",
+        "memory corruption"
+      ]
+    },
+    {
+      "id": "T1047",
+      "source": "attack",
+      "title": "Windows Management Instrumentation",
+      "summary": "Adversaries abuse Windows Management Instrumentation (WMI) to execute commands, run scripts, and move laterally using built-in administrative interfaces.",
+      "url": "https://attack.mitre.org/techniques/T1047/",
+      "keywords": [
+        "execution",
+        "wmi",
+        "windows",
+        "lateral movement",
+        "living off the land"
+      ]
+    },
+    {
+      "id": "T1204",
+      "source": "attack",
+      "title": "User Execution",
+      "summary": "Adversaries rely on a user to execute malicious code by opening a file, clicking a link, or launching a trojanized application.",
+      "url": "https://attack.mitre.org/techniques/T1204/",
+      "keywords": [
+        "execution",
+        "user interaction",
+        "malicious file",
+        "social engineering"
+      ]
+    },
+    {
+      "id": "T1505",
+      "source": "attack",
+      "title": "Server Software Component",
+      "summary": "Adversaries abuse server software components such as web shells, extensions, or database components to establish persistence and execute commands.",
+      "url": "https://attack.mitre.org/techniques/T1505/",
+      "keywords": [
+        "persistence",
+        "server",
+        "web shell",
+        "extension",
+        "backdoor"
+      ]
+    },
+    {
+      "id": "T1505.003",
+      "source": "attack",
+      "title": "Web Shell",
+      "summary": "Adversaries place a web shell on a compromised server to execute commands, transfer files, and maintain access through HTTP requests.",
+      "url": "https://attack.mitre.org/techniques/T1505/003/",
+      "keywords": [
+        "persistence",
+        "web shell",
+        "webshell",
+        "web",
+        "rce",
+        "backdoor",
+        "upload"
+      ]
+    },
+    {
+      "id": "T1098",
+      "source": "attack",
+      "title": "Account Manipulation",
+      "summary": "Adversaries modify accounts and credentials, such as adding credentials, changing permissions, or enabling accounts, to maintain and elevate access.",
+      "url": "https://attack.mitre.org/techniques/T1098/",
+      "keywords": [
+        "persistence",
+        "account",
+        "credential",
+        "permissions",
+        "privilege escalation"
+      ]
+    },
+    {
+      "id": "T1136",
+      "source": "attack",
+      "title": "Create Account",
+      "summary": "Adversaries create local, domain, or cloud accounts to maintain persistent access and evade detection by blending in with legitimate users.",
+      "url": "https://attack.mitre.org/techniques/T1136/",
+      "keywords": [
+        "persistence",
+        "account creation",
+        "backdoor account",
+        "local account"
+      ]
+    },
+    {
+      "id": "T1543",
+      "source": "attack",
+      "title": "Create or Modify System Process",
+      "summary": "Adversaries create or modify system processes and services so malicious code runs automatically at startup or system events.",
+      "url": "https://attack.mitre.org/techniques/T1543/",
+      "keywords": [
+        "persistence",
+        "privilege escalation",
+        "service",
+        "daemon",
+        "systemd"
+      ]
+    },
+    {
+      "id": "T1547",
+      "source": "attack",
+      "title": "Boot or Logon Autostart Execution",
+      "summary": "Adversaries configure autostart mechanisms such as registry keys, startup folders, or login scripts to execute code at boot or logon.",
+      "url": "https://attack.mitre.org/techniques/T1547/",
+      "keywords": [
+        "persistence",
+        "privilege escalation",
+        "autostart",
+        "registry run key",
+        "startup"
+      ]
+    },
+    {
+      "id": "T1068",
+      "source": "attack",
+      "title": "Exploitation for Privilege Escalation",
+      "summary": "Adversaries exploit software vulnerabilities in the operating system or applications to elevate privileges from a lower-privileged process or user.",
+      "url": "https://attack.mitre.org/techniques/T1068/",
+      "keywords": [
+        "privilege escalation",
+        "local privilege escalation",
+        "kernel exploit",
+        "vulnerability"
+      ]
+    },
+    {
+      "id": "T1548",
+      "source": "attack",
+      "title": "Abuse Elevation Control Mechanism",
+      "summary": "Adversaries bypass or abuse elevation controls such as UAC, sudo, setuid binaries, or authorization prompts to gain higher privileges.",
+      "url": "https://attack.mitre.org/techniques/T1548/",
+      "keywords": [
+        "privilege escalation",
+        "uac bypass",
+        "sudo",
+        "setuid",
+        "elevation"
+      ]
+    },
+    {
+      "id": "T1562",
+      "source": "attack",
+      "title": "Impair Defenses",
+      "summary": "Adversaries disable, weaken, or tamper with security controls such as antivirus, logging, firewalls, or monitoring to avoid detection.",
+      "url": "https://attack.mitre.org/techniques/T1562/",
+      "keywords": [
+        "defense evasion",
+        "antivirus",
+        "edr",
+        "logging",
+        "disable security"
+      ]
+    },
+    {
+      "id": "T1070",
+      "source": "attack",
+      "title": "Indicator Removal",
+      "summary": "Adversaries erase evidence such as logs, command history, files, or network artifacts to complicate incident response and forensic analysis.",
+      "url": "https://attack.mitre.org/techniques/T1070/",
+      "keywords": [
+        "defense evasion",
+        "log clearing",
+        "anti-forensics",
+        "history",
+        "file deletion"
+      ]
+    },
+    {
+      "id": "T1036",
+      "source": "attack",
+      "title": "Masquerading",
+      "summary": "Adversaries manipulate names, paths, signatures, or metadata so malicious files and processes appear legitimate or benign.",
+      "url": "https://attack.mitre.org/techniques/T1036/",
+      "keywords": [
+        "defense evasion",
+        "renaming",
+        "disguise",
+        "fake extension",
+        "signature"
+      ]
+    },
+    {
+      "id": "T1027",
+      "source": "attack",
+      "title": "Obfuscated Files or Information",
+      "summary": "Adversaries encode, encrypt, pack, or otherwise obfuscate files and payloads to hide content from defenders and evade detection.",
+      "url": "https://attack.mitre.org/techniques/T1027/",
+      "keywords": [
+        "defense evasion",
+        "obfuscation",
+        "encoding",
+        "encryption",
+        "packing"
+      ]
+    },
+    {
+      "id": "T1055",
+      "source": "attack",
+      "title": "Process Injection",
+      "summary": "Adversaries inject malicious code into another process to run under its identity, evade defenses, and access its memory or privileges.",
+      "url": "https://attack.mitre.org/techniques/T1055/",
+      "keywords": [
+        "defense evasion",
+        "privilege escalation",
+        "process injection",
+        "dll injection"
+      ]
+    },
+    {
+      "id": "T1218",
+      "source": "attack",
+      "title": "System Binary Proxy Execution",
+      "summary": "Adversaries abuse trusted signed system binaries to proxy execution of malicious behavior while bypassing defensive controls.",
+      "url": "https://attack.mitre.org/techniques/T1218/",
+      "keywords": [
+        "defense evasion",
+        "living off the land",
+        "lolbin",
+        "signed binary",
+        "proxy execution"
+      ]
+    },
+    {
+      "id": "T1110",
+      "source": "attack",
+      "title": "Brute Force",
+      "summary": "Adversaries guess credentials through password guessing, credential stuffing, or spraying to gain account access.",
+      "url": "https://attack.mitre.org/techniques/T1110/",
+      "keywords": [
+        "credential access",
+        "password brute force",
+        "credential stuffing",
+        "password spraying"
+      ]
+    },
+    {
+      "id": "T1003",
+      "source": "attack",
+      "title": "OS Credential Dumping",
+      "summary": "Adversaries extract credential material such as hashes, tickets, or plaintext passwords from operating system memory and stores.",
+      "url": "https://attack.mitre.org/techniques/T1003/",
+      "keywords": [
+        "credential access",
+        "password dump",
+        "sam",
+        "lsass",
+        "ntds",
+        "mimikatz"
+      ]
+    },
+    {
+      "id": "T1552",
+      "source": "attack",
+      "title": "Unsecured Credentials",
+      "summary": "Adversaries search files, environment variables, configuration, repositories, and command history for exposed credentials.",
+      "url": "https://attack.mitre.org/techniques/T1552/",
+      "keywords": [
+        "credential access",
+        "hardcoded credentials",
+        "secrets",
+        "config files",
+        "env"
+      ]
+    },
+    {
+      "id": "T1555",
+      "source": "attack",
+      "title": "Credentials from Password Stores",
+      "summary": "Adversaries obtain credentials from password managers, browsers, or system keychains and credential vaults.",
+      "url": "https://attack.mitre.org/techniques/T1555/",
+      "keywords": [
+        "credential access",
+        "password manager",
+        "browser credentials",
+        "keychain"
+      ]
+    },
+    {
+      "id": "T1558",
+      "source": "attack",
+      "title": "Steal or Forge Kerberos Tickets",
+      "summary": "Adversaries steal or forge Kerberos tickets, such as TGT or service tickets, to authenticate and move laterally in Active Directory environments.",
+      "url": "https://attack.mitre.org/techniques/T1558/",
+      "keywords": [
+        "credential access",
+        "kerberos",
+        "kerberoasting",
+        "golden ticket",
+        "active directory"
+      ]
+    },
+    {
+      "id": "T1040",
+      "source": "attack",
+      "title": "Network Sniffing",
+      "summary": "Adversaries capture network traffic to collect credentials, session tokens, and sensitive data traversing the network.",
+      "url": "https://attack.mitre.org/techniques/T1040/",
+      "keywords": [
+        "credential access",
+        "discovery",
+        "sniffing",
+        "packet capture",
+        "tcpdump",
+        "mitm"
+      ]
+    },
+    {
+      "id": "T1046",
+      "source": "attack",
+      "title": "Network Service Discovery",
+      "summary": "Adversaries enumerate network services and open ports to identify reachable hosts and potential attack surface.",
+      "url": "https://attack.mitre.org/techniques/T1046/",
+      "keywords": [
+        "discovery",
+        "port scanning",
+        "service enumeration",
+        "nmap",
+        "network scan"
+      ]
+    },
+    {
+      "id": "T1087",
+      "source": "attack",
+      "title": "Account Discovery",
+      "summary": "Adversaries enumerate local, domain, or cloud accounts and groups to identify targets for credential access and lateral movement.",
+      "url": "https://attack.mitre.org/techniques/T1087/",
+      "keywords": [
+        "discovery",
+        "account enumeration",
+        "users",
+        "groups",
+        "active directory"
+      ]
+    },
+    {
+      "id": "T1082",
+      "source": "attack",
+      "title": "System Information Discovery",
+      "summary": "Adversaries collect operating system, hardware, and host details to understand the environment and select follow-on actions.",
+      "url": "https://attack.mitre.org/techniques/T1082/",
+      "keywords": [
+        "discovery",
+        "system info",
+        "os enumeration",
+        "host reconnaissance"
+      ]
+    },
+    {
+      "id": "T1083",
+      "source": "attack",
+      "title": "File and Directory Discovery",
+      "summary": "Adversaries enumerate files, directories, and permissions to locate sensitive data, configuration, and execution opportunities.",
+      "url": "https://attack.mitre.org/techniques/T1083/",
+      "keywords": [
+        "discovery",
+        "file enumeration",
+        "directory listing",
+        "filesystem"
+      ]
+    },
+    {
+      "id": "T1057",
+      "source": "attack",
+      "title": "Process Discovery",
+      "summary": "Adversaries enumerate running processes to identify security tools, privileged services, and targets for injection or termination.",
+      "url": "https://attack.mitre.org/techniques/T1057/",
+      "keywords": [
+        "discovery",
+        "process listing",
+        "tasklist",
+        "ps"
+      ]
+    },
+    {
+      "id": "T1018",
+      "source": "attack",
+      "title": "Remote System Discovery",
+      "summary": "Adversaries identify other systems on a network through discovery protocols, scans, and shared resources to plan lateral movement.",
+      "url": "https://attack.mitre.org/techniques/T1018/",
+      "keywords": [
+        "discovery",
+        "host discovery",
+        "network mapping",
+        "lateral movement"
+      ]
+    },
+    {
+      "id": "T1021",
+      "source": "attack",
+      "title": "Remote Services",
+      "summary": "Adversaries log into remote services such as SSH, RDP, SMB, WinRM, or VNC using valid accounts to move laterally and execute actions.",
+      "url": "https://attack.mitre.org/techniques/T1021/",
+      "keywords": [
+        "lateral movement",
+        "ssh",
+        "rdp",
+        "smb",
+        "winrm",
+        "remote login"
+      ]
+    },
+    {
+      "id": "T1210",
+      "source": "attack",
+      "title": "Exploitation of Remote Services",
+      "summary": "Adversaries exploit vulnerabilities in remote services and network-exposed applications to move laterally across systems.",
+      "url": "https://attack.mitre.org/techniques/T1210/",
+      "keywords": [
+        "lateral movement",
+        "remote exploit",
+        "smb",
+        "service exploitation",
+        "pivot"
+      ]
+    },
+    {
+      "id": "T1550",
+      "source": "attack",
+      "title": "Use Alternate Authentication Material",
+      "summary": "Adversaries use stolen tokens, hashes, tickets, or certificates instead of passwords to authenticate and access resources.",
+      "url": "https://attack.mitre.org/techniques/T1550/",
+      "keywords": [
+        "lateral movement",
+        "defense evasion",
+        "pass the hash",
+        "token theft",
+        "kerberos"
+      ]
+    },
+    {
+      "id": "T1556",
+      "source": "attack",
+      "title": "Modify Authentication Process",
+      "summary": "Adversaries alter authentication components, plugins, or configuration to bypass controls and maintain persistent access to accounts.",
+      "url": "https://attack.mitre.org/techniques/T1556/",
+      "keywords": [
+        "credential access",
+        "persistence",
+        "defense evasion",
+        "auth bypass",
+        "backdoor login"
+      ]
+    },
+    {
+      "id": "T1005",
+      "source": "attack",
+      "title": "Data from Local System",
+      "summary": "Adversaries search local system sources such as files, databases, and configuration to collect information of interest.",
+      "url": "https://attack.mitre.org/techniques/T1005/",
+      "keywords": [
+        "collection",
+        "data collection",
+        "local files",
+        "sensitive data"
+      ]
+    },
+    {
+      "id": "T1115",
+      "source": "attack",
+      "title": "Clipboard Data",
+      "summary": "Adversaries collect data copied to the clipboard, such as usernames, passwords, or sensitive text, from compromised systems.",
+      "url": "https://attack.mitre.org/techniques/T1115/",
+      "keywords": [
+        "collection",
+        "clipboard",
+        "credential access",
+        "session"
+      ]
+    },
+    {
+      "id": "T1071",
+      "source": "attack",
+      "title": "Application Layer Protocol",
+      "summary": "Adversaries communicate with command and control infrastructure using standard application layer protocols such as HTTP, HTTPS, DNS, or SMTP to blend with normal traffic.",
+      "url": "https://attack.mitre.org/techniques/T1071/",
+      "keywords": [
+        "command and control",
+        "c2",
+        "http",
+        "https",
+        "dns",
+        "protocol"
+      ]
+    },
+    {
+      "id": "T1105",
+      "source": "attack",
+      "title": "Ingress Tool Transfer",
+      "summary": "Adversaries transfer tools or files from external infrastructure into a compromised environment to support follow-on actions.",
+      "url": "https://attack.mitre.org/techniques/T1105/",
+      "keywords": [
+        "command and control",
+        "file download",
+        "tool transfer",
+        "payload",
+        "curl",
+        "wget"
+      ]
+    },
+    {
+      "id": "T1090",
+      "source": "attack",
+      "title": "Proxy",
+      "summary": "Adversaries use proxies, relays, or multi-hop infrastructure to route network traffic, hide the true command and control source, or pivot internally.",
+      "url": "https://attack.mitre.org/techniques/T1090/",
+      "keywords": [
+        "command and control",
+        "proxy",
+        "pivot",
+        "relay",
+        "tor"
+      ]
+    },
+    {
+      "id": "T1095",
+      "source": "attack",
+      "title": "Non-Application Layer Protocol",
+      "summary": "Adversaries communicate using non-application layer protocols such as ICMP, Raw TCP, or UDP to evade protocol-based detection.",
+      "url": "https://attack.mitre.org/techniques/T1095/",
+      "keywords": [
+        "command and control",
+        "icmp",
+        "raw socket",
+        "covert channel"
+      ]
+    },
+    {
+      "id": "T1102",
+      "source": "attack",
+      "title": "Web Service",
+      "summary": "Adversaries use legitimate external web services such as cloud storage, paste sites, or social media for command and control or data transfer.",
+      "url": "https://attack.mitre.org/techniques/T1102/",
+      "keywords": [
+        "command and control",
+        "web service",
+        "cloud",
+        "paste site",
+        "covert channel"
+      ]
+    },
+    {
+      "id": "T1041",
+      "source": "attack",
+      "title": "Exfiltration Over C2 Channel",
+      "summary": "Adversaries exfiltrate stolen data over the same command and control channel used for remote access.",
+      "url": "https://attack.mitre.org/techniques/T1041/",
+      "keywords": [
+        "exfiltration",
+        "c2",
+        "data theft",
+        "command and control"
+      ]
+    },
+    {
+      "id": "T1048",
+      "source": "attack",
+      "title": "Exfiltration Over Alternative Protocol",
+      "summary": "Adversaries exfiltrate data over a protocol different from the command and control channel, such as DNS, FTP, or SMTP.",
+      "url": "https://attack.mitre.org/techniques/T1048/",
+      "keywords": [
+        "exfiltration",
+        "dns exfiltration",
+        "ftp",
+        "alternative protocol",
+        "data theft"
+      ]
+    },
+    {
+      "id": "T1567",
+      "source": "attack",
+      "title": "Exfiltration Over Web Service",
+      "summary": "Adversaries exfiltrate data to legitimate web services such as cloud storage, code repositories, or file sharing platforms.",
+      "url": "https://attack.mitre.org/techniques/T1567/",
+      "keywords": [
+        "exfiltration",
+        "web service",
+        "cloud storage",
+        "data theft"
+      ]
+    },
+    {
+      "id": "T1486",
+      "source": "attack",
+      "title": "Data Encrypted for Impact",
+      "summary": "Adversaries encrypt data on target systems and demand payment or disrupt operations, commonly through ransomware.",
+      "url": "https://attack.mitre.org/techniques/T1486/",
+      "keywords": [
+        "impact",
+        "ransomware",
+        "encryption",
+        "data destruction"
+      ]
+    },
+    {
+      "id": "T1490",
+      "source": "attack",
+      "title": "Inhibit System Recovery",
+      "summary": "Adversaries delete or disable backups, snapshots, and recovery features to prevent restoration after destructive attacks.",
+      "url": "https://attack.mitre.org/techniques/T1490/",
+      "keywords": [
+        "impact",
+        "backup deletion",
+        "shadow copy",
+        "recovery inhibition",
+        "ransomware"
+      ]
+    },
+    {
+      "id": "T1498",
+      "source": "attack",
+      "title": "Network Denial of Service",
+      "summary": "Adversaries overwhelm network resources with traffic to degrade or deny availability for users and services.",
+      "url": "https://attack.mitre.org/techniques/T1498/",
+      "keywords": [
+        "impact",
+        "dos",
+        "ddos",
+        "availability",
+        "traffic flood"
+      ]
+    },
+    {
+      "id": "T1499",
+      "source": "attack",
+      "title": "Endpoint Denial of Service",
+      "summary": "Adversaries exhaust endpoint resources such as CPU, memory, disk, or connection pools to degrade or prevent service availability.",
+      "url": "https://attack.mitre.org/techniques/T1499/",
+      "keywords": [
+        "impact",
+        "dos",
+        "application dos",
+        "resource exhaustion",
+        "availability"
+      ]
+    },
+    {
+      "id": "T1565",
+      "source": "attack",
+      "title": "Data Manipulation",
+      "summary": "Adversaries alter stored, transmitted, or processed data to influence decisions, corrupt results, or disrupt business operations.",
+      "url": "https://attack.mitre.org/techniques/T1565/",
+      "keywords": [
+        "impact",
+        "data tampering",
+        "integrity",
+        "manipulation",
+        "fraud"
+      ]
+    }
+  ]
+}

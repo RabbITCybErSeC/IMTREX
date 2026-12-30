@@ -1,0 +1,17 @@
+# Opt-in isolation overlay for Docker Desktop on macOS and Windows.
+#
+# Docker-out-of-Docker needs the runner to hand host-absolute paths to the
+# Docker Desktop engine, and those same paths must exist inside the runner
+# container. Export the absolute host path of ./data before starting:
+#
+#   export IMTREX_RUNNER_WORKSPACE_ROOT="$PWD/data"
+#   docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
+#
+# Compose interpolation fails closed when the variable is unset or empty, so
+# the stack cannot silently start with an unusable workspace path.
+services:
+  imtrex-runner:
+    environment:
+      IMTREX_RUNNER_WORKSPACE_ROOT: "${IMTREX_RUNNER_WORKSPACE_ROOT:?set IMTREX_RUNNER_WORKSPACE_ROOT to the absolute host path of ./data}"
+    volumes:
+      - "${IMTREX_RUNNER_WORKSPACE_ROOT:?set IMTREX_RUNNER_WORKSPACE_ROOT to the absolute host path of ./data}:${IMTREX_RUNNER_WORKSPACE_ROOT:?set IMTREX_RUNNER_WORKSPACE_ROOT to the absolute host path of ./data}"

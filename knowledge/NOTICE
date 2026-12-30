@@ -1,0 +1,48 @@
+IMTREX Embedded Pentest Knowledge Pack
+======================================
+
+This directory ships a small curated, English-only offline subset of
+public security knowledge. The JSON files in data/ are embedded into the
+IMTREX binary at compile time; no network access is performed at runtime.
+Summaries are capped at 400 characters and link to canonical upstream pages.
+
+Regenerate and verify deterministically:
+  python3 scripts/knowledge/build.py
+  python3 scripts/knowledge/build.py --check
+
+Upstream sources, licenses, retrieval date, and SHA-256 digests:
+
+Source: MITRE ATT&CK Enterprise (attack)
+  Upstream URL: https://attack.mitre.org/
+  License: MITRE ATT&CK Terms of Use
+  License URL: https://attack.mitre.org/resources/legal-and-branding/terms-of-use/
+  Local license text: licenses/MITRE-ATTACK-LICENSE.txt
+  Retrieved: 2026-12-19
+  Data file: data/attack.json
+  Entries: 62
+  SHA-256: 11b0663bdcd77a82497e6c6153cc2fd3df66c6017713c5e51ad2550d17c2762f
+
+Source: OWASP Web Security Testing Guide (WSTG) v4.2 (wstg)
+  Upstream URL: https://wstg.owasp.org/v4.2/
+  License: CC-BY-SA-4.0
+  License URL: https://creativecommons.org/licenses/by-sa/4.0/
+  Local license text: licenses/CC-BY-SA-4.0.txt
+  Retrieved: 2026-12-19
+  Data file: data/wstg.json
+  Entries: 96
+  SHA-256: 3427e4aa5e4e4e462168a5c0942ba8b54f14a78c73f3e6b920482f9fca46d17a
+
+Source: MITRE Common Weakness Enumeration (CWE) (cwe)
+  Upstream URL: https://cwe.mitre.org/
+  License: CWE Terms of Use
+  License URL: https://cwe.mitre.org/about/termsofuse.html
+  Local license text: licenses/CWE-TERMS-OF-USE.txt
+  Retrieved: 2026-12-19
+  Data file: data/cwe.json
+  Entries: 54
+  SHA-256: 9ce775c807e9d1eee48eb4d0d623ba1a3a635ba35b8d90826ece608352dde6dc
+
+License texts are reproduced in licenses/. CWE, CWSS, CWRAF, and the CWE
+logo are trademarks of The MITRE Corporation. MITRE ATT&CK and ATT&CK are
+registered trademarks of The MITRE Corporation. OWASP WSTG is licensed
+under CC-BY-SA-4.0 by the OWASP Foundation.

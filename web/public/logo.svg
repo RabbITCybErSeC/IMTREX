@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="IMTREX">
+  <defs>
+    <linearGradient id="edge" x2="1" y2="1">
+      <stop stop-color="#65ffec"/>
+      <stop offset=".5" stop-color="#27bcff"/>
+      <stop offset="1" stop-color="#9764ff"/>
+    </linearGradient>
+    <linearGradient id="fold" x2="0" y2="1">
+      <stop stop-color="#80ffef"/>
+      <stop offset=".55" stop-color="#12cff9"/>
+      <stop offset="1" stop-color="#3674ff"/>
+    </linearGradient>
+  </defs>
+  <path d="M58 6Q64 2 70 6L112 30Q118 33 118 40V88Q118 95 112 98L70 122Q64 126 58 122L16 98Q10 95 10 88V40Q10 33 16 30Z" fill="#09132c" stroke="url(#edge)" stroke-width="5"/>
+  <path fill="url(#edge)" d="M24 96H48L62 78 50 63Z M104 96H80L66 78 78 63Z"/>
+  <path fill="url(#fold)" d="M24 32H48L62 50 50 64Z M104 32H80L66 50 78 64Z"/>
+  <path fill="#f2ffff" d="M64 54L72 64 64 74 56 64Z"/>
+</svg>

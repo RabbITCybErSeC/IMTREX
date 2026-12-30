@@ -1,0 +1,21 @@
+IMTREX internal/agentkit
+========================
+
+This directory contains code internalized from:
+
+  Repository: https://github.com/Autumn-27/norma
+  Revision:   52f17dd (docs: add Apache-2.0 LICENSE, immediately following tag v0.4.3 / 320ae32)
+  License:    Apache License, Version 2.0 (see ./LICENSE)
+
+Additional upstream attribution retained from Norma:
+- internal/agentkit/noa was ported upstream from acp-kernel (MIT, Copyright (c) 2026 ranxianglei).
+
+Modifications for IMTREX (Apache-2.0 Section 4):
+- Excluded unused upstream packages (cmd/, examples/, coordinator/, subagent/)
+  and pruned unused transitive packages/wiring for IMTREX.
+- Rewrote Go import paths to github.com/RabbITCybErSeC/IMTREX/internal/agentkit/...
+- Translated non-English comments/test text where required by IMTREX's CJK CI gate
+  and simplified code for IMTREX maintainability.
+
+The IMTREX repository as a whole is licensed under GNU AGPLv3 (see ../../LICENSE).
+The files in this directory retain the upstream Apache-2.0 license notice.

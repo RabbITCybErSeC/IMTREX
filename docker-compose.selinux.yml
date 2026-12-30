@@ -1,0 +1,17 @@
+# Private SELinux labels for host bind mounts on enforcing SELinux hosts
+# (Fedora, RHEL, CentOS). Combine with the base compose file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.selinux.yml up -d
+#
+# Every bind mount below uses a private :Z relabel. The shared lowercase label
+# is deliberately never used, and ./keys stays private to the imtrex container.
+services:
+  imtrex-runner:
+    volumes:
+      - ./data:${IMTREX_RUNNER_WORKSPACE_ROOT:-/app/data}:Z
+
+  imtrex:
+    volumes:
+      - ./data:/app/data:Z
+      - ./keys:/app/keys:Z
+      - ./skills:/app/skills:Z
