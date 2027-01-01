@@ -24,12 +24,6 @@ web/next-env.d.ts
 *.swp
 *.swo
 
-# docs (upstream keeps this directory local-only; the files below are tracked by this fork)
-/docs/*
-!/docs/api-endpoints.md
-!/docs/vulnerability-traffic-evidence.md
-!/docs/MCP_SERVER.md
-
 # os
 .DS_Store
 

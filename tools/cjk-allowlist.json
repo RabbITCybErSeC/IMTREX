@@ -37,11 +37,6 @@
       "reason": "Field comment documenting that model verdicts carry the legacy [model] prefix."
     },
     {
-      "path": "README.md",
-      "line": "\\[\\u6a21\\u578b\\]",
-      "reason": "README documentation of the deliberately retained legacy prefix."
-    },
-    {
       "path": "db/company_scope.go",
       "line": "\\u5907\\u6848|ContainsAny|\\u4eacICP\\u5907",
       "reason": "ICP filing detection: the literal filing keyword and fullwidth punctuation variants are the data being matched; translating them would break detection of real ICP numbers."

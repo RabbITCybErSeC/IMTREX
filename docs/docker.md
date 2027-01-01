@@ -2,7 +2,8 @@
 
 The dedicated IMTREX image is published to GitHub Container Registry as
 `ghcr.io/rabbitcybersec/imtrex` by this repository's release workflow. `docker compose up -d` pulls
-that image out of the box, so English users no longer need to build their own image.
+that image out of the box, so you only need to build a local image when customizing the binary or
+toolchain.
 
 This is still the recommended way to run IMTREX under Docker: unlike a native binary, the image
 carries the whole recon toolchain (nmap, Playwright + chromium, dnsutils, whois, netcat, ripgrep, jq,
@@ -62,7 +63,7 @@ rm -rf server/webui/dist && cp -r web/out server/webui/dist
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embedui -o dist/amd64/imtrex ./cmd/imtrex
 
 # 4) build the image  (~5-10 min the first time: apt + npm + chromium)
-docker build -t imtrex-en:latest .
+docker build -t imtrex:latest .
 ```
 
 > `GOOS=linux` is not optional. The image copies a Linux ELF binary; building without it on macOS
@@ -77,7 +78,7 @@ For an ARM server or Apple Silicon, swap the architecture — the directory name
 
 ```bash
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags embedui -o dist/arm64/imtrex ./cmd/imtrex
-docker build -t imtrex-en:latest .
+docker build -t imtrex:latest .
 ```
 
 For a **multi-arch** image, build both binaries first, then use buildx. Only the apt/npm layer is
@@ -88,7 +89,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embedui -o dist/amd64/imtre
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -tags embedui -o dist/arm64/imtrex ./cmd/imtrex
 
 docker buildx create --use --name imtrex-builder   # once
-docker buildx build --platform linux/amd64,linux/arm64 -t imtrex-en:latest --load .
+docker buildx build --platform linux/amd64,linux/arm64 -t imtrex:latest --load .
 ```
 
 > `--load` with more than one platform needs the **containerd image store** (Docker Desktop:
@@ -122,12 +123,12 @@ docker compose up -d
 ```yaml
 services:
   imtrex:
-    image: imtrex-en:latest
+    image: imtrex:latest
     pull_policy: never
 ```
 
 `pull_policy: never` matters: the image only exists locally, and without it compose tries to pull
-`imtrex-en:latest` and fails.
+`imtrex:latest` and fails.
 
 Verify you are on the right build:
 
@@ -156,7 +157,7 @@ git pull
 cd web && npm ci && npm run build:static && cd ..
 rm -rf server/webui/dist && cp -r web/out server/webui/dist
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -tags embedui -o dist/amd64/imtrex ./cmd/imtrex
-docker build -t imtrex-en:latest .
+docker build -t imtrex:latest .
 docker compose up -d imtrex
 ```
 
@@ -202,5 +203,5 @@ The GHCR package has not been published yet, or it is private. Publish it with t
 make the package public in the repository's package settings, or authenticate with
 `docker login ghcr.io`.
 
-**`Error response from daemon: pull access denied for imtrex-en`**
+**`Error response from daemon: pull access denied for imtrex`**
 `pull_policy: never` is missing from the local-image override, or you ran `docker compose pull`.

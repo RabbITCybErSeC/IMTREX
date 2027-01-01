@@ -6,10 +6,10 @@
 #   cp docker-compose.override.yml.example docker-compose.override.yml
 #   docker compose up -d
 #
-# Build the image first; see DOCKER.md.
+# Build the image first; see docs/docker.md.
 services:
   imtrex:
-    image: imtrex-en:latest
+    image: imtrex:latest
     # Local image only: `docker compose pull` cannot fetch it, and compose would
     # otherwise try to pull before starting.
     pull_policy: never
