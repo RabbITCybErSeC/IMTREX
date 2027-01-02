@@ -6,7 +6,6 @@ import (
 	"math"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,8 +18,8 @@ const contextTelemetryEnv = "IMTREX_CONTEXT_TELEMETRY"
 // ContextTelemetryRow is one LLM call's section byte sizes and token/cache
 // counts. It carries no prompt or message content.
 type ContextTelemetryRow struct {
-	ID                 int64     `json:"id,omitempty"`
-	TaskID             int64     `json:"task_id,omitempty"`
+	ID                 string    `json:"id,omitempty"`
+	TaskID             string    `json:"task_id,omitempty"`
 	Role               string    `json:"role"`
 	Model              string    `json:"model"`
 	SystemStaticBytes  int       `json:"system_static_bytes"`
@@ -70,7 +69,7 @@ type ContextModelUsage struct {
 }
 
 type ContextTaskUsage struct {
-	TaskID          int64   `json:"task_id"`
+	TaskID          string  `json:"task_id"`
 	Calls           int     `json:"calls"`
 	TotalInputBytes int64   `json:"total_input_bytes"`
 	InputTokens     int     `json:"input_tokens"`
@@ -86,7 +85,7 @@ func buildContextTelemetryRow(taskID, role, model string, request llm.Completion
 	staticBytes, dynamicBytes := systemSectionBytes(request.System, request.DynamicBoundary)
 	messagesBytes, toolResultBytes, lastMessageBytes := messageSectionBytes(request.Messages)
 	return ContextTelemetryRow{
-		TaskID:             parseContextTaskID(taskID),
+		TaskID:             strings.TrimSpace(taskID),
 		Role:               role,
 		Model:              model,
 		SystemStaticBytes:  staticBytes,
@@ -174,14 +173,6 @@ func contentBlockBytes(block llm.ContentBlock) int {
 	}
 }
 
-func parseContextTaskID(taskID string) int64 {
-	parsed, err := strconv.ParseInt(strings.TrimSpace(taskID), 10, 64)
-	if err != nil || parsed <= 0 {
-		return 0
-	}
-	return parsed
-}
-
 func (recorder *Recorder) recordContext(taskID, worker string, request llm.CompletionRequest, usage llm.Usage) {
 	if recorder.pg == nil || !contextTelemetryEnabled() {
 		return
@@ -192,23 +183,18 @@ func (recorder *Recorder) recordContext(taskID, worker string, request llm.Compl
 	}
 }
 
-func insertContextTelemetry(pg *db.DB, row *ContextTelemetryRow) error {
-	var taskID any
-	if row.TaskID > 0 {
-		taskID = row.TaskID
-	}
-	_, err := pg.Exec(`
-INSERT INTO llm_context(task_id, role, model, system_static_bytes, system_dynamic_bytes, tools_bytes, messages_bytes, tool_result_bytes, last_message_bytes, tool_count, message_count, input_tokens, cache_read_tokens)
-VALUES ($1,NULLIF($2,''),NULLIF($3,''),$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)`,
-		taskID, row.Role, row.Model, row.SystemStaticBytes, row.SystemDynamicBytes,
-		row.ToolsBytes, row.MessagesBytes, row.ToolResultBytes, row.LastMessageBytes,
-		row.ToolCount, row.MessageCount, row.InputTokens, row.CacheReadTokens)
-	return err
+func insertContextTelemetry(pg *db.Store, row *ContextTelemetryRow) error {
+	return pg.InsertLLMContext(db.LLMContextRecord{
+		TaskID: row.TaskID, Role: row.Role, Model: row.Model,
+		SystemStaticBytes: row.SystemStaticBytes, SystemDynamicBytes: row.SystemDynamicBytes,
+		ToolsBytes: row.ToolsBytes, MessagesBytes: row.MessagesBytes,
+		ToolResultBytes: row.ToolResultBytes, LastMessageBytes: row.LastMessageBytes,
+		ToolCount: row.ToolCount, MessageCount: row.MessageCount,
+		InputTokens: row.InputTokens, CacheReadTokens: row.CacheReadTokens,
+	})
 }
 
-// ContextSummaryFor aggregates llm_context rows into percentiles, section
-// shares, per-(role, model) cache-read ratios, and the top tasks by input bytes.
-func ContextSummaryFor(pg *db.DB) (ContextSummary, error) {
+func ContextSummaryFor(pg *db.Store) (ContextSummary, error) {
 	summary := ContextSummary{
 		Enabled:  contextTelemetryEnabled(),
 		Ratios:   []ContextModelUsage{},
@@ -217,30 +203,21 @@ func ContextSummaryFor(pg *db.DB) (ContextSummary, error) {
 	if pg == nil {
 		return summary, nil
 	}
-	rows, err := pg.Query(`
-SELECT COALESCE(task_id,0), COALESCE(role,''), COALESCE(model,''),
-       system_static_bytes, system_dynamic_bytes, tools_bytes, messages_bytes, tool_result_bytes,
-       last_message_bytes, tool_count, message_count, input_tokens, cache_read_tokens, created_at
-FROM llm_context
-ORDER BY id`)
+	records, err := pg.ListLLMContextRecords()
 	if err != nil {
 		return summary, err
 	}
-	defer rows.Close()
-	telemetryRows := []ContextTelemetryRow{}
-	for rows.Next() {
-		var row ContextTelemetryRow
-		if err := rows.Scan(&row.TaskID, &row.Role, &row.Model,
-			&row.SystemStaticBytes, &row.SystemDynamicBytes, &row.ToolsBytes,
-			&row.MessagesBytes, &row.ToolResultBytes, &row.LastMessageBytes,
-			&row.ToolCount, &row.MessageCount, &row.InputTokens,
-			&row.CacheReadTokens, &row.CreatedAt); err != nil {
-			return summary, err
-		}
-		telemetryRows = append(telemetryRows, row)
-	}
-	if err := rows.Err(); err != nil {
-		return summary, err
+	telemetryRows := make([]ContextTelemetryRow, 0, len(records))
+	for _, record := range records {
+		telemetryRows = append(telemetryRows, ContextTelemetryRow{
+			ID: record.ID, TaskID: record.TaskID, Role: record.Role, Model: record.Model,
+			SystemStaticBytes: record.SystemStaticBytes, SystemDynamicBytes: record.SystemDynamicBytes,
+			ToolsBytes: record.ToolsBytes, MessagesBytes: record.MessagesBytes,
+			ToolResultBytes: record.ToolResultBytes, LastMessageBytes: record.LastMessageBytes,
+			ToolCount: record.ToolCount, MessageCount: record.MessageCount,
+			InputTokens: record.InputTokens, CacheReadTokens: record.CacheReadTokens,
+			CreatedAt: record.CreatedAt,
+		})
 	}
 	summary = summarizeContextRows(telemetryRows, contextTelemetryEnabled())
 	return summary, nil
@@ -263,7 +240,7 @@ func summarizeContextRows(rows []ContextTelemetryRow, enabled bool) ContextSumma
 		model string
 	}
 	ratios := map[ratioKey]*ContextModelUsage{}
-	tasks := map[int64]*ContextTaskUsage{}
+	tasks := map[string]*ContextTaskUsage{}
 	for _, row := range rows {
 		total := int64(row.SystemStaticBytes + row.SystemDynamicBytes + row.ToolsBytes +
 			row.MessagesBytes + row.ToolResultBytes)
@@ -284,7 +261,7 @@ func summarizeContextRows(rows []ContextTelemetryRow, enabled bool) ContextSumma
 		ratio.InputTokens += row.InputTokens
 		ratio.CacheReadTokens += row.CacheReadTokens
 
-		if row.TaskID > 0 {
+		if row.TaskID != "" {
 			task := tasks[row.TaskID]
 			if task == nil {
 				task = &ContextTaskUsage{TaskID: row.TaskID}

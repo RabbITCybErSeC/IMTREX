@@ -1,64 +1,34 @@
 package db
 
 import (
-	"net"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
-
-	"golang.org/x/net/publicsuffix"
 )
-
-// The normalized natural key (nkey): ported from the old graph/id.go, dropping the StableID hash (PG
-// uses a BIGSERIAL primary key + UNIQUE(type, nkey) for deduplication). A child asset's nkey embeds the parent asset's int64 id, encoding the hierarchy into the key.
-
-func DomainKey(fqdn string) string {
-	return strings.TrimSuffix(strings.ToLower(strings.TrimSpace(fqdn)), ".")
-}
 
 func IPKey(ip string) string { return strings.TrimSpace(ip) }
 
-// RootDomain returns the registrable domain (eTLD+1) for a host and whether the
-// host itself IS that apex (SS3.1). Edge cases (SS3.1 edge handling): an IP literal or a
-// host publicsuffix can't classify (localhost / internal / non-ICANN TLD) is
-// returned unchanged as its own root with isApex=true — best-effort, never treated
-// as a subdomain.
-func RootDomain(host string) (root string, isApex bool) {
-	h := DomainKey(host)
-	if h == "" || net.ParseIP(h) != nil {
-		return h, true
-	}
-	etld1, err := publicsuffix.EffectiveTLDPlusOne(h)
-	if err != nil || etld1 == "" {
-		return h, true
-	}
-	return etld1, h == etld1
+func PortKey(ipID string, proto string, port int) string {
+	return ipID + "|" + strings.ToLower(proto) + "|" + strconv.Itoa(port)
 }
 
-func PortKey(ipID int64, proto string, port int) string {
-	return itoa(ipID) + "|" + strings.ToLower(proto) + "|" + strconv.Itoa(port)
-}
-
-func ServiceKey(portID int64, svcName string) string {
-	return itoa(portID) + "|" + strings.ToLower(svcName)
+func ServiceKey(portID, svcName string) string {
+	return portID + "|" + strings.ToLower(svcName)
 }
 
 func SiteKey(scheme, host string, port int) string {
 	return strings.ToLower(scheme) + "|" + strings.ToLower(host) + "|" + strconv.Itoa(port)
 }
 
-func EndpointKey(siteID int64, method, urlTemplate string) string {
-	return itoa(siteID) + "|" + strings.ToUpper(method) + "|" + urlTemplate
+func EndpointKey(siteID, method, urlTemplate string) string {
+	return siteID + "|" + strings.ToUpper(method) + "|" + urlTemplate
 }
 
-func ParameterKey(endpointID int64, location, name string) string {
-	return itoa(endpointID) + "|" + strings.ToLower(location) + "|" + name
+func ParameterKey(endpointID, location, name string) string {
+	return endpointID + "|" + strings.ToLower(location) + "|" + name
 }
 
-// NormalizeParamName normalizes a parameter name (the "same reference" test for an element of endpoint.params).
-// Rule: lower + trim, with no synonym merging (userId/user_id/uid are treated as different). Writes and
-// queries share this implementation so "find the same endpoint across a company by parameter name" is reproducible.
 func NormalizeParamName(name string) string {
 	return strings.ToLower(strings.TrimSpace(name))
 }
@@ -67,8 +37,6 @@ func TechKey(name, version string) string {
 	return strings.ToLower(name) + "|" + version
 }
 
-func itoa(n int64) string { return strconv.FormatInt(n, 10) }
-
 var (
 	reNumeric = regexp.MustCompile(`^\d+$`)
 	reUUID    = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -76,59 +44,39 @@ var (
 	reLong    = regexp.MustCompile(`^[A-Za-z0-9_-]{24,}$`)
 )
 
-// TemplatePath collapses high-cardinality path segments into placeholders so the
-// graph is not flooded by instances: /user/123 -> /user/{id}.
 func TemplatePath(path string) string {
 	if path == "" {
 		return "/"
 	}
-	segs := strings.Split(path, "/")
-	for i, s := range segs {
+	segments := strings.Split(path, "/")
+	for index, segment := range segments {
 		switch {
-		case s == "":
+		case segment == "":
 			continue
-		case reNumeric.MatchString(s):
-			segs[i] = "{id}"
-		case reUUID.MatchString(s):
-			segs[i] = "{uuid}"
-		case reHex.MatchString(s):
-			segs[i] = "{hex}"
-		case reLong.MatchString(s):
-			segs[i] = "{token}"
+		case reNumeric.MatchString(segment):
+			segments[index] = "{id}"
+		case reUUID.MatchString(segment):
+			segments[index] = "{uuid}"
+		case reHex.MatchString(segment):
+			segments[index] = "{hex}"
+		case reLong.MatchString(segment):
+			segments[index] = "{token}"
 		}
 	}
-	return strings.Join(segs, "/")
+	return strings.Join(segments, "/")
 }
 
-// SplitURL parses a raw URL into scheme/host/port/urlTemplate/params for building
-// site/endpoint/param keys.
 func SplitURL(raw, method string) (scheme, host string, port int, urlTemplate string, params []string, err error) {
-	u, err := url.Parse(raw)
+	parsed, err := url.Parse(raw)
 	if err != nil {
 		return "", "", 0, "", nil, err
 	}
-	scheme = strings.ToLower(u.Scheme)
-	host = strings.ToLower(u.Hostname())
-	port = defaultPort(scheme, u.Port())
-	urlTemplate = TemplatePath(u.EscapedPath())
-	for k := range u.Query() {
-		params = append(params, k)
+	scheme = strings.ToLower(parsed.Scheme)
+	host = strings.ToLower(parsed.Hostname())
+	port = defaultPort(scheme, parsed.Port())
+	urlTemplate = TemplatePath(parsed.EscapedPath())
+	for key := range parsed.Query() {
+		params = append(params, key)
 	}
 	return scheme, host, port, urlTemplate, params, nil
-}
-
-func defaultPort(scheme, p string) int {
-	if p != "" {
-		if n, err := strconv.Atoi(p); err == nil {
-			return n
-		}
-	}
-	switch scheme {
-	case "https":
-		return 443
-	case "http":
-		return 80
-	default:
-		return 0
-	}
 }

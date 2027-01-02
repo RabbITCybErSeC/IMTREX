@@ -23,15 +23,15 @@ import { SidebarTrigger } from "@/components/ui/sidebar";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { api } from "@/lib/api";
 import { statusMeta } from "@/lib/status";
-import type { Finding, FindingStatus, Severity } from "@/lib/types";
+import type { FindingStatus, Severity } from "@/lib/types";
 
 import { patchFindingExtras } from "../_components/finding-api";
 import {
+  type FindingWithVerification,
   REPORT_STATES,
+  type ReportState,
   reportStateLabel,
   VerificationBadge,
-  type FindingWithVerification,
-  type ReportState,
 } from "../_components/finding-verification";
 import { FindingLineageView } from "./lineage";
 
@@ -56,7 +56,7 @@ function fmtTime(ts: string) {
 function FieldRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-start justify-between gap-3 py-2.5">
-      <span className="shrink-0 pt-0.5 text-xs text-muted-foreground">{label}</span>
+      <span className="shrink-0 pt-0.5 text-muted-foreground text-xs">{label}</span>
       <div className="flex min-w-0 flex-col items-end gap-1 text-right text-sm">{children}</div>
     </div>
   );
@@ -96,7 +96,7 @@ function FindingDetailInner() {
         toast.success(`The severity was changed to "${statusMeta("severity", next).label}"`);
       } catch (e) {
         setFinding((cur) => (cur ? { ...cur, severity: prev } : cur));
-        toast.error("Update failed: " + (e as Error).message);
+        toast.error(`Update failed: ${(e as Error).message}`);
       }
     },
     [finding, id],
@@ -113,7 +113,7 @@ function FindingDetailInner() {
         toast.success(`The disposition status was changed to "${statusMeta("finding", next).label}"`);
       } catch (e) {
         setFinding((cur) => (cur ? { ...cur, status: prev } : cur));
-        toast.error("Update failed: " + (e as Error).message);
+        toast.error(`Update failed: ${(e as Error).message}`);
       }
     },
     [finding, id],
@@ -130,7 +130,7 @@ function FindingDetailInner() {
         toast.success(`The report state was changed to "${reportStateLabel(next)}"`);
       } catch (e) {
         setFinding((cur) => (cur ? { ...cur, report_state: previous } : cur));
-        toast.error("Update failed: " + (e as Error).message);
+        toast.error(`Update failed: ${(e as Error).message}`);
       }
     },
     [finding, id],
@@ -165,10 +165,10 @@ function FindingDetailInner() {
             </Link>
           </Button>
           <ShieldAlertIcon className="size-4 text-muted-foreground" />
-          <h1 className="max-w-md truncate text-sm font-semibold" title={title}>
+          <h1 className="max-w-md truncate font-semibold text-sm" title={title}>
             {title}
           </h1>
-          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">#{finding.id}</code>
+          <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs">#{finding.id}</code>
           <Separator orientation="vertical" className="mx-1 h-4" />
           <StatusBadge domain="severity" value={finding.severity} dot />
           <StatusBadge domain="finding" value={finding.status} dot />
@@ -199,7 +199,7 @@ function FindingDetailInner() {
                   <CardTitle className="text-sm">Summary</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  <p className="text-sm leading-relaxed whitespace-pre-wrap">{finding.summary || "(no summary)"}</p>
+                  <p className="whitespace-pre-wrap text-sm leading-relaxed">{finding.summary || "(no summary)"}</p>
                 </CardContent>
               </Card>
               <FindingRetestPanel key={id} findingId={id} readOnly={finding.inherited} onCompleted={load} />
@@ -209,11 +209,11 @@ function FindingDetailInner() {
                 </CardHeader>
                 <CardContent>
                   {finding.evidence ? (
-                    <pre className="max-h-[46vh] overflow-auto rounded-md bg-muted px-3 py-2 font-mono text-xs whitespace-pre-wrap">
+                    <pre className="max-h-[46vh] overflow-auto whitespace-pre-wrap rounded-md bg-muted px-3 py-2 font-mono text-xs">
                       {finding.evidence}
                     </pre>
                   ) : (
-                    <p className="text-sm text-muted-foreground">(no evidence)</p>
+                    <p className="text-muted-foreground text-sm">(no evidence)</p>
                   )}
                 </CardContent>
               </Card>
@@ -228,18 +228,22 @@ function FindingDetailInner() {
               <Card>
                 <CardHeader className="flex-row items-center justify-between">
                   <CardTitle className="text-sm">Detailed report</CardTitle>
-                  {finding.report && <CopyButton text={finding.report} successMessage="The detailed report was copied" />}
+                  {finding.report && (
+                    <CopyButton text={finding.report} successMessage="The detailed report was copied" />
+                  )}
                 </CardHeader>
                 <CardContent>
                   {finding.report_stale ? (
                     <Alert>
-                      <AlertDescription>The traffic evidence changed, so the detailed report needs updating.</AlertDescription>
+                      <AlertDescription>
+                        The traffic evidence changed, so the detailed report needs updating.
+                      </AlertDescription>
                     </Alert>
                   ) : null}
                   {finding.report ? (
                     <Markdown text={finding.report} />
                   ) : (
-                    <p className="text-sm text-muted-foreground">No detailed report yet.</p>
+                    <p className="text-muted-foreground text-sm">No detailed report yet.</p>
                   )}
                 </CardContent>
               </Card>
@@ -253,7 +257,7 @@ function FindingDetailInner() {
               <CardContent className="divide-y">
                 {/* The finding ID */}
                 <FieldRow label="Finding ID">
-                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
+                  <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs">
                     #{finding.id}
                   </code>
                 </FieldRow>
@@ -314,7 +318,7 @@ function FindingDetailInner() {
                     note={finding.verification_note}
                   />
                   {finding.verification_note && (
-                    <span className="max-w-[18rem] break-words text-left text-xs text-muted-foreground">
+                    <span className="max-w-[18rem] break-words text-left text-muted-foreground text-xs">
                       {finding.verification_note}
                     </span>
                   )}
@@ -346,7 +350,7 @@ function FindingDetailInner() {
 
                 {finding.counterevidence ? (
                   <FieldRow label="Counterevidence">
-                    <span className="max-w-[18rem] break-words text-left whitespace-pre-wrap text-xs">
+                    <span className="max-w-[18rem] whitespace-pre-wrap break-words text-left text-xs">
                       {finding.counterevidence}
                     </span>
                   </FieldRow>
@@ -354,7 +358,7 @@ function FindingDetailInner() {
 
                 {finding.confidence_rationale ? (
                   <FieldRow label="Confidence rationale">
-                    <span className="max-w-[18rem] break-words text-left whitespace-pre-wrap text-xs">
+                    <span className="max-w-[18rem] whitespace-pre-wrap break-words text-left text-xs">
                       {finding.confidence_rationale}
                     </span>
                   </FieldRow>

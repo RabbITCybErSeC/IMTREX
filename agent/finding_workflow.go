@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 
-	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 )
 
 const findingIDGuidance = "\n\n**Finding ID convention**: finding_id is the standalone finding record ID; finding_node_id is the exploration node ID. The id returned by list_findings / list_task_findings / node_detail / get_task_node_detail stays the exploration node ID, and the standalone number must be read from the finding_id in the same response. get_finding_traffic / bind_finding_traffic use the standalone finding_id. The legacy update_finding_report still takes finding_node_id in its finding_id parameter. Do not use the number on report_finding's first line with the evidence tools, and do not guess another number after an ID error."
@@ -107,8 +107,8 @@ func HintTrafficSchema() map[string]any {
 	return map[string]any{"type": "array", "description": "optional: verified traffic references corresponding to a specific finding in this hint, in order; after the handover, report_finding can pass evidence_hint_id to carry them.", "items": obj(map[string]any{"traffic_id": str("the real traffic ID"), "role": str("baseline / proof / verification / supporting"), "note": str("which conclusion this traffic supports")}, "traffic_id")}
 }
 
-func (t *ToolSet) findingRefsFromHint(hintID int64, explicit []db.TrafficRef) ([]db.TrafficRef, error) {
-	if hintID <= 0 {
+func (t *ToolSet) findingRefsFromHint(hintID string, explicit []db.TrafficRef) ([]db.TrafficRef, error) {
+	if hintID == "" {
 		return db.NormalizeTrafficRefs(explicit)
 	}
 	n, err := t.ts.GetNode(hintID) // local store only: inherited hints cannot supply evidence
@@ -116,7 +116,7 @@ func (t *ToolSet) findingRefsFromHint(hintID int64, explicit []db.TrafficRef) ([
 		return nil, err
 	}
 	if n == nil || n.Kind != db.KindHint {
-		return nil, fmt.Errorf("evidence_hint_id=%d must be a hint node of this task (an inherited hint cannot be used for binding directly)", hintID)
+		return nil, fmt.Errorf("evidence_hint_id=%s must be a hint node of this task (an inherited hint cannot be used for binding directly)", hintID)
 	}
 	var payload struct {
 		Refs []db.TrafficRef `json:"traffic_refs"`

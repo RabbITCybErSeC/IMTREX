@@ -77,7 +77,7 @@ func TestChannelErrorsNeverLeakCredentials(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// A peer guaranteed to fail: nothing listens on 127.0.0.1:1, so this takes the connection-refused path.
 			_, err := tc.ch.Send(context.Background(), tc.cfg, Message{
-				Items: []Item{{FindingID: 1, Severity: "high", Name: "leak probe"}},
+				Items: []Item{{FindingID: "f1", Severity: "high", Name: "leak probe"}},
 			})
 			if err == nil {
 				t.Fatal("an unreachable address should error")

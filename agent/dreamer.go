@@ -35,7 +35,7 @@ type DreamerSettingsRequest struct {
 // DreamerSettingsResponse is the settings read/write payload. Revision is a
 // decimal string on the wire.
 type DreamerSettingsResponse struct {
-	TaskID          int64  `json:"task_id"`
+	TaskID          string `json:"task_id"`
 	Enabled         bool   `json:"enabled"`
 	DailyAttemptCap int    `json:"daily_attempt_cap"`
 	DailyTokenCap   int64  `json:"daily_token_cap"`
@@ -44,10 +44,10 @@ type DreamerSettingsResponse struct {
 
 // DreamerRunResult reports one bounded consolidation cycle.
 type DreamerRunResult struct {
-	TaskID          int64  `json:"task_id"`
+	TaskID          string `json:"task_id"`
 	Skipped         bool   `json:"skipped"`
 	Reason          string `json:"reason,omitempty"`
-	BatchID         int64  `json:"batch_id,omitempty"`
+	BatchID         string `json:"batch_id,omitempty"`
 	Examined        int    `json:"examined"`
 	FactsExamined   int    `json:"facts_examined"`
 	LessonsExamined int    `json:"lessons_examined"`
@@ -102,7 +102,7 @@ func NewDreamerWithLimits(database *db.DB, maxBatchSize, maxCandidates int) *Dre
 
 // GetDreamerSettings returns the task's settings with revision as a decimal
 // string and strict off-by-default values when no row exists.
-func GetDreamerSettings(ctx context.Context, database *db.DB, taskID int64) (DreamerSettingsResponse, error) {
+func GetDreamerSettings(ctx context.Context, database *db.DB, taskID string) (DreamerSettingsResponse, error) {
 	if database == nil {
 		return DreamerSettingsResponse{}, fmt.Errorf("dreamer settings require a database")
 	}
@@ -116,7 +116,7 @@ func GetDreamerSettings(ctx context.Context, database *db.DB, taskID int64) (Dre
 // PutDreamerSettings applies a revision-controlled settings update. A stale
 // revision returns db.ErrDreamerRevisionConflict (HTTP 409 in the API layer);
 // writing the state already stored is idempotent.
-func PutDreamerSettings(ctx context.Context, database *db.DB, taskID int64, request DreamerSettingsRequest) (DreamerSettingsResponse, error) {
+func PutDreamerSettings(ctx context.Context, database *db.DB, taskID string, request DreamerSettingsRequest) (DreamerSettingsResponse, error) {
 	if database == nil {
 		return DreamerSettingsResponse{}, fmt.Errorf("dreamer settings require a database")
 	}
@@ -153,7 +153,7 @@ func dreamerSettingsResponse(settings db.DreamerSettings) DreamerSettingsRespons
 // RunOnce performs one bounded consolidation cycle for a task. It is a no-op
 // unless the global opt-in and per-task enabled switch are both on, and it
 // honors daily attempt/token caps plus context cancellation before any write.
-func (d *Dreamer) RunOnce(ctx context.Context, taskID int64) (DreamerRunResult, error) {
+func (d *Dreamer) RunOnce(ctx context.Context, taskID string) (DreamerRunResult, error) {
 	result := DreamerRunResult{TaskID: taskID}
 	if err := ctx.Err(); err != nil {
 		return result, err
@@ -168,7 +168,7 @@ func (d *Dreamer) RunOnce(ctx context.Context, taskID int64) (DreamerRunResult, 
 		result.Reason = "dreamer is not configured"
 		return result, nil
 	}
-	if taskID <= 0 {
+	if taskID == "" {
 		result.Skipped = true
 		result.Reason = "task id is required"
 		return result, nil
@@ -314,7 +314,7 @@ func (d *Dreamer) RunOnce(ctx context.Context, taskID int64) (DreamerRunResult, 
 		if candidate.kind == "fact" {
 			payload := map[string]any{
 				"summary":           title,
-				"detail":            fmt.Sprintf("Deterministic consolidation of %d repeated facts on task %d. Unverified Dreamer candidate; requires operator review and independent evidence.", candidate.occurrences, taskID),
+				"detail":            fmt.Sprintf("Deterministic consolidation of %d repeated facts on task %s. Unverified Dreamer candidate; requires operator review and independent evidence.", candidate.occurrences, taskID),
 				"confidence":        "inference",
 				"evidence":          "",
 				"origin":            "dreamer",
@@ -336,7 +336,7 @@ func (d *Dreamer) RunOnce(ctx context.Context, taskID int64) (DreamerRunResult, 
 		}
 		payload := map[string]any{
 			"summary":           title,
-			"detail":            fmt.Sprintf("Deterministic consolidation of %d recurring lessons on task %d. Unverified Dreamer candidate; requires operator review.", candidate.occurrences, taskID),
+			"detail":            fmt.Sprintf("Deterministic consolidation of %d recurring lessons on task %s. Unverified Dreamer candidate; requires operator review.", candidate.occurrences, taskID),
 			"origin":            "dreamer",
 			"dreamer_candidate": true,
 			"unverified":        true,
@@ -383,7 +383,7 @@ func (d *Dreamer) RunOnce(ctx context.Context, taskID int64) (DreamerRunResult, 
 
 // RunBackground runs consolidation immediately and then on every interval
 // until ctx is cancelled. Context cancellation returns cleanly with nil.
-func (d *Dreamer) RunBackground(ctx context.Context, interval time.Duration, taskIDs func(context.Context) ([]int64, error)) error {
+func (d *Dreamer) RunBackground(ctx context.Context, interval time.Duration, taskIDs func(context.Context) ([]string, error)) error {
 	if d == nil || !DreamerEnabled() {
 		return nil
 	}

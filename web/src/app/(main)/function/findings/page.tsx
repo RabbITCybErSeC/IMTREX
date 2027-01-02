@@ -61,13 +61,13 @@ import {
   findFindingsPage,
 } from "./_components/finding-api";
 import {
+  type FindingWithVerification,
   REPORT_STATES,
+  type ReportState,
   reportStateLabel,
   VERIFICATION_STATUSES,
-  verificationStatusLabel,
-  type FindingWithVerification,
-  type ReportState,
   type VerificationStatus,
+  verificationStatusLabel,
 } from "./_components/finding-verification";
 import {
   FINDING_STATUSES,
@@ -364,7 +364,19 @@ export default function FindingsPage() {
       // Polling keeps the last successful snapshot visible.
       setFlat((current) => ({ ...current, loading: false }));
     }
-  }, [activeAssetScope, filterFingerprint, flatPage, flatPageSize, severity, status, verification, vulnclass, task, query, sort]);
+  }, [
+    activeAssetScope,
+    filterFingerprint,
+    flatPage,
+    flatPageSize,
+    severity,
+    status,
+    verification,
+    vulnclass,
+    task,
+    query,
+    sort,
+  ]);
 
   // loadAssetTree fetches the whole asset tree. The tree does not change with the selected node (otherwise one click would collapse it into a single chain),
   // so no assetScope is passed here.
@@ -916,7 +928,7 @@ export default function FindingsPage() {
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Findings</h1>
+          <h1 className="font-semibold text-xl tracking-tight">Findings</h1>
           <p className="text-muted-foreground text-sm">A cross-task finding summary</p>
         </div>
         <Tabs value={view} onValueChange={(v) => setView(v as FindingView)}>
@@ -1063,7 +1075,7 @@ export default function FindingsPage() {
 
           <div className="ml-auto flex items-center gap-3">
             {selectedIds.size > 0 && (
-              <span className="text-xs text-muted-foreground tabular-nums">{selectedIds.size} selected</span>
+              <span className="text-muted-foreground text-xs tabular-nums">{selectedIds.size} selected</span>
             )}
             <Button size="sm" variant="outline" onClick={openExport}>
               <DownloadIcon /> Export
@@ -1073,9 +1085,7 @@ export default function FindingsPage() {
 
         {selectedIds.size > 0 && (
           <div className="flex flex-wrap items-center gap-2 rounded-md border bg-muted/30 px-3 py-2">
-            <span className="text-xs font-medium tabular-nums text-muted-foreground">
-              {selectedIds.size} selected
-            </span>
+            <span className="font-medium text-muted-foreground text-xs tabular-nums">{selectedIds.size} selected</span>
             <Select value={bulkStatus} onValueChange={(v) => setBulkStatus(v as "none" | FindingStatus)}>
               <SelectTrigger size="sm" className="w-40">
                 <SelectValue placeholder="Set status" />
@@ -1089,10 +1099,7 @@ export default function FindingsPage() {
                 ))}
               </SelectContent>
             </Select>
-            <Select
-              value={bulkReportState}
-              onValueChange={(v) => setBulkReportState(v as "none" | ReportState)}
-            >
+            <Select value={bulkReportState} onValueChange={(v) => setBulkReportState(v as "none" | ReportState)}>
               <SelectTrigger size="sm" className="w-44">
                 <SelectValue placeholder="Set report state" />
               </SelectTrigger>
@@ -1105,11 +1112,7 @@ export default function FindingsPage() {
                 ))}
               </SelectContent>
             </Select>
-            <Button
-              size="sm"
-              onClick={() => void applyBulkUpdate()}
-              disabled={bulkApplying || selectedIds.size > 500}
-            >
+            <Button size="sm" onClick={() => void applyBulkUpdate()} disabled={bulkApplying || selectedIds.size > 500}>
               {bulkApplying && <Spinner data-icon="inline-start" />}
               Apply to selected
             </Button>
@@ -1117,7 +1120,7 @@ export default function FindingsPage() {
               Clear selection
             </Button>
             {selectedIds.size > 500 && (
-              <span className="text-xs text-destructive">Select at most 500 findings for a bulk update.</span>
+              <span className="text-destructive text-xs">Select at most 500 findings for a bulk update.</span>
             )}
           </div>
         )}
@@ -1147,7 +1150,7 @@ export default function FindingsPage() {
               </CardContent>
             </Card>
             <div className="flex min-w-0 flex-col gap-2">
-              <div className="flex min-w-0 flex-wrap items-center gap-1 text-sm text-muted-foreground">
+              <div className="flex min-w-0 flex-wrap items-center gap-1 text-muted-foreground text-sm">
                 <button
                   type="button"
                   className={cn("hover:text-foreground", assetScope === null && "font-medium text-foreground")}
@@ -1228,11 +1231,11 @@ export default function FindingsPage() {
                           return (
                             <span key={level} className="inline-flex items-center gap-1">
                               <StatusBadge domain="severity" value={level} dot />
-                              <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
+                              <span className="text-muted-foreground text-xs tabular-nums">{count}</span>
                             </span>
                           );
                         })}
-                        <span className="text-xs tabular-nums text-muted-foreground">
+                        <span className="text-muted-foreground text-xs tabular-nums">
                           {fmtTime(group.last_found_at)}
                         </span>
                         {group.task_id !== null && (
@@ -1256,7 +1259,11 @@ export default function FindingsPage() {
                         </div>
                       ) : (
                         <>
-                          <FindingsTable items={state.items} selectAllLabel="Select everything on this page of the group" {...rowProps} />
+                          <FindingsTable
+                            items={state.items}
+                            selectAllLabel="Select everything on this page of the group"
+                            {...rowProps}
+                          />
                           <TablePagination
                             page={state.page}
                             pageSize={state.pageSize}
@@ -1273,7 +1280,9 @@ export default function FindingsPage() {
             })}
             {groups.length === 0 && (
               <Card>
-                <CardContent className="py-12 text-center text-sm text-muted-foreground">No finding matches.</CardContent>
+                <CardContent className="py-12 text-center text-muted-foreground text-sm">
+                  No finding matches.
+                </CardContent>
               </Card>
             )}
             <TablePagination
@@ -1324,7 +1333,8 @@ export default function FindingsPage() {
           <DialogHeader>
             <DialogTitle>Exploit the finding further</DialogTitle>
             <DialogDescription className="break-words">
-              A priority-10 worker intent will be created in the original task #{deepenFinding?.task_id} to verify this finding a second time:
+              A priority-10 worker intent will be created in the original task #{deepenFinding?.task_id} to verify this
+              finding a second time:
               {deepenFinding?.name || deepenFinding?.vulnclass || deepenFinding?.summary}
             </DialogDescription>
           </DialogHeader>
@@ -1368,16 +1378,18 @@ export default function FindingsPage() {
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Export the findings</DialogTitle>
-            <DialogDescription>Pick the export scope and format; the browser downloads the result automatically.</DialogDescription>
+            <DialogDescription>
+              Pick the export scope and format; the browser downloads the result automatically.
+            </DialogDescription>
           </DialogHeader>
 
           <div className="flex flex-col gap-5 py-1">
             <div className="flex flex-col gap-2">
-              <span className="text-xs text-muted-foreground">Export scope</span>
+              <span className="text-muted-foreground text-xs">Export scope</span>
               <RadioGroup value={exportScope} onValueChange={(v) => setExportScope(v as typeof exportScope)}>
                 <label htmlFor="export-scope-filtered" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-scope-filtered" value="filtered" /> Export the current filtered results ({filteredTotal}{" "}
-                  in total)
+                  <RadioGroupItem id="export-scope-filtered" value="filtered" /> Export the current filtered results (
+                  {filteredTotal} in total)
                 </label>
                 <label htmlFor="export-scope-all" className="flex items-center gap-2 text-sm">
                   <RadioGroupItem id="export-scope-all" value="all" /> Export everything
@@ -1393,13 +1405,15 @@ export default function FindingsPage() {
             </div>
 
             <div className="flex flex-col gap-2">
-              <span className="text-xs text-muted-foreground">Export format</span>
+              <span className="text-muted-foreground text-xs">Export format</span>
               <RadioGroup value={exportFormat} onValueChange={(v) => setExportFormat(v as typeof exportFormat)}>
                 <label htmlFor="export-format-md-single" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-format-md-single" value="md-single" /> A Markdown summary report (one .md file)
+                  <RadioGroupItem id="export-format-md-single" value="md-single" /> A Markdown summary report (one .md
+                  file)
                 </label>
                 <label htmlFor="export-format-md-zip" className="flex items-center gap-2 text-sm">
-                  <RadioGroupItem id="export-format-md-zip" value="md-zip" /> Markdown split into files (one .md per finding, packed into a .zip)
+                  <RadioGroupItem id="export-format-md-zip" value="md-zip" /> Markdown split into files (one .md per
+                  finding, packed into a .zip)
                 </label>
                 <label htmlFor="export-format-csv" className="flex items-center gap-2 text-sm">
                   <RadioGroupItem id="export-format-csv" value="csv" /> A CSV table (.csv)

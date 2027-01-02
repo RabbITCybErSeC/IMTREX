@@ -545,13 +545,13 @@ func EgressAuditDirectory(dataDir string) string {
 }
 
 // TaskEgressAuditPath returns one task's egress.jsonl path.
-func TaskEgressAuditPath(dataDir string, taskID int64) string {
-	return filepath.Join(EgressAuditDirectory(dataDir), strconv.FormatInt(taskID, 10), "egress.jsonl")
+func TaskEgressAuditPath(dataDir string, taskID string) string {
+	return filepath.Join(EgressAuditDirectory(dataDir), taskID, "egress.jsonl")
 }
 
 // TaskEgressAuditDisplayPath returns the data-dir-relative audit path shown in the UI.
-func TaskEgressAuditDisplayPath(taskID int64) string {
-	return path.Join("egress", strconv.FormatInt(taskID, 10), "egress.jsonl")
+func TaskEgressAuditDisplayPath(taskID string) string {
+	return path.Join("egress", taskID, "egress.jsonl")
 }
 
 // IsTaskProxyEndpoint reports whether host:port belongs to the task's own egress proxy.

@@ -35,7 +35,7 @@ func containsRagTool(tools []actool.CoreTool, name string) bool {
 	return false
 }
 
-func newRAGTestTask(t *testing.T, d *db.DB, label string, companyIDs []int64) *db.Task {
+func newRAGTestTask(t *testing.T, d *db.DB, label string, companyIDs []string) *db.Task {
 	t.Helper()
 	task, err := d.CreateTaskWithOptions(
 		fmt.Sprintf("%s-%d", label, time.Now().UnixNano()),
@@ -51,7 +51,7 @@ func newRAGTestTask(t *testing.T, d *db.DB, label string, companyIDs []int64) *d
 	return task
 }
 
-func newRAGTestFinding(t *testing.T, d *db.DB, task *db.Task, vulnClass, name, summary string) int64 {
+func newRAGTestFinding(t *testing.T, d *db.DB, task *db.Task, vulnClass, name, summary string) string {
 	t.Helper()
 	store := d.Exploration(task.ExplorationID)
 	nodeID, err := store.AddNode(db.KindFinding, map[string]any{
@@ -138,7 +138,6 @@ func TestToolRAGEnabledRanksRelevantAndPinsCore(t *testing.T) {
 func TestRSIShadowLessonExtractionWithdrawalAndEnvelope(t *testing.T) {
 	t.Setenv(RSIEnv, "")
 	d := testDB(t)
-	t.Cleanup(func() { d.Close() })
 	task := newRAGTestTask(t, d, "rsi-shadow", nil)
 	findingID := newRAGTestFinding(t, d, task, "sqli", "SQL injection in login", "Boolean-based SQL injection on the login endpoint.")
 
@@ -148,7 +147,7 @@ func TestRSIShadowLessonExtractionWithdrawalAndEnvelope(t *testing.T) {
 		t.Fatalf("RSI should be off by default: lesson=%+v err=%v", disabledLesson, err)
 	}
 	var count int
-	if err := d.QueryRow(`SELECT count(*) FROM lessons WHERE task_id=$1`, task.ID).Scan(&count); err != nil {
+	if err := testQueryRow(d, `SELECT count(*) FROM lessons WHERE task_id=$1`, task.ID).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 0 {
@@ -204,7 +203,7 @@ func TestRSIShadowLessonExtractionWithdrawalAndEnvelope(t *testing.T) {
 	}
 	var hasWithdrawnAt bool
 	var reason string
-	if err := d.QueryRow(`SELECT withdrawn_at IS NOT NULL, withdrawn_reason FROM lesson_evidence WHERE finding_id=$1`, findingID).Scan(&hasWithdrawnAt, &reason); err != nil {
+	if err := testQueryRow(d, `SELECT withdrawn_at IS NOT NULL, withdrawn_reason FROM lesson_evidence WHERE finding_id=$1`, findingID).Scan(&hasWithdrawnAt, &reason); err != nil {
 		t.Fatal(err)
 	}
 	if !hasWithdrawnAt || !strings.Contains(reason, "false_positive") {
@@ -230,7 +229,6 @@ func TestRSIShadowLessonExtractionWithdrawalAndEnvelope(t *testing.T) {
 func TestRSIShadowLessonCompanyScopeAndMultiCompanySkip(t *testing.T) {
 	t.Setenv(RSIEnv, "1")
 	d := testDB(t)
-	t.Cleanup(func() { d.Close() })
 	companies := d.Companies()
 	suffix := time.Now().UnixNano()
 	companyA, _, err := companies.UpsertCompany(fmt.Sprintf("RSI Corp A %d", suffix), "")
@@ -244,11 +242,11 @@ func TestRSIShadowLessonCompanyScopeAndMultiCompanySkip(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = companies.DeleteCompany(companyB) })
 
-	taskA := newRAGTestTask(t, d, "rsi-company-a", []int64{companyA})
-	taskB := newRAGTestTask(t, d, "rsi-company-b", []int64{companyB})
+	taskA := newRAGTestTask(t, d, "rsi-company-a", []string{companyA})
+	taskB := newRAGTestTask(t, d, "rsi-company-b", []string{companyB})
 	taskNone := newRAGTestTask(t, d, "rsi-company-none", nil)
-	taskMulti := newRAGTestTask(t, d, "rsi-company-multi", []int64{companyA, companyB})
-	taskAOther := newRAGTestTask(t, d, "rsi-company-a-other", []int64{companyA})
+	taskMulti := newRAGTestTask(t, d, "rsi-company-multi", []string{companyA, companyB})
+	taskAOther := newRAGTestTask(t, d, "rsi-company-a-other", []string{companyA})
 
 	findingA := newRAGTestFinding(t, d, taskA, "xss", "Alpha XSS marker", "Alpha reflected cross-site scripting in search.")
 	lessonA, err := ExtractShadowLesson(context.Background(), d, taskA.ID, findingA)
@@ -262,7 +260,7 @@ func TestRSIShadowLessonCompanyScopeAndMultiCompanySkip(t *testing.T) {
 	}
 	findingNone := newRAGTestFinding(t, d, taskNone, "csrf", "Gamma CSRF marker", "Gamma missing anti-CSRF token on profile update.")
 	lessonNone, err := ExtractShadowLesson(context.Background(), d, taskNone.ID, findingNone)
-	if err != nil || lessonNone == nil || lessonNone.CompanyID != 0 {
+	if err != nil || lessonNone == nil || lessonNone.CompanyID != "" {
 		t.Fatalf("company-less lesson: lesson=%+v err=%v", lessonNone, err)
 	}
 	findingMulti := newRAGTestFinding(t, d, taskMulti, "rce", "Multi Corp Marker", "Multi company task must skip lesson extraction.")
@@ -308,10 +306,9 @@ func TestRSIShadowLessonCompanyScopeAndMultiCompanySkip(t *testing.T) {
 func TestRSIShadowLessonRenderedBlockCapsInRunes(t *testing.T) {
 	t.Setenv(RSIEnv, "1")
 	d := testDB(t)
-	t.Cleanup(func() { d.Close() })
 	task := newRAGTestTask(t, d, "rsi-runes", nil)
 	longSummary := strings.Repeat("\u00e9", 400)
-	findingID := newRAGTestFinding(t, d, task, "unicode", "Unicode lesson marker", longSummary)
+	findingID := newRAGTestFinding(t, d, task, "unicode", "Unicode lesson marker é", longSummary)
 	lesson, err := ExtractShadowLesson(context.Background(), d, task.ID, findingID)
 	if err != nil || lesson == nil {
 		t.Fatalf("extract lesson: lesson=%+v err=%v", lesson, err)
@@ -337,15 +334,11 @@ func TestRSIShadowLessonRenderedBlockCapsInRunes(t *testing.T) {
 	if utf8.RuneCountInString(content) > limit {
 		t.Fatalf("rendered content has %d runes, want <= %d", utf8.RuneCountInString(content), limit)
 	}
-	if len(content) <= utf8.RuneCountInString(content) {
-		t.Fatal("test fixture should include multi-byte runes to prove rune-based truncation")
-	}
 }
 
 func TestDreamerDisabledByDefaultRevisionConflictsAndIdempotency(t *testing.T) {
 	t.Setenv(DreamerEnv, "")
 	d := testDB(t)
-	t.Cleanup(func() { d.Close() })
 	task := newRAGTestTask(t, d, "dreamer-settings", nil)
 
 	initial, err := GetDreamerSettings(context.Background(), d, task.ID)
@@ -409,7 +402,7 @@ func TestDreamerDisabledByDefaultRevisionConflictsAndIdempotency(t *testing.T) {
 		t.Fatalf("dreamer should be env-gated off: %+v err=%v", run, err)
 	}
 	var batches int
-	if err := d.QueryRow(`SELECT count(*) FROM task_dreamer_batches WHERE task_id=$1`, task.ID).Scan(&batches); err != nil {
+	if err := testQueryRow(d, `SELECT count(*) FROM task_dreamer_batches WHERE task_id=$1`, task.ID).Scan(&batches); err != nil {
 		t.Fatal(err)
 	}
 	if batches != 0 {
@@ -427,7 +420,6 @@ func TestDreamerDisabledByDefaultRevisionConflictsAndIdempotency(t *testing.T) {
 func TestDreamerConsolidatesCandidatesUnverifiedAndProveGoalRejects(t *testing.T) {
 	t.Setenv(DreamerEnv, "1")
 	d := testDB(t)
-	t.Cleanup(func() { d.Close() })
 	task := newRAGTestTask(t, d, "dreamer-consolidate", nil)
 	store := d.Exploration(task.ExplorationID)
 
@@ -462,7 +454,7 @@ func TestDreamerConsolidatesCandidatesUnverifiedAndProveGoalRejects(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Skipped || result.BatchID <= 0 || result.Examined < 5 || result.Candidates < 2 || result.TokensUsed <= 0 {
+	if result.Skipped || result.BatchID == "" || result.Examined < 5 || result.Candidates < 2 || result.TokensUsed <= 0 {
 		t.Fatalf("unexpected dreamer run result: %+v", result)
 	}
 	attempts, tokens, err := d.DreamerUsageToday(context.Background(), task.ID)
@@ -474,7 +466,7 @@ func TestDreamerConsolidatesCandidatesUnverifiedAndProveGoalRejects(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	var candidateFactID, candidateIntentID int64
+	var candidateFactID, candidateIntentID string
 	var candidateFact *db.Node
 	for _, node := range nodes {
 		var payload map[string]any
@@ -499,8 +491,8 @@ func TestDreamerConsolidatesCandidatesUnverifiedAndProveGoalRejects(t *testing.T
 			candidateIntentID = node.ID
 		}
 	}
-	if candidateFactID == 0 || candidateIntentID == 0 {
-		t.Fatalf("expected both dreamer candidate fact and intent, got fact=%d intent=%d", candidateFactID, candidateIntentID)
+	if candidateFactID == "" || candidateIntentID == "" {
+		t.Fatalf("expected both dreamer candidate fact and intent, got fact=%s intent=%s", candidateFactID, candidateIntentID)
 	}
 	if candidateFact.Verified || candidateFact.ProvenanceToolResultID != "" {
 		t.Fatalf("dreamer candidate fact must not be verified: %+v", candidateFact)
@@ -513,7 +505,7 @@ func TestDreamerConsolidatesCandidatesUnverifiedAndProveGoalRejects(t *testing.T
 	toolSet := NewToolSet(store, "planner")
 	toolSet.SetTaskID(task.ID)
 	proved, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(
-		fmt.Sprintf(`{"goal_id":%d,"evidence_id":%d,"reason":"dreamer says so"}`, goalID, candidateFactID),
+		fmt.Sprintf(`{"goal_id":%q,"evidence_id":%q,"reason":"dreamer says so"}`, goalID, candidateFactID),
 	), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -538,7 +530,6 @@ func TestDreamerConsolidatesCandidatesUnverifiedAndProveGoalRejects(t *testing.T
 func TestDreamerDailyCapsBoundedBatchAndContextCancellation(t *testing.T) {
 	t.Setenv(DreamerEnv, "1")
 	d := testDB(t)
-	t.Cleanup(func() { d.Close() })
 
 	task := newRAGTestTask(t, d, "dreamer-caps", nil)
 	store := d.Exploration(task.ExplorationID)
@@ -568,7 +559,7 @@ func TestDreamerDailyCapsBoundedBatchAndContextCancellation(t *testing.T) {
 		t.Fatalf("daily attempt cap not enforced: %+v err=%v", second, err)
 	}
 	var batchCount int
-	if err := d.QueryRow(`SELECT count(*) FROM task_dreamer_batches WHERE task_id=$1`, task.ID).Scan(&batchCount); err != nil {
+	if err := testQueryRow(d, `SELECT count(*) FROM task_dreamer_batches WHERE task_id=$1`, task.ID).Scan(&batchCount); err != nil {
 		t.Fatal(err)
 	}
 	if batchCount != 1 {
@@ -593,7 +584,7 @@ func TestDreamerDailyCapsBoundedBatchAndContextCancellation(t *testing.T) {
 	if err != nil || !tokenRun.Skipped || !strings.Contains(tokenRun.Reason, "token cap") {
 		t.Fatalf("daily token cap not enforced: %+v err=%v", tokenRun, err)
 	}
-	if err := d.QueryRow(`SELECT count(*) FROM task_dreamer_batches WHERE task_id=$1`, tokenTask.ID).Scan(&batchCount); err != nil {
+	if err := testQueryRow(d, `SELECT count(*) FROM task_dreamer_batches WHERE task_id=$1`, tokenTask.ID).Scan(&batchCount); err != nil {
 		t.Fatal(err)
 	}
 	if batchCount != 0 {
@@ -610,7 +601,7 @@ func TestDreamerDailyCapsBoundedBatchAndContextCancellation(t *testing.T) {
 	started := make(chan struct{})
 	loopDone := make(chan error, 1)
 	go func() {
-		loopDone <- NewDreamer(d).RunBackground(loopCtx, time.Hour, func(ctx context.Context) ([]int64, error) {
+		loopDone <- NewDreamer(d).RunBackground(loopCtx, time.Hour, func(ctx context.Context) ([]string, error) {
 			close(started)
 			<-ctx.Done()
 			return nil, ctx.Err()

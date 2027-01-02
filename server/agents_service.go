@@ -154,7 +154,7 @@ func (service *agentService) GetAgent(key string) (map[string]any, error) {
 	}, nil
 }
 
-func agentVisibility(pg *db.DB, id int64) map[string]any {
+func agentVisibility(pg *db.DB, id string) map[string]any {
 	mcp, _ := pg.AgentVisible(id, "mcp")
 	skills, _ := pg.AgentSkillNames(id)
 	if skills == nil {
@@ -208,7 +208,7 @@ func (service *agentService) SaveAgentConfig(key string, request api.AgentConfig
 	}
 	server := service.server
 	if request.LLMProfileID != nil {
-		var profileID *int64
+		var profileID *string
 		if err := json.Unmarshal(request.LLMProfileID, &profileID); err != nil {
 			return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "llm_profile_id is malformed", Cause: err}
 		}
@@ -447,7 +447,7 @@ func (service *agentService) CreateTrigger(key string, request api.AgentTriggerR
 	return created, nil
 }
 
-func (service *agentService) UpdateTrigger(id int64, request api.AgentTriggerRequest) (map[string]any, error) {
+func (service *agentService) UpdateTrigger(id string, request api.AgentTriggerRequest) (map[string]any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -463,7 +463,7 @@ func (service *agentService) UpdateTrigger(id int64, request api.AgentTriggerReq
 	return map[string]any{"ok": true}, nil
 }
 
-func (service *agentService) DeleteTrigger(id int64) (map[string]any, error) {
+func (service *agentService) DeleteTrigger(id string) (map[string]any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -519,7 +519,7 @@ func (service *agentService) SetAgentVisibility(key string, request api.AgentVis
 	return map[string]any{"ok": true}, nil
 }
 
-func (service *agentService) ResourceVisibility(kind string, id int64) (map[string]any, error) {
+func (service *agentService) ResourceVisibility(kind string, id string) (map[string]any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -528,7 +528,7 @@ func (service *agentService) ResourceVisibility(kind string, id int64) (map[stri
 	if err != nil {
 		return nil, agentDBError(err)
 	}
-	return map[string]any{"agents": idStrings(agents)}, nil
+	return map[string]any{"agents": agents}, nil
 }
 
 func (service *agentService) ToggleVisibility(request api.ToggleVisibilityRequest) (map[string]any, error) {
@@ -551,7 +551,7 @@ func (service *agentService) SkillVisibility(name string) (map[string]any, error
 	if err != nil {
 		return nil, agentDBError(err)
 	}
-	return map[string]any{"agents": idStrings(agents)}, nil
+	return map[string]any{"agents": agents}, nil
 }
 
 func (service *agentService) ToggleSkillVisibility(request api.ToggleSkillVisibilityRequest) (map[string]any, error) {

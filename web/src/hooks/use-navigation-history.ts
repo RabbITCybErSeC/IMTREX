@@ -88,38 +88,35 @@ export function useNavigationHistory<T extends NavigationHistoryValues>(defaults
     return () => window.removeEventListener("popstate", syncFromLocation);
   }, [keys]);
 
-  const update = React.useCallback(
-    (updates: Record<string, unknown>, options?: { replace?: boolean }) => {
-      if (typeof window === "undefined") {
-        return;
-      }
-      const search = buildHistorySearch(window.location.search, updates);
-      const url = `${window.location.pathname}${search}${window.location.hash}`;
-      if (options?.replace) {
-        window.history.replaceState(window.history.state, "", url);
-      } else {
-        window.history.pushState(window.history.state, "", url);
-      }
-      setValues((current) => {
-        const next = { ...current } as Record<string, string>;
-        for (const [key, raw] of Object.entries(updates)) {
-          const value = sanitizeHistoryValue(raw);
-          if (value === null) {
-            const fallback = (defaultsRef.current as Record<string, string>)[key];
-            if (fallback !== undefined) {
-              next[key] = fallback;
-            } else {
-              delete next[key];
-            }
+  const update = React.useCallback((updates: Record<string, unknown>, options?: { replace?: boolean }) => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const search = buildHistorySearch(window.location.search, updates);
+    const url = `${window.location.pathname}${search}${window.location.hash}`;
+    if (options?.replace) {
+      window.history.replaceState(window.history.state, "", url);
+    } else {
+      window.history.pushState(window.history.state, "", url);
+    }
+    setValues((current) => {
+      const next = { ...current } as Record<string, string>;
+      for (const [key, raw] of Object.entries(updates)) {
+        const value = sanitizeHistoryValue(raw);
+        if (value === null) {
+          const fallback = (defaultsRef.current as Record<string, string>)[key];
+          if (fallback !== undefined) {
+            next[key] = fallback;
           } else {
-            next[key] = value;
+            delete next[key];
           }
+        } else {
+          next[key] = value;
         }
-        return next as T;
-      });
-    },
-    [],
-  );
+      }
+      return next as T;
+    });
+  }, []);
 
   return { values, params: values, hydrated, update };
 }

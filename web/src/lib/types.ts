@@ -7,7 +7,7 @@ export type EngineMode = "exploring" | "paused" | "stalled" | "idle";
 export interface Task {
   id: string;
   name?: string; // optional task name; empty/absent = unnamed, display falls back to the description
-  category_id?: number;
+  category_id?: string;
   category_name?: string;
   pinned?: boolean;
   pinned_at?: string | null;
@@ -30,15 +30,15 @@ export interface Task {
   goals_met?: number;
   engine_mode?: EngineMode;
   tokens?: TokenTotal; // whole-task token consumption
-  llm_profile_id?: number; // LLM profile used; absent = default profile
-  llm_profile_ids?: number[]; // ordered task-level failover chain
-  active_llm_profile_id?: number; // profile used by the next LLM call
+  llm_profile_id?: string; // LLM profile used; absent = default profile
+  llm_profile_ids?: string[]; // ordered task-level failover chain
+  active_llm_profile_id?: string; // profile used by the next LLM call
   llm_failover_state?: "default" | "ready" | "chain_exhausted" | string;
   llm_failover_reason?: string;
   llm_rotate?: boolean; // distribute worker intents round-robin across the task chain
   source_task_ids?: string[]; // directly related tasks inherited as read-only context
   archive_blocked_by_task_id?: string; // live direct dependent that must be archived first
-  company_ids?: number[]; // associated company scopes; current company assets join the task at creation
+  company_ids?: string[]; // associated company scopes; current company assets join the task at creation
   coverage_enabled?: boolean; // asset-coverage feature switch (fixed at creation, on by default); false = no coverage computation/display
   turbo?: boolean; // automatic approval of routine target-gate and ask approvals with hard brakes preserved
 }
@@ -46,7 +46,7 @@ export interface Task {
 export type TargetGateMode = "auto" | "on" | "off";
 
 export interface TargetPin {
-  id: number;
+  id: string;
   scope_type: string;
   scope_id: string;
   target_key: string;
@@ -70,8 +70,8 @@ export interface TargetGatePosture {
 }
 
 export interface TaskCredential {
-  id: number;
-  task_id: number;
+  id: string;
+  task_id: string;
   label: string;
   username: string;
   password: string;
@@ -83,7 +83,7 @@ export interface TaskCredential {
 }
 
 export interface TaskCategory {
-  id: number;
+  id: string;
   name: string;
   task_count: number;
   created_at: string;
@@ -91,11 +91,11 @@ export interface TaskCategory {
 }
 
 export interface TaskTemplate {
-  id: number;
+  id: string;
   name: string;
   description: string;
   goal: string;
-  category_id?: number | null; // preset category; null/absent = none
+  category_id?: string | null; // preset category; null/absent = none
   intercept_rules?: AssetInterceptRuleInput[]; // preset task-level intercept/allow rules
   created_at: string;
   updated_at: string;
@@ -141,8 +141,8 @@ export interface TaskArchiveTokenStats {
 }
 
 export interface TaskArchive {
-  id: number;
-  task_id: number;
+  id: string;
+  task_id: string;
   state: TaskArchiveState;
   phase: string;
   progress: number;
@@ -156,9 +156,9 @@ export interface TaskArchive {
   task_description: string;
   task_goal: string;
   original_status: TaskStatus;
-  category_id?: number;
+  category_id?: string;
   category_name?: string;
-  source_task_ids: number[];
+  source_task_ids: string[];
   remaining_timeout_seconds: number;
   data_counts: Record<string, number>;
   aggregate_stats: {
@@ -182,7 +182,7 @@ export interface TaskArchivePage {
 
 export interface ArchiveBatchItem {
   id: string;
-  archive_id?: number;
+  archive_id?: string;
   ok: boolean;
   queued: boolean;
   error?: string;
@@ -261,10 +261,10 @@ export interface TaskAssetView {
 export type NewAssetType = "root_domain" | "ip" | "subdomain" | "app" | "service" | "endpoint";
 
 export interface Asset {
-  id: number;
+  id: string;
   type: NewAssetType;
-  company_id?: number;
-  task_ids: number[];
+  company_id?: string;
+  task_ids: string[];
   domain?: string;
   root_domain?: string;
   ip?: string;
@@ -295,18 +295,18 @@ export interface Asset {
   last_seen: string;
   task_source?: string;
   task_source_summary?: string;
-  task_source_node_id?: number;
+  task_source_node_id?: string;
 }
 
 export interface IntentAsset {
-  intent_id: number | string;
-  asset_id: number;
+  intent_id: string;
+  asset_id: string;
   type: NewAssetType;
   label: string;
   source: string;
   source_summary: string;
-  source_node_id?: number;
-  source_task_id: number;
+  source_node_id?: string;
+  source_task_id: string;
   inherited: boolean;
 }
 
@@ -334,8 +334,8 @@ export interface CoverageGraphNode {
   label: string;
   tested: boolean;
   in_scope: boolean;
-  asset_id?: number;
-  company_id?: number;
+  asset_id?: string;
+  company_id?: string;
   domain?: string;
   root_domain?: string;
   ip?: string;
@@ -359,7 +359,7 @@ export interface CoverageGraphData {
 
 // Intents/facts/findings linked to an asset in this task's exploration graph (used by the coverage node drawer).
 export interface CoverageAssetRef {
-  id: number;
+  id: string;
   kind: string;
   state: string;
   summary: string;
@@ -394,10 +394,10 @@ export interface WorkspaceFile {
 
 // One entry of the task's test scope (coverage denominator + authorization boundary).
 export interface TaskScopeRow {
-  id: number;
-  task_id: number;
+  id: string;
+  task_id: string;
   kind: "company" | "root_domain" | "subdomain" | "ip" | "cidr" | "icp" | "keyword";
-  company_id?: number;
+  company_id?: string;
   company_name?: string; // resolved by the backend JOIN on companies; only set when kind=company
   domain?: string;
   net?: string;
@@ -427,8 +427,8 @@ export interface CompanyScopeMutation {
 
 // One company asset-scope rule (the single source of truth for attribution).
 export interface ScopeRow {
-  id: number;
-  company_id: number;
+  id: string;
+  company_id: string;
   kind: CompanyScopeKind;
   domain?: string; // set when kind=domain
   net?: string; // set when kind=ip|cidr
@@ -439,7 +439,7 @@ export interface ScopeRow {
 
 // Company: the type=company asset node + logo + asset count + asset-scope rules.
 export interface Company {
-  id: number;
+  id: string;
   name: string;
   logo?: string; // remote logo URL; empty falls back to the name's first letter
   asset_count: number;
@@ -565,7 +565,7 @@ export interface FindingsPage {
 }
 
 export interface FindingGroup {
-  task_id: string | number | null;
+  task_id: string | null;
   task_name?: string; // optional task name; empty/absent = unnamed
   task_description: string;
   task_status: string;
@@ -607,7 +607,7 @@ export interface FindingStats {
 // FindingTaskOption is one item of the findings page's "by task" filter dropdown: a task with
 // findings (an empty description means the task was deleted; the UI falls back to the id) and its finding count.
 export interface FindingTaskOption {
-  id: string | number;
+  id: string;
   name?: string; // optional task name; empty/absent = unnamed
   description: string;
   count: number;
@@ -637,8 +637,8 @@ export interface FindingAssetNode {
   parent?: string;
   kind: FindingAssetKind;
   label: string;
-  asset_id?: number;
-  company_id?: number;
+  asset_id?: string;
+  company_id?: string;
   self: number; // findings attached directly to this asset
   total: number; // including descendants, deduplicated by finding
   critical: number;
@@ -706,7 +706,7 @@ export interface Activity {
 }
 
 export interface LLMAuditProfile {
-  id: number;
+  id: string;
   name: string;
   format: string;
   model: string;
@@ -720,7 +720,7 @@ export interface LLMTransition {
 }
 
 export interface TaskLLMResolution {
-  profile_id?: number;
+  profile_id?: string;
   name: string;
   format: string;
   model: string;
@@ -737,7 +737,7 @@ export interface TaskLLMResolutions {
 
 // ---- Agent triggers (P3 scheduling, custom agents only) ----
 export interface AgentTrigger {
-  id: number;
+  id: string;
   agent_key: string;
   enabled: boolean;
   interval_sec: number; // interval: every N seconds (0 = no interval)
@@ -758,16 +758,16 @@ export interface AgentTrigger {
 
 // ---- Conversations (chat page) ----
 export interface ActiveFindingRetest {
-  id: number;
+  id: string;
   finding_id: string;
-  conversation_id: number;
+  conversation_id: string;
   status: "pending" | "running";
 }
 
 export interface FindingRetest {
-  id: number;
-  finding_id: number;
-  conversation_id: number | null;
+  id: string;
+  finding_id: string;
+  conversation_id: string | null;
   status: "pending" | "running" | "completed" | "failed" | "stopped";
   verdict: "" | "reproduced" | "fixed" | "inconclusive";
   notes: string;
@@ -780,11 +780,11 @@ export interface FindingRetest {
 }
 
 export interface Conversation {
-  id: number;
+  id: string;
   running?: boolean; // live server state, returned with the conversation list
   agent_key: string;
   title: string;
-  llm_profile_id?: number;
+  llm_profile_id?: string;
   pinned?: boolean;
   pinned_at?: string | null;
   created_at: string;
@@ -794,7 +794,7 @@ export interface Conversation {
 // ---- Backend logs (/logs page) ----
 export interface LogLine {
   seq: number;
-  db_id?: number; // server_logs.id; present for DB-persisted lines
+  db_id?: string; // server_logs.id; present for DB-persisted lines
   ts: string;
   level: "info" | "warn" | "error";
   tag: string;
@@ -951,6 +951,22 @@ export interface TrafficHost {
   count: number;
 }
 
+// ---- Chat bridges (Telegram) ----
+export interface ChatBridge {
+  id: string;
+  kind: string;
+  name: string;
+  enabled: boolean;
+  has_bot_token: boolean;
+  bot_token_masked?: string;
+  allowed_chat_ids: string[];
+  allowed_user_ids: string[];
+  share_text: boolean;
+  config_version: number;
+  created_at: string;
+  updated_at: string;
+}
+
 // ---- App settings (runtime toggles) ----
 export interface Settings {
   traffic_capture: boolean;
@@ -999,8 +1015,8 @@ export interface Settings {
 // filtering. The backend validates none of them: malformed config is treated as a match (better to over-send than to miss).
 export interface NotificationFilter {
   min_severity?: string; // "" | low | medium | high | critical
-  task_ids?: number[]; // empty = no limit; non-empty requires an intersection with the finding's task
-  asset_ids?: number[]; // empty = no limit; non-empty requires an intersection with the finding's anchored assets
+  task_ids?: string[]; // empty = no limit; non-empty requires an intersection with the finding's task
+  asset_ids?: string[]; // empty = no limit; non-empty requires an intersection with the finding's anchored assets
   vulnclass_include?: string[]; // empty = accept all; non-empty requires the vulnerability class to hit any keyword (case-insensitive substring)
   vulnclass_exclude?: string[]; // excluded when any keyword hits (exclusion wins over inclusion)
   on_status_change?: boolean; // whether to also receive finding disposition status-change events
@@ -1009,7 +1025,7 @@ export interface NotificationFilter {
 // NotificationChannel is one channel instance. config fields vary by kind, and credential
 // fields are replaced on read with "__masked__" masked values — sending them back as-is means "unchanged".
 export interface NotificationChannel {
-  id: number;
+  id: string;
   name: string;
   kind: string;
   enabled: boolean;
@@ -1049,10 +1065,10 @@ export interface NotificationMeta {
 
 // NotificationDelivery is one delivery record, used for delivery history and failed resends.
 export interface NotificationDelivery {
-  id: number;
+  id: string;
   finding_id: string;
   event_kind: string; // finding_created | finding_status_changed
-  channel_id: number;
+  channel_id: string;
   channel_name: string;
   channel_kind: string;
   state: "pending" | "sending" | "sent" | "failed" | "skipped";
@@ -1075,6 +1091,13 @@ export interface LLMProfile {
   proxy?: string;
   model: string;
   api_key_hint?: string;
+  api_key_set?: boolean;
+  custom_headers?: Record<string, string>;
+  user_agent?: string;
+  input_price_per_1m?: number | null;
+  output_price_per_1m?: number | null;
+  cache_read_price_per_1m?: number | null;
+  cache_write_price_per_1m?: number | null;
   rate_per_second: number;
   rate_per_minute: number;
   context_window_k?: number;
@@ -1162,7 +1185,7 @@ export interface Agent {
   role: string;
   builtin: boolean;
   enabled: boolean;
-  llm_profile_id?: number | null; // bound LLM profile; null/absent = follow task/conversation/global
+  llm_profile_id?: string | null; // bound LLM profile; null/absent = follow task/conversation/global
   max_turns?: number; // 0 = unlimited
   run_seconds?: number; // wall-clock cap for one worker run (seconds); 0 = unlimited
   web_search?: boolean; // whether web search is enabled (gated by the system master switch)
@@ -1196,9 +1219,9 @@ export interface AgentDetail {
   prompt: string;
   variables: PromptVar[];
   versions: PromptVersion[];
-  visibility: { mcp: number[]; skill: string[] };
+  visibility: { mcp: string[]; skill: string[] };
   // bindable LLM profile candidates (for the default-model dropdown); the current binding is agent.llm_profile_id
-  llm_profiles?: { id: number; name: string; model: string; is_default: boolean }[];
+  llm_profiles?: { id: string; name: string; model: string; is_default: boolean }[];
   wrapup_prompt?: string; // saved wrap-up prompt (empty = built-in default)
   wrapup_default?: string; // built-in default wrap-up prompt (placeholder / restore default)
   wrapup_max_turns?: number; // saved wrap-up turns (0 = built-in default)
@@ -1213,7 +1236,7 @@ export interface AgentDetail {
 
 // ---- MCP ----
 export interface MCPServer {
-  id: number;
+  id: string;
   name: string;
   transport: "stdio" | "http" | "sse";
   command?: string;
@@ -1222,6 +1245,7 @@ export interface MCPServer {
   url?: string;
   enabled: boolean;
   insecure?: boolean; // http: skip TLS cert verification (self-signed servers)
+  env_set?: boolean;
   tools?: string[]; // mcp_tools_cache (names only, for the count)
 }
 
@@ -1251,7 +1275,7 @@ export interface SkillItem {
 export interface SkillCall {
   ts: string;
   agent_key: string;
-  task_id: number; // 0 = non-task context (chat session)
+  task_id: string; // 0 = non-task context (chat session)
   session_id: string;
   args_len: number;
 }
@@ -1296,10 +1320,10 @@ export interface Stats {
 // ---- Intercept Rules ----
 export type InterceptAction = "allow" | "deny" | "ask";
 export type InterceptMatchTarget = "tool_name" | "tool_input";
-export type InterceptMatchType = "string" | "regex";
+export type InterceptMatchType = "string" | "regex" | "argv";
 
 export interface InterceptRule {
-  id: number;
+  id: string;
   name: string;
   enabled: boolean;
   priority: number;
@@ -1338,7 +1362,7 @@ export interface AssetInterceptRuleInput {
 }
 
 export interface AssetInterceptRule {
-  id: number;
+  id: string;
   enabled: boolean;
   action?: AssetInterceptAction; // global rules omit this field (always intercept); task-level rules distinguish block/allow
   kind: AssetInterceptKind;
@@ -1351,9 +1375,9 @@ export interface AssetInterceptRule {
 
 export interface InterceptPending {
   decision_source?: "rule" | "model" | "unknown" | "";
-  id: number;
-  rule_id?: number;
-  conversation_id?: number;
+  id: string;
+  rule_id?: string;
+  conversation_id?: string;
   task_id?: string;
   agent_name: string;
   tool_name: string;
@@ -1368,7 +1392,7 @@ export interface InterceptPending {
 // JudgeConfig: global config for model-fallback approval (the model decides only when no intercept rule matched).
 export interface JudgeConfig {
   enabled: boolean;
-  profile_id: number; // 0 = follow the active/default profile
+  profile_id: string; // empty = follow the active/default profile
   prompt: string; // verdict prompt; on GET, the backend fills in the full built-in template when unset
   timeout_seconds: number; // model call timeout
   fail_action: "allow" | "ask" | "deny"; // fallback when the model errors/times out/returns an unparsable answer
@@ -1425,7 +1449,7 @@ export interface SSTask {
 // ConvTokenSummary — one conversation's token total (+ profile/date) for merging
 // chat usage into the dashboard token stats. GET /api/tokens/conversations.
 export interface ConvTokenSummary {
-  llm_profile_id: number | null;
+  llm_profile_id: string | null;
   created_at: string;
   input_tokens: number;
   output_tokens: number;
@@ -1435,8 +1459,8 @@ export interface ConvTokenSummary {
 
 // ---- Command recording (Bash execution history) ----
 export interface CommandRecord {
-  id: number;
-  exploration_id: number;
+  id: string;
+  exploration_id: string;
   worker: string;
   tool: string;
   command: string; // raw tool input (JSON)
@@ -1454,7 +1478,7 @@ export interface ToolStat {
 
 // ---- LLM recording ----
 export interface LLMRecordItem {
-  id: number;
+  id: string;
   ts: string;
   model: string;
   profile_name: string;
@@ -1498,10 +1522,10 @@ export interface InterceptReviewInput {
   };
   // Version 1 snapshots are immutable and remain readable in historical audits.
   task?: {
-    task_id: number;
+    task_id: string;
     description: string;
     goal: string;
-    constraints: { id: number; kind: string; text: string; origin: string; created_at: number }[];
+    constraints: { id: string; kind: string; text: string; origin: string; created_at: number }[];
     truncated?: boolean;
   };
   working_directory?: string;
@@ -1545,7 +1569,7 @@ export interface InterceptAudit {
   decision_reason?: string;
   rule_name?: string;
   config_digest?: string;
-  profile_id?: number;
+  profile_id?: string;
   execution_status: "not_started" | "not_executed" | "awaiting_result" | "succeeded" | "failed" | "unknown";
   output?: string;
   output_truncated?: boolean;
@@ -1649,7 +1673,7 @@ export interface UpdateProgress {
 
 // Original execution selected from an approval, never submitted to the reviewer.
 export interface InterceptExecution {
-  conversation_id: number | null;
+  conversation_id: string | null;
   task_id: string | null;
   session: string;
   seq: number;

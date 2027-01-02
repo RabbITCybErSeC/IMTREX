@@ -137,12 +137,11 @@ func (service *conversationService) SendTaskChat(taskID string, request api.Task
 			record.MainSeg = &mainSeg
 			server.engine.emitActivity(task, record)
 		}
-		numericID, _ := strconv.ParseInt(task.ID, 10, 64)
 		resume := func() { server.reviveTask(task) }
 		taskDir := filepath.Join(server.m.dir, "tasks", task.ID)
 		message := composeAgentMessage(agentMessage, attachments, taskDir)
 		server.engine.BeginLLMCall(task.ID)
-		_, err := main.Chat(ctx, numericID, mainSeg, server.m.Assets(), task.Store, task.Goal, message, emit, task.Notify, resume, task.NotifyGoal, task.NotifyHint)
+		_, err := main.Chat(ctx, task.ID, mainSeg, server.m.Assets(), task.Store, task.Goal, message, emit, task.Notify, resume, task.NotifyGoal, task.NotifyHint)
 		server.engine.EndLLMCall(task.ID)
 		if err != nil && ctx.Err() == nil {
 			server.engine.emitActivity(task, db.Activity{Worker: "mainagent", Kind: "text", IsError: true, Summary: "(the main agent errored: " + err.Error() + ")", MainSeg: &mainSeg})
@@ -263,10 +262,10 @@ func (service *conversationService) RenameConversation(id string, request api.Re
 	return updated, nil
 }
 
-func (service *conversationService) DeleteConversation(id string) (int64, error) {
+func (service *conversationService) DeleteConversation(id string) (string, error) {
 	pg, conversation, err := service.conversationByID(id)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	service.cancelConversationAndSide(conversation.ID)
 	return conversation.ID, chatStorageError(pg.DeleteConversation(conversation.ID))
@@ -277,10 +276,10 @@ func (service *conversationService) DeleteConversations(request api.DeleteConver
 	if err != nil {
 		return nil, err
 	}
-	ids := make([]int64, 0, len(request.IDs))
-	seen := make(map[int64]struct{}, len(request.IDs))
+	ids := make([]string, 0, len(request.IDs))
+	seen := make(map[string]struct{}, len(request.IDs))
 	for _, id := range request.IDs {
-		if id <= 0 {
+		if id == "" {
 			return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid conversation id"}
 		}
 		if _, exists := seen[id]; exists {
@@ -299,7 +298,7 @@ func (service *conversationService) DeleteConversations(request api.DeleteConver
 	if err != nil {
 		return nil, chatStorageError(err)
 	}
-	deletedSet := make(map[int64]struct{}, len(deleted))
+	deletedSet := make(map[string]struct{}, len(deleted))
 	for _, id := range deleted {
 		deletedSet[id] = struct{}{}
 	}
@@ -337,7 +336,7 @@ func (service *conversationService) ConversationMessages(id, rawLimit, rawSince,
 	}
 	cursor := before
 	if len(items) > 0 {
-		cursor = items[len(items)-1].ID
+		cursor = items[len(items)-1].Seq
 	}
 	return map[string]any{"items": activityDTOs(items), "cursor": cursor, "running": running, "hasMore": hasMore}, nil
 }
@@ -405,7 +404,7 @@ func (service *conversationService) SendConversationMessage(id string, request a
 		humanTurn.Detail = message
 	}
 	if _, err := pg.AppendConvActivity(conversation.ID, humanTurn); err != nil {
-		log.Printf("[conv %d] append user msg failed: %v", conversation.ID, err)
+		log.Printf("[conv %s] append user msg failed: %v", conversation.ID, err)
 	}
 	if conversation.Title == "" || conversation.Title == "New conversation" {
 		title := firstLine(message, 40)
@@ -425,11 +424,7 @@ func (service *conversationService) conversationByID(rawID string) (*db.DB, *db.
 	if err != nil {
 		return nil, nil, err
 	}
-	id, err := strconv.ParseInt(rawID, 10, 64)
-	if err != nil {
-		return nil, nil, &api.ServiceError{Kind: api.ErrValidation, Message: "bad conversation id", Cause: err}
-	}
-	conversation, err := pg.GetConversation(id)
+	conversation, err := pg.GetConversation(rawID)
 	if err != nil {
 		return nil, nil, chatStorageError(err)
 	}
@@ -446,7 +441,7 @@ func (service *conversationService) chatRunning(key string) bool {
 	return server.chatBusy[key]
 }
 
-func (service *conversationService) validateProfile(id *int64) error {
+func (service *conversationService) validateProfile(id *string) error {
 	if id != nil {
 		if _, ok := service.server.loadProfileConfig(*id); !ok {
 			return &api.ServiceError{Kind: api.ErrValidation, Message: "the specified LLM configuration does not exist or has no API key set"}
@@ -455,7 +450,7 @@ func (service *conversationService) validateProfile(id *int64) error {
 	return nil
 }
 
-func (service *conversationService) cancelConversationAndSide(id int64) {
+func (service *conversationService) cancelConversationAndSide(id string) {
 	service.server.cancelConversation(id)
 	service.server.cancelSideWhere(func(parent sidequestion.Parent) bool { return parent.ConversationID == id })
 }
@@ -557,7 +552,7 @@ func (service *sideQuestionService) AskSideQuestion(ctx context.Context, ref api
 	}
 	server.side.commands.Lock()
 	defer server.side.commands.Unlock()
-	if parent.TaskID > 0 && server.engine.IsDeleting(strconv.FormatInt(parent.TaskID, 10)) {
+	if parent.TaskID != "" && server.engine.IsDeleting(parent.TaskID) {
 		return api.SideQuestionResult{}, &api.ServiceError{Kind: api.ErrConflict, Message: "the task is being archived or deleted"}
 	}
 	key := parent.Key()
@@ -665,36 +660,35 @@ func (service *sideQuestionService) resolveParent(ref api.SideQuestionParent) (s
 	if server.side == nil || server.m.pg == nil {
 		return parent, &api.ServiceError{Kind: api.ErrUnavailable, Message: "the side-question service is unavailable"}
 	}
-	id, err := strconv.ParseInt(ref.ID, 10, 64)
-	if err != nil || id <= 0 {
-		return parent, &api.ServiceError{Kind: api.ErrValidation, Message: "bad id", Cause: err}
+	if ref.ID == "" {
+		return parent, &api.ServiceError{Kind: api.ErrValidation, Message: "bad id"}
 	}
 	if ref.Kind == "conversation" {
-		conversation, err := server.m.pg.GetConversation(id)
+		conversation, err := server.m.pg.GetConversation(ref.ID)
 		if err != nil {
 			return parent, chatStorageError(err)
 		}
 		if conversation == nil {
 			return parent, &api.ServiceError{Kind: api.ErrNotFound, Message: "conversation not found"}
 		}
-		return sidequestion.Parent{ConversationID: id}, nil
+		return sidequestion.Parent{ConversationID: ref.ID}, nil
 	}
 	task, ok := server.m.Task(ref.ID)
 	if !ok {
 		return parent, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
 	}
-	persisted, err := server.m.pg.GetTask(id)
+	persisted, err := server.m.pg.GetTask(ref.ID)
 	if err != nil {
 		return parent, chatStorageError(err)
 	}
 	if persisted == nil || server.engine.IsDeleting(task.ID) {
 		return parent, &api.ServiceError{Kind: api.ErrConflict, Message: "the task is archived or being deleted"}
 	}
-	parent.TaskID, parent.ExplorationID = id, task.ExpID
+	parent.TaskID, parent.ExplorationID = ref.ID, task.ExpID
 	if ref.Kind == "worker" {
-		intentID, err := strconv.ParseInt(ref.IntentID, 10, 64)
-		if err != nil || intentID <= 0 {
-			return parent, &api.ServiceError{Kind: api.ErrValidation, Message: "bad intent id", Cause: err}
+		intentID := ref.IntentID
+		if intentID == "" {
+			return parent, &api.ServiceError{Kind: api.ErrValidation, Message: "bad intent id"}
 		}
 		node, err := task.Store.GetNode(intentID)
 		if err != nil {

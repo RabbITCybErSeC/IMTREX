@@ -7,13 +7,13 @@ import (
 )
 
 type taskLLMResolution struct {
-	ProfileID *int64 `json:"profile_id,omitempty"`
-	Name      string `json:"name"`
-	Format    string `json:"format"`
-	Model     string `json:"model"`
-	Source    string `json:"source"`
-	Available bool   `json:"available"`
-	Reason    string `json:"reason,omitempty"`
+	ProfileID *string `json:"profile_id,omitempty"`
+	Name      string  `json:"name"`
+	Format    string  `json:"format"`
+	Model     string  `json:"model"`
+	Source    string  `json:"source"`
+	Available bool    `json:"available"`
+	Reason    string  `json:"reason,omitempty"`
 }
 
 func (s *Server) resolutionFromProfile(p *db.LLMProfile, source string) taskLLMResolution {

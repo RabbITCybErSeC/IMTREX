@@ -118,9 +118,10 @@ export function ConfigField({
   }
 
   const hint = masked ? (
-    <p className="text-muted-foreground flex items-center gap-1 text-xs">
+    <p className="flex items-center gap-1 text-muted-foreground text-xs">
       <CheckIcon className="size-3" />
-      Saved{maskedTail ? ` (ending in ${maskedTail})` : ""} - entering a new value overwrites it, and clearing it deletes the entry
+      Saved{maskedTail ? ` (ending in ${maskedTail})` : ""} - entering a new value overwrites it, and clearing it
+      deletes the entry
     </p>
   ) : (
     def.help && <p className="text-muted-foreground text-xs">{def.help}</p>

@@ -16,25 +16,25 @@ import (
 )
 
 type Parent struct {
-	ConversationID int64 `json:"conversation_id,omitempty"`
-	TaskID         int64 `json:"task_id,omitempty"`
-	ExplorationID  int64 `json:"exploration_id,omitempty"`
-	IntentID       int64 `json:"intent_id,omitempty"`
+	ConversationID string `json:"conversation_id,omitempty"`
+	TaskID         string `json:"task_id,omitempty"`
+	ExplorationID  string `json:"exploration_id,omitempty"`
+	IntentID       string `json:"intent_id,omitempty"`
 }
 
 func (p Parent) Key() string {
-	if p.ConversationID > 0 {
-		return fmt.Sprintf("conv-%d", p.ConversationID)
+	if p.ConversationID != "" {
+		return "conv-" + p.ConversationID
 	}
-	if p.IntentID > 0 {
-		return fmt.Sprintf("task-%d-exp-%d-worker-i%d", p.TaskID, p.ExplorationID, p.IntentID)
+	if p.IntentID != "" {
+		return fmt.Sprintf("task-%s-exp-%s-worker-i%s", p.TaskID, p.ExplorationID, p.IntentID)
 	}
-	return fmt.Sprintf("task-%d-exp-%d-main", p.TaskID, p.ExplorationID)
+	return fmt.Sprintf("task-%s-exp-%s-main", p.TaskID, p.ExplorationID)
 }
 
 // Model contains only configuration identity, never credentials or proxy URLs.
 type Model struct {
-	ProfileID    int64  `json:"profile_id"`
+	ProfileID    string `json:"profile_id"`
 	Name         string `json:"name"`
 	Format       string `json:"format"`
 	Model        string `json:"model"`

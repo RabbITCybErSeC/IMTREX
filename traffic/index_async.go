@@ -186,7 +186,7 @@ func (t *Traffic) drainPendingFTSBatch() (int64, error) {
 
 	var processed int64
 	for _, row := range batch {
-		var rowID int64
+		var rowID string
 		err := conn.QueryRowContext(ctx, `SELECT rowid FROM exchanges WHERE id=?`, row.exchangeID).Scan(&rowID)
 		if errors.Is(err, sql.ErrNoRows) {
 			if _, err := conn.ExecContext(ctx, `DELETE FROM ex_fts_pending WHERE exchange_id=?`, row.exchangeID); err != nil {

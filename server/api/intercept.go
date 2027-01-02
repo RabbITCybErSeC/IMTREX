@@ -20,17 +20,17 @@ var ErrInterceptGone = errors.New("gone")
 type InterceptService interface {
 	ListRules() (any, error)
 	CreateRule(req InterceptRuleRequest) (any, error)
-	UpdateRule(id int64, req InterceptRuleRequest) (any, error)
-	DeleteRule(id int64) error
-	ToggleRule(id int64, enabled bool) error
+	UpdateRule(id string, req InterceptRuleRequest) (any, error)
+	DeleteRule(id string) error
+	ToggleRule(id string, enabled bool) error
 
 	ListPending() (any, error)
-	GetPending(id int64) (any, error)
-	DecidePending(id int64, decision string) error
+	GetPending(id string) (any, error)
+	DecidePending(id string, decision string) error
 
 	ListHistory(query InterceptListQuery) (InterceptListResult, error)
-	GetHistoryDetail(id int64) (any, error)
-	GetHistoryExecution(id int64, conversationQuery string) (map[string]any, error)
+	GetHistoryDetail(id string) (any, error)
+	GetHistoryExecution(id string, conversationQuery string) (map[string]any, error)
 	ListTaskItems(taskID string, query InterceptListQuery) (InterceptListResult, error)
 
 	GetToolConfig() ([]string, error)
@@ -41,33 +41,33 @@ type InterceptService interface {
 
 	ListAssetRules() (any, error)
 	CreateAssetRule(req AssetInterceptRuleRequest) (any, error)
-	UpdateAssetRule(id int64, req AssetInterceptRuleRequest) (any, error)
-	DeleteAssetRule(id int64) error
-	ToggleAssetRule(id int64, enabled bool) error
+	UpdateAssetRule(id string, req AssetInterceptRuleRequest) (any, error)
+	DeleteAssetRule(id string) error
+	ToggleAssetRule(id string, enabled bool) error
 
-	ListTaskRules(taskID int64) (any, error)
-	CreateTaskRule(taskID int64, req TaskInterceptRuleRequest) (any, error)
-	UpdateTaskRule(taskID int64, ruleID int64, req TaskInterceptRuleRequest) (any, error)
-	DeleteTaskRule(taskID int64, ruleID int64) (bool, error)
-	ToggleTaskRule(taskID int64, ruleID int64, enabled bool) error
+	ListTaskRules(taskID string) (any, error)
+	CreateTaskRule(taskID string, req TaskInterceptRuleRequest) (any, error)
+	UpdateTaskRule(taskID string, ruleID string, req TaskInterceptRuleRequest) (any, error)
+	DeleteTaskRule(taskID string, ruleID string) (bool, error)
+	ToggleTaskRule(taskID string, ruleID string, enabled bool) error
 }
 
 // BatchApprovalRequest carries a batch of pending approval decisions.
 type BatchApprovalRequest struct {
-	IDs      []int64 `json:"ids"`
-	Decision string  `json:"decision"`
-	Note     string  `json:"note"`
+	IDs      []string `json:"ids"`
+	Decision string   `json:"decision"`
+	Note     string   `json:"note"`
 }
 
 // BatchApprovalFailure names one ID that could not be settled.
 type BatchApprovalFailure struct {
-	ID    int64  `json:"id"`
+	ID    string `json:"id"`
 	Error string `json:"error"`
 }
 
 // BatchApprovalResult reports which IDs settled and which failed.
 type BatchApprovalResult struct {
-	Settled []int64                `json:"settled"`
+	Settled []string               `json:"settled"`
 	Failed  []BatchApprovalFailure `json:"failed"`
 }
 
@@ -75,7 +75,7 @@ type BatchApprovalResult struct {
 // batches. Keeping it separate preserves the single-decision interface for
 // existing callers and mocks.
 type BatchApprovalService interface {
-	DecidePendingBatch(ids []int64, decision, note string) (BatchApprovalResult, error)
+	DecidePendingBatch(ids []string, decision, note string) (BatchApprovalResult, error)
 }
 
 // TargetGateService is the optional capability exposing target-gate posture,
@@ -84,7 +84,7 @@ type BatchApprovalService interface {
 type TargetGateService interface {
 	TargetGatePosture() (any, error)
 	ListTaskTargetPins(taskID string) (any, error)
-	RevokeTaskTargetPin(taskID string, pinID int64) (any, error)
+	RevokeTaskTargetPin(taskID string, pinID string) (any, error)
 	SetTaskTargetGate(taskID string, req TaskTargetGateRequest) (any, error)
 }
 
@@ -181,11 +181,6 @@ func (handler *InterceptHandler) RegisterRoutes(engine *gin.Engine) {
 	engine.GET("/api/tasks/:id/target-pins", handler.listTaskTargetPins)
 	engine.DELETE("/api/tasks/:id/target-pins/:pinId", handler.revokeTaskTargetPin)
 
-	engine.GET("/api/intercept/rules", handler.listRules)
-	engine.POST("/api/intercept/rules", handler.createRule)
-	engine.PUT("/api/intercept/rules/:id", handler.updateRule)
-	engine.DELETE("/api/intercept/rules/:id", handler.deleteRule)
-	engine.POST("/api/intercept/rules/:id/toggle", handler.toggleRule)
 	engine.GET("/api/intercept/pending", handler.listPending)
 	engine.GET("/api/intercept/pending/:id", handler.getPending)
 	engine.POST("/api/intercept/pending/:id/decide", handler.decidePending)
@@ -200,17 +195,6 @@ func (handler *InterceptHandler) RegisterRoutes(engine *gin.Engine) {
 	engine.PUT("/api/intercept/judge", handler.setJudgeConfig)
 	engine.GET("/api/intercept/judge/usage", handler.judgeUsage)
 
-	engine.GET("/api/asset-intercept/rules", handler.listAssetRules)
-	engine.POST("/api/asset-intercept/rules", handler.createAssetRule)
-	engine.PUT("/api/asset-intercept/rules/:id", handler.updateAssetRule)
-	engine.DELETE("/api/asset-intercept/rules/:id", handler.deleteAssetRule)
-	engine.POST("/api/asset-intercept/rules/:id/toggle", handler.toggleAssetRule)
-
-	engine.GET("/api/tasks/:id/intercept-rules", handler.listTaskRules)
-	engine.POST("/api/tasks/:id/intercept-rules", handler.createTaskRule)
-	engine.PUT("/api/tasks/:id/intercept-rules/:rid", handler.updateTaskRule)
-	engine.DELETE("/api/tasks/:id/intercept-rules/:rid", handler.deleteTaskRule)
-	engine.POST("/api/tasks/:id/intercept-rules/:rid/toggle", handler.toggleTaskRule)
 }
 
 func (handler *InterceptHandler) listRules(ginCtx *gin.Context) {
@@ -237,7 +221,7 @@ func (handler *InterceptHandler) createRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) updateRule(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad rule id")
+	id, ok := parsePathID(ginCtx, "id", "bad rule id")
 	if !ok {
 		return
 	}
@@ -255,7 +239,7 @@ func (handler *InterceptHandler) updateRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) deleteRule(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad rule id")
+	id, ok := parsePathID(ginCtx, "id", "bad rule id")
 	if !ok {
 		return
 	}
@@ -267,7 +251,7 @@ func (handler *InterceptHandler) deleteRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) toggleRule(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad rule id")
+	id, ok := parsePathID(ginCtx, "id", "bad rule id")
 	if !ok {
 		return
 	}
@@ -293,7 +277,7 @@ func (handler *InterceptHandler) listPending(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) getPending(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad pending id")
+	id, ok := parsePathID(ginCtx, "id", "bad pending id")
 	if !ok {
 		return
 	}
@@ -306,7 +290,7 @@ func (handler *InterceptHandler) getPending(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) decidePending(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad pending id")
+	id, ok := parsePathID(ginCtx, "id", "bad pending id")
 	if !ok {
 		return
 	}
@@ -351,7 +335,7 @@ func (handler *InterceptHandler) decidePendingBatch(ginCtx *gin.Context) {
 		return
 	}
 	if result.Settled == nil {
-		result.Settled = []int64{}
+		result.Settled = []string{}
 	}
 	if result.Failed == nil {
 		result.Failed = []BatchApprovalFailure{}
@@ -369,7 +353,7 @@ func (handler *InterceptHandler) listHistory(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) getHistoryDetail(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad approval id")
+	id, ok := parsePathID(ginCtx, "id", "bad approval id")
 	if !ok {
 		return
 	}
@@ -382,7 +366,7 @@ func (handler *InterceptHandler) getHistoryDetail(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) getHistoryExecution(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad approval id")
+	id, ok := parsePathID(ginCtx, "id", "bad approval id")
 	if !ok {
 		return
 	}
@@ -487,7 +471,7 @@ func (handler *InterceptHandler) createAssetRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) updateAssetRule(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad rule id")
+	id, ok := parsePathID(ginCtx, "id", "bad rule id")
 	if !ok {
 		return
 	}
@@ -505,7 +489,7 @@ func (handler *InterceptHandler) updateAssetRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) deleteAssetRule(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad rule id")
+	id, ok := parsePathID(ginCtx, "id", "bad rule id")
 	if !ok {
 		return
 	}
@@ -517,7 +501,7 @@ func (handler *InterceptHandler) deleteAssetRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) toggleAssetRule(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad rule id")
+	id, ok := parsePathID(ginCtx, "id", "bad rule id")
 	if !ok {
 		return
 	}
@@ -534,7 +518,7 @@ func (handler *InterceptHandler) toggleAssetRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) listTaskRules(ginCtx *gin.Context) {
-	taskID, ok := parsePositivePathInt64(ginCtx, "id", "bad task id")
+	taskID, ok := parsePathID(ginCtx, "id", "bad task id")
 	if !ok {
 		return
 	}
@@ -547,7 +531,7 @@ func (handler *InterceptHandler) listTaskRules(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) createTaskRule(ginCtx *gin.Context) {
-	taskID, ok := parsePositivePathInt64(ginCtx, "id", "bad task id")
+	taskID, ok := parsePathID(ginCtx, "id", "bad task id")
 	if !ok {
 		return
 	}
@@ -565,11 +549,11 @@ func (handler *InterceptHandler) createTaskRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) updateTaskRule(ginCtx *gin.Context) {
-	taskID, ok := parsePositivePathInt64(ginCtx, "id", "bad task id")
+	taskID, ok := parsePathID(ginCtx, "id", "bad task id")
 	if !ok {
 		return
 	}
-	ruleID, ok := parsePositivePathInt64(ginCtx, "rid", "bad rule id")
+	ruleID, ok := parsePathID(ginCtx, "rid", "bad rule id")
 	if !ok {
 		return
 	}
@@ -587,11 +571,11 @@ func (handler *InterceptHandler) updateTaskRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) deleteTaskRule(ginCtx *gin.Context) {
-	taskID, ok := parsePositivePathInt64(ginCtx, "id", "bad task id")
+	taskID, ok := parsePathID(ginCtx, "id", "bad task id")
 	if !ok {
 		return
 	}
-	ruleID, ok := parsePositivePathInt64(ginCtx, "rid", "bad rule id")
+	ruleID, ok := parsePathID(ginCtx, "rid", "bad rule id")
 	if !ok {
 		return
 	}
@@ -604,11 +588,11 @@ func (handler *InterceptHandler) deleteTaskRule(ginCtx *gin.Context) {
 }
 
 func (handler *InterceptHandler) toggleTaskRule(ginCtx *gin.Context) {
-	taskID, ok := parsePositivePathInt64(ginCtx, "id", "bad task id")
+	taskID, ok := parsePathID(ginCtx, "id", "bad task id")
 	if !ok {
 		return
 	}
-	ruleID, ok := parsePositivePathInt64(ginCtx, "rid", "bad rule id")
+	ruleID, ok := parsePathID(ginCtx, "rid", "bad rule id")
 	if !ok {
 		return
 	}
@@ -668,7 +652,7 @@ func (handler *InterceptHandler) revokeTaskTargetPin(ginCtx *gin.Context) {
 		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "bad task id"})
 		return
 	}
-	pinID, ok := parsePositivePathInt64(ginCtx, "pinId", "bad target pin id")
+	pinID, ok := parsePathID(ginCtx, "pinId", "bad target pin id")
 	if !ok {
 		return
 	}

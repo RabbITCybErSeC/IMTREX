@@ -16,17 +16,17 @@ import (
 //
 // Zero value = attribution unknown; every consumer must treat it as optional.
 type RunInfo struct {
-	TaskID        int64  // task registry id; 0 for non-task runs (chat sessions)
-	ExplorationID int64  // exploration id; 0 when unknown
-	IntentID      int64  // worker's intent node; 0 for planner/mainagent/chat
+	TaskID        string // task registry id; empty for non-task runs (chat sessions)
+	ExplorationID string // exploration id; empty when unknown
+	IntentID      string // worker's intent node; empty for planner/mainagent/chat
 	SessionID     string // chat conversation id; empty for task runs
 }
 
 // explorationID reads a store's exploration id, tolerating a nil store (planner and
 // worker runs can be driven without one in tests).
-func explorationID(ts *db.ExplorationStore) int64 {
+func explorationID(ts *db.ExplorationStore) string {
 	if ts == nil {
-		return 0
+		return ""
 	}
 	return ts.ID()
 }

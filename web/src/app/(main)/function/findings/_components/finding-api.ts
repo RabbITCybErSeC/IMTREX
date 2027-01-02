@@ -1,12 +1,6 @@
 import { http } from "@/lib/api";
-import type {
-  Finding,
-  FindingAssetTree,
-  FindingGroupsPage,
-  FindingStatus,
-  FindingsPage,
-  Severity,
-} from "@/lib/types";
+import { auth } from "@/lib/auth";
+import type { Finding, FindingAssetTree, FindingGroupsPage, FindingStatus, FindingsPage, Severity } from "@/lib/types";
 
 import type { ReportState, VerificationStatus } from "./finding-verification";
 
@@ -54,11 +48,7 @@ export function findFindingAssetTree(filters: FindingListFilters) {
   return http<FindingAssetTree>(`/exploration/findings/asset-tree?${findingFilterParams(filters).toString()}`);
 }
 
-export function bulkUpdateFindings(request: {
-  ids: string[];
-  status?: FindingStatus;
-  report_state?: ReportState;
-}) {
+export function bulkUpdateFindings(request: { ids: string[]; status?: FindingStatus; report_state?: ReportState }) {
   return http<{ updated: number }>("/findings/bulk", {
     method: "PATCH",
     body: JSON.stringify(request),
@@ -96,7 +86,7 @@ export async function downloadFindingsExport(options: {
   } else if (options.scope === "filtered" && options.filters) {
     for (const [key, value] of findingFilterParams(options.filters)) params.set(key, value);
   }
-  const token = typeof window === "undefined" ? null : localStorage.getItem("imtrex_token");
+  const token = typeof window === "undefined" ? null : auth.getToken();
   const response = await fetch(`/api/exploration/findings/export?${params.toString()}`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
   });

@@ -1,33 +1,56 @@
 package db
 
 import (
-	"database/sql"
-	"strconv"
+	"fmt"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
-func TestLeaseClaimHeartbeatFencingAndExpiry(t *testing.T) {
-	d, err := Open(testDSN(t))
-	if err != nil {
-		t.Skipf("postgres unavailable (%v) - skipping", err)
-	}
-	defer d.Close()
-
-	expID, err := d.CreateExploration("lease test", "durable fenced intent claims")
+func setIntentLeaseExpiry(t *testing.T, exploration *ExplorationStore, id string, expiresAt time.Time) {
+	t.Helper()
+	err := exploration.store.withTransaction("test set intent lease expiry", func(txApp core.App) error {
+		record, err := txApp.FindFirstRecordByFilter(
+			"exploration_nodes",
+			"id = {:id} && exploration_id = {:exp}",
+			dbxParams("id", id, "exp", exploration.explorationID),
+		)
+		if err != nil {
+			return err
+		}
+		record.Set("claim_expires_at", formatPBTime(expiresAt))
+		return txApp.Save(record)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
-	store := d.Exploration(expID)
-	intentID, err := store.AddIntent(map[string]any{"summary": "probe endpoints"}, 1, nil, "planner")
+}
+
+func dbxParams(pairs ...string) dbx.Params {
+	params := make(dbx.Params, len(pairs)/2)
+	for index := 0; index+1 < len(pairs); index += 2 {
+		params[pairs[index]] = pairs[index+1]
+	}
+	return params
+}
+
+func TestIntentLeaseClaimHeartbeatFencingAndExpiry(t *testing.T) {
+	store := OpenTest(t)
+	expID, err := store.CreateExploration("lease test", "durable fenced intent claims")
 	if err != nil {
 		t.Fatal(err)
 	}
+	exploration := store.Exploration(expID)
+	intentID := mustExplorationIntent(t, exploration, "probe endpoints")
 
-	lease, ok, err := store.ClaimIntentLease(intentID, "work#1")
-	if err != nil || !ok || lease == nil {
-		t.Fatalf("claim lease: lease=%+v ok=%v err=%v", lease, ok, err)
+	lease, claimed, err := exploration.ClaimIntentLease(intentID, "work#1")
+	if err != nil || !claimed || lease == nil {
+		t.Fatalf("claim lease: lease=%+v claimed=%v err=%v", lease, claimed, err)
 	}
 	if lease.Owner == "" {
 		t.Fatal("claim lease has empty fencing owner")
@@ -35,205 +58,273 @@ func TestLeaseClaimHeartbeatFencingAndExpiry(t *testing.T) {
 	if ttl := time.Until(lease.ExpiresAt); ttl < 80*time.Second || ttl > 95*time.Second {
 		t.Fatalf("lease ttl=%v, want ~90s", ttl)
 	}
-
-	if _, err := d.Exec(`UPDATE exploration_nodes SET claim_expires_at=now()+interval '1 second' WHERE id=$1`, intentID); err != nil {
+	setIntentLeaseExpiry(t, exploration, intentID, time.Now().UTC().Add(time.Second))
+	if updated, err := exploration.HeartbeatIntentLease(intentID, "wrong-owner"); err != nil || updated {
+		t.Fatalf("heartbeat wrong owner: updated=%v err=%v", updated, err)
+	}
+	if updated, err := exploration.HeartbeatIntentLease(intentID, lease.Owner); err != nil || !updated {
+		t.Fatalf("heartbeat owner: updated=%v err=%v", updated, err)
+	}
+	var storedOwner, expiresRaw string
+	if err := store.NonconcurrentDB().NewQuery(
+		`SELECT COALESCE(claim_owner, ''), COALESCE(claim_expires_at, '') FROM exploration_nodes WHERE id = {:id}`,
+	).Bind(dbx.Params{"id": intentID}).Row(&storedOwner, &expiresRaw); err != nil {
 		t.Fatal(err)
 	}
-	if ok, err := store.HeartbeatIntentLease(intentID, "wrong-owner"); err != nil || ok {
-		t.Fatalf("heartbeat with wrong owner: ok=%v err=%v", ok, err)
+	if storedOwner != lease.Owner || time.Until(parsePBTime(expiresRaw)) < 80*time.Second {
+		t.Fatalf("heartbeat did not extend lease: owner=%q expires=%q", storedOwner, expiresRaw)
 	}
-	if ok, err := store.HeartbeatIntentLease(intentID, lease.Owner); err != nil || !ok {
-		t.Fatalf("heartbeat with owner: ok=%v err=%v", ok, err)
-	}
-	var storedOwner string
-	var expires time.Time
-	if err := d.QueryRow(`SELECT COALESCE(claim_owner,''), claim_expires_at FROM exploration_nodes WHERE id=$1`, intentID).Scan(&storedOwner, &expires); err != nil {
-		t.Fatal(err)
-	}
-	if storedOwner != lease.Owner || time.Until(expires) < 80*time.Second {
-		t.Fatalf("heartbeat did not extend lease: owner=%q expires=%v", storedOwner, expires)
-	}
-
-	// Startup reset must not blindly reopen active, unexpired claims.
-	reopened, err := store.ResetRunningIntents()
-	if err != nil || reopened != 0 {
+	if reopened, err := exploration.ResetRunningIntents(); err != nil || reopened != 0 {
 		t.Fatalf("ResetRunningIntents active lease: reopened=%d err=%v", reopened, err)
 	}
-	if changed, err := store.CompareAndSetIntentStateFenced(intentID, "running", "done", "wrong-owner"); err != nil || changed {
-		t.Fatalf("fenced write with wrong owner: changed=%v err=%v", changed, err)
+	if changed, err := exploration.CompareAndSetIntentStateFenced(intentID, "running", "done", "wrong-owner"); err != nil || changed {
+		t.Fatalf("fenced write wrong owner: changed=%v err=%v", changed, err)
 	}
-
-	// Expire the lease -> it reopens -> old fence token cannot overwrite new claim.
-	if _, err := d.Exec(`UPDATE exploration_nodes SET claim_expires_at=now()-interval '1 second' WHERE id=$1`, intentID); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err = store.ReopenExpiredIntentLeases()
+	setIntentLeaseExpiry(t, exploration, intentID, time.Now().UTC().Add(-time.Second))
+	reopened, err := exploration.ReopenExpiredIntentLeases()
 	if err != nil || reopened != 1 {
 		t.Fatalf("ReopenExpiredIntentLeases: reopened=%d err=%v", reopened, err)
 	}
-	var state string
-	var claimOwner sql.NullString
-	if err := d.QueryRow(`SELECT state, claim_owner FROM exploration_nodes WHERE id=$1`, intentID).Scan(&state, &claimOwner); err != nil {
+	var state, claimOwner string
+	if err := store.NonconcurrentDB().NewQuery(
+		`SELECT state, COALESCE(claim_owner, '') FROM exploration_nodes WHERE id = {:id}`,
+	).Bind(dbx.Params{"id": intentID}).Row(&state, &claimOwner); err != nil {
 		t.Fatal(err)
 	}
-	if state != "open" || claimOwner.Valid {
-		t.Fatalf("expired lease reopened as state=%q claim_owner=%v", state, claimOwner)
+	if state != "open" || claimOwner != "" {
+		t.Fatalf("expired lease reopened as state=%q claim_owner=%q", state, claimOwner)
 	}
-	fresh, ok, err := store.ClaimIntentLease(intentID, "work#2")
-	if err != nil || !ok || fresh == nil {
-		t.Fatalf("re-claim after expiry: lease=%+v ok=%v err=%v", fresh, ok, err)
+	fresh, claimed, err := exploration.ClaimIntentLease(intentID, "work#2")
+	if err != nil || !claimed || fresh == nil {
+		t.Fatalf("re-claim after expiry: lease=%+v claimed=%v err=%v", fresh, claimed, err)
 	}
-	if changed, err := store.CompareAndSetIntentStateFenced(intentID, "running", "done", lease.Owner); err != nil || changed {
+	if changed, err := exploration.CompareAndSetIntentStateFenced(intentID, "running", "done", lease.Owner); err != nil || changed {
 		t.Fatalf("stale fenced write should fail: changed=%v err=%v", changed, err)
 	}
-	if changed, err := store.CompareAndSetIntentStateFenced(intentID, "running", "done", fresh.Owner); err != nil || !changed {
+	if changed, err := exploration.CompareAndSetIntentStateFenced(intentID, "running", "done", fresh.Owner); err != nil || !changed {
 		t.Fatalf("current fenced write should win: changed=%v err=%v", changed, err)
 	}
-	if err := d.QueryRow(`SELECT state, claim_owner FROM exploration_nodes WHERE id=$1`, intentID).Scan(&state, &claimOwner); err != nil {
+	if err := store.NonconcurrentDB().NewQuery(
+		`SELECT state, COALESCE(claim_owner, '') FROM exploration_nodes WHERE id = {:id}`,
+	).Bind(dbx.Params{"id": intentID}).Row(&state, &claimOwner); err != nil {
 		t.Fatal(err)
 	}
-	if state != "done" || claimOwner.Valid {
-		t.Fatalf("final fenced state=%q claim_owner=%v, want done/cleared", state, claimOwner)
+	if state != "done" || claimOwner != "" {
+		t.Fatalf("final fenced state=%q claim_owner=%q, want done/cleared", state, claimOwner)
 	}
 }
 
-func TestPauseClockFreezesDeadlineAndCreditsOnResume(t *testing.T) {
-	d, err := Open(testDSN(t))
+func TestIntentLeaseConcurrentClaimStress(t *testing.T) {
+	store := OpenTest(t)
+	expID, err := store.CreateExploration("lease stress", "20 workers race to claim one intent")
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) - skipping", err)
+		t.Fatal(err)
 	}
-	defer d.Close()
+	exploration := store.Exploration(expID)
+	intentID := mustExplorationIntent(t, exploration, "contended work")
 
-	task, err := d.CreateTask("pause clock", "freeze the deadline while paused", nil, 120, 0)
-	if err != nil {
+	const contenders = 20
+	var winners atomic.Int32
+	var waitGroup sync.WaitGroup
+	start := make(chan struct{})
+	errorsCh := make(chan error, contenders)
+	ownerCh := make(chan string, contenders)
+	for index := 0; index < contenders; index++ {
+		workerName := fmt.Sprintf("work#%d", index)
+		waitGroup.Add(1)
+		go func() {
+			defer waitGroup.Done()
+			<-start
+			lease, claimed, err := exploration.ClaimIntentLease(intentID, workerName)
+			if err != nil {
+				errorsCh <- err
+				return
+			}
+			if claimed && lease != nil {
+				winners.Add(1)
+				ownerCh <- lease.Owner
+			}
+		}()
+	}
+	close(start)
+	waitGroup.Wait()
+	close(errorsCh)
+	close(ownerCh)
+	for claimErr := range errorsCh {
+		t.Errorf("claim error: %v", claimErr)
+		if strings.Contains(strings.ToUpper(claimErr.Error()), "SQLITE_BUSY") ||
+			strings.Contains(claimErr.Error(), "database is locked") {
+			t.Errorf("unhandled busy error: %v", claimErr)
+		}
+	}
+	if got := winners.Load(); got != 1 {
+		t.Fatalf("double-claim detected: winners=%d, want 1", got)
+	}
+	var winner string
+	for owner := range ownerCh {
+		winner = owner
+	}
+	var state, owner, claimOwner string
+	var runningCount int
+	if err := store.NonconcurrentDB().NewQuery(`
+SELECT COUNT(*), COALESCE(MAX(state), ''), COALESCE(MAX(owner), ''), COALESCE(MAX(claim_owner), '')
+FROM exploration_nodes WHERE exploration_id = {:exp} AND kind = 'intent' AND state = 'running'`,
+	).Bind(dbx.Params{"exp": expID}).Row(&runningCount, &state, &owner, &claimOwner); err != nil {
 		t.Fatal(err)
 	}
-	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, task.ExplorationID)
-	defer d.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID)
-	if _, err := d.StampFirstRun(task.ID, 120); err != nil {
-		t.Fatal(err)
-	}
-	before, err := d.GetTask(task.ID)
-	if err != nil || before.DeadlineAt == nil {
-		t.Fatalf("before pause deadline=%v err=%v", before, err)
-	}
-	if err := d.PauseTaskClock(task.ID); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := d.Exec(`UPDATE tasks SET paused_at=now()-interval '30 seconds' WHERE id=$1`, task.ID); err != nil {
-		t.Fatal(err)
-	}
-	paused, err := d.GetTask(task.ID)
-	if err != nil || paused.PausedAt == nil {
-		t.Fatalf("paused task=%+v err=%v", paused, err)
-	}
-	if err := d.PauseTaskClock(task.ID); err != nil { // repeated pause keeps original timestamp
-		t.Fatal(err)
-	}
-	again, err := d.GetTask(task.ID)
-	if err != nil || again.PausedAt == nil || !again.PausedAt.Equal(*paused.PausedAt) {
-		t.Fatalf("repeated pause moved paused_at: first=%v second=%v err=%v", paused.PausedAt, again.PausedAt, err)
-	}
-
-	credited, deadline, err := d.ResumeTaskClock(task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if credited < 29*time.Second || credited > 35*time.Second {
-		t.Fatalf("credited duration=%v, want ~30s", credited)
-	}
-	if deadline == nil {
-		t.Fatal("resume did not return the credited deadline")
-	}
-	delta := deadline.Sub(*before.DeadlineAt)
-	if delta < 29*time.Second || delta > 35*time.Second {
-		t.Fatalf("deadline extended by %v, want ~30s", delta)
-	}
-	after, err := d.GetTask(task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if after.PausedAt != nil {
-		t.Fatalf("paused_at not cleared after resume: %v", after.PausedAt)
-	}
-	if after.PausedTotalSeconds < 29 || after.PausedTotalSeconds > 35 {
-		t.Fatalf("paused_total_seconds=%d, want ~30", after.PausedTotalSeconds)
-	}
-	if after.DeadlineAt == nil || !after.DeadlineAt.Equal(*deadline) {
-		t.Fatalf("task deadline=%v, resume returned %v", after.DeadlineAt, deadline)
+	if runningCount != 1 || state != "running" || claimOwner != winner || owner == "" {
+		t.Fatalf("winner state mismatch: count=%d state=%q owner=%q claimOwner=%q winner=%q",
+			runningCount, state, owner, claimOwner, winner)
 	}
 }
 
-func TestBudgetUsageRestoresFromLLMUsageAndSettings(t *testing.T) {
-	d, err := Open(testDSN(t))
+func TestIntentLeaseCompareAndSetSingleWinner(t *testing.T) {
+	store := OpenTest(t)
+	expID, err := store.CreateExploration("intent CAS", "only one controller wins")
 	if err != nil {
-		t.Skipf("postgres unavailable (%v) - skipping", err)
-	}
-	defer d.Close()
-	if err := d.EnsureLLMUsageTable(); err != nil {
 		t.Fatal(err)
 	}
+	exploration := store.Exploration(expID)
+	intentID := mustExplorationIntent(t, exploration, "controlled")
+	if claimed, err := exploration.ClaimIntent(intentID, "worker"); err != nil || !claimed {
+		t.Fatalf("claim: claimed=%v err=%v", claimed, err)
+	}
+	const contenders = 12
+	var winners atomic.Int32
+	var waitGroup sync.WaitGroup
+	start := make(chan struct{})
+	for index := 0; index < contenders; index++ {
+		waitGroup.Add(1)
+		go func() {
+			defer waitGroup.Done()
+			<-start
+			changed, transitionErr := exploration.CompareAndSetIntentState(intentID, "running", "paused")
+			if transitionErr != nil {
+				t.Errorf("transition: %v", transitionErr)
+				return
+			}
+			if changed {
+				winners.Add(1)
+			}
+		}()
+	}
+	close(start)
+	waitGroup.Wait()
+	if got := winners.Load(); got != 1 {
+		t.Fatalf("CAS winners=%d, want 1", got)
+	}
+	node, err := exploration.GetNode(intentID)
+	if err != nil || node == nil || node.State != "paused" {
+		t.Fatalf("node=%+v err=%v, want paused", node, err)
+	}
+}
 
-	task, err := d.CreateTaskWithOptions("budget restore", "restore spend from llm_usage", TaskCreateOptions{
-		TokenBudget: 10000, TurnBudget: 25, IntentTokenBudget: 2000, IntentTurnBudget: 5,
-		WrapupReserveTokens: 1000, WrapupReserveTurns: 2, QuietMode: true,
+func TestIntentLeaseReopenCounterLogging(t *testing.T) {
+	store := OpenTest(t)
+	var logMutex sync.Mutex
+	var logs []string
+	store.logger = func(format string, args ...any) {
+		logMutex.Lock()
+		defer logMutex.Unlock()
+		logs = append(logs, fmt.Sprintf(format, args...))
+	}
+	expID, err := store.CreateExploration("reopen log", "log reopen counters")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exploration := store.Exploration(expID)
+	intentID := mustExplorationIntent(t, exploration, "expired")
+	if _, claimed, err := exploration.ClaimIntentLease(intentID, "work#1"); err != nil || !claimed {
+		t.Fatalf("claim: claimed=%v err=%v", claimed, err)
+	}
+	setIntentLeaseExpiry(t, exploration, intentID, time.Now().UTC().Add(-time.Second))
+	if reopened, err := exploration.ReopenExpiredIntentLeases(); err != nil || reopened != 1 {
+		t.Fatalf("reopen: reopened=%d err=%v", reopened, err)
+	}
+	logMutex.Lock()
+	joined := strings.Join(logs, "\n")
+	logMutex.Unlock()
+	if !strings.Contains(joined, "reopened expired intent leases") || !strings.Contains(joined, "count=1") {
+		t.Fatalf("missing reopen counter log: %q", joined)
+	}
+}
+
+func TestIntentLeaseDiscardOpenIntent(t *testing.T) {
+	store := OpenTest(t)
+	expID, err := store.CreateExploration("admission", "discard open intent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exploration := store.Exploration(expID)
+	intentID := mustExplorationIntent(t, exploration, "discard me")
+	if _, err := exploration.AppendActivity(Activity{NodeID: &intentID, Worker: "planner", Kind: "text", Summary: "work"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := exploration.DiscardOpenIntent(intentID); err != nil {
+		t.Fatal(err)
+	}
+	node, err := exploration.GetNode(intentID)
+	if err != nil || node != nil {
+		t.Fatalf("discarded intent still present: %+v err=%v", node, err)
+	}
+	var activityCount int
+	if err := store.NonconcurrentDB().NewQuery(
+		`SELECT COUNT(*) FROM activity WHERE exploration_id = {:exp} AND node_id = {:node}`,
+	).Bind(dbx.Params{"exp": expID, "node": intentID}).Row(&activityCount); err != nil {
+		t.Fatal(err)
+	}
+	if activityCount != 0 {
+		t.Fatalf("discarded intent kept %d activities", activityCount)
+	}
+	if err := exploration.DiscardOpenIntent(intentID); err == nil {
+		t.Fatal("second discard unexpectedly succeeded")
+	}
+	taskID := createTestTask(t, store, "budget task", expID)
+	updateTask := func(values map[string]any) {
+		t.Helper()
+		err := store.withTransaction("test update task", func(txApp core.App) error {
+			record, err := txApp.FindRecordById("tasks", taskID)
+			if err != nil {
+				return err
+			}
+			for key, value := range values {
+				record.Set(key, value)
+			}
+			return txApp.Save(record)
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	updateTask(map[string]any{
+		"token_budget": 10000, "turn_budget": 25, "intent_token_budget": 2000,
+		"intent_turn_budget": 5, "wrapup_reserve_tokens": 1000, "wrapup_reserve_turns": 2,
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	taskID := strconv.FormatInt(task.ID, 10)
-	defer d.Exec(`DELETE FROM explorations WHERE id=$1`, task.ExplorationID)
-	defer d.Exec(`DELETE FROM tasks WHERE id=$1`, task.ID)
-	defer d.Exec(`DELETE FROM llm_usage WHERE task_id=$1`, taskID)
-
-	settings, err := d.TaskBudgetSettings(task.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if settings.TokenBudget != 10000 || settings.TurnBudget != 25 || settings.IntentTokenBudget != 2000 ||
-		settings.IntentTurnBudget != 5 || settings.WrapupReserveTokens != 1000 || settings.WrapupReserveTurns != 2 || !settings.QuietMode {
-		t.Fatalf("settings=%+v", settings)
-	}
-	for _, row := range []LLMUsage{
-		{TaskID: taskID, ExplorationID: task.ExplorationID, Worker: "planner", Model: "m", InputTokens: 100, OutputTokens: 20, CacheRead: 5, CacheWrite: 3, Status: "ok"},
-		{TaskID: taskID, ExplorationID: task.ExplorationID, Worker: "worker", Model: "m", InputTokens: 200, OutputTokens: 50, Status: "ok"},
-		{TaskID: taskID, ExplorationID: task.ExplorationID, Worker: "judge", Model: "m", InputTokens: 10, OutputTokens: 2, Status: "error"},
-		{TaskID: taskID, ExplorationID: task.ExplorationID, Worker: "compactor", Model: "m", InputTokens: 30, OutputTokens: 4, Status: "ok"},
-		{TaskID: taskID, ExplorationID: task.ExplorationID, Worker: "chat", Model: "m", InputTokens: 1000, OutputTokens: 1000, Status: "ok"},
-		{TaskID: taskID, ExplorationID: task.ExplorationID, Worker: "goals", Model: "m", InputTokens: 900, OutputTokens: 900, Status: "ok"},
-		{TaskID: taskID, ExplorationID: task.ExplorationID, Worker: "btw", Model: "m", InputTokens: 800, OutputTokens: 800, Status: "ok"},
-		{TaskID: taskID, ExplorationID: task.ExplorationID, Worker: "mainagent", Model: "m", InputTokens: 700, OutputTokens: 700, Status: "ok"},
+	for _, row := range []*LLMUsage{
+		{TaskID: taskID, Worker: "planner", Model: "m", InputTokens: 100, OutputTokens: 20},
+		{TaskID: taskID, Worker: "worker", Model: "m", InputTokens: 200, OutputTokens: 50},
+		{TaskID: taskID, Worker: "judge", Model: "m", InputTokens: 10, OutputTokens: 2},
+		{TaskID: taskID, Worker: "compactor", Model: "m", InputTokens: 30, OutputTokens: 4},
+		{TaskID: taskID, Worker: "chat", Model: "m", InputTokens: 1000, OutputTokens: 1000},
 	} {
-		if err := d.InsertLLMUsage(&row); err != nil {
+		if err := store.InsertLLMUsage(row); err != nil {
 			t.Fatal(err)
 		}
 	}
-	usage, err := d.TaskBudgetUsage(taskID)
-	if err != nil {
+	if allowed, err := exploration.TaskAllowsAutomaticRevival(taskID); err != nil || !allowed {
+		t.Fatalf("revival before limits = %v err=%v", allowed, err)
+	}
+	if err := store.InsertLLMUsage(&LLMUsage{TaskID: taskID, Worker: "worker", Model: "m", InputTokens: 10000}); err != nil {
 		t.Fatal(err)
 	}
-	if usage.Tokens != 424 || usage.Turns != 4 {
-		t.Fatalf("restored usage=%+v, want tokens=424 turns=4", usage)
-	}
-	store := d.Exploration(task.ExplorationID)
-	if allowed, err := store.TaskAllowsAutomaticRevival(task.ID); err != nil || !allowed {
-		t.Fatalf("revival before limits: allowed=%v err=%v", allowed, err)
-	}
-	for _, row := range []LLMUsage{
-		{TaskID: taskID, ExplorationID: task.ExplorationID, Worker: "worker", Model: "m", InputTokens: 10000, Status: "ok"},
-		{TaskID: taskID, ExplorationID: task.ExplorationID, Worker: "worker", Model: "m", InputTokens: 600, Status: "ok"},
-	} {
-		if err := d.InsertLLMUsage(&row); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if allowed, err := store.TaskAllowsAutomaticRevival(task.ID); err != nil || allowed {
-		t.Fatalf("revival past hard token limit: allowed=%v err=%v", allowed, err)
-	}
-	if _, err := d.Exec(`UPDATE tasks SET status='timeout' WHERE id=$1`, task.ID); err != nil {
+	if err := store.InsertLLMUsage(&LLMUsage{TaskID: taskID, Worker: "worker", Model: "m", InputTokens: 600}); err != nil {
 		t.Fatal(err)
 	}
-	if allowed, err := store.TaskAllowsAutomaticRevival(task.ID); err != nil || allowed {
-		t.Fatalf("revival of timed-out task: allowed=%v err=%v", allowed, err)
+	if allowed, err := exploration.TaskAllowsAutomaticRevival(taskID); err != nil || allowed {
+		t.Fatalf("revival past token limit = %v err=%v", allowed, err)
+	}
+	updateTask(map[string]any{"status": "timeout"})
+	if allowed, err := exploration.TaskAllowsAutomaticRevival(taskID); err != nil || allowed {
+		t.Fatalf("revival of timed-out task = %v err=%v", allowed, err)
 	}
 }

@@ -6,11 +6,11 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/intercept"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/agentcore"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/harness"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
-	"github.com/RabbITCybErSeC/IMTREX/db"
-	"github.com/RabbITCybErSeC/IMTREX/intercept"
 	"github.com/RabbITCybErSeC/IMTREX/sidequestion"
 )
 

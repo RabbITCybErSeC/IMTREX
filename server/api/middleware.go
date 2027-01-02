@@ -20,7 +20,7 @@ const principalContextKey = "imtrex.principal"
 // Principal is the authenticated identity attached to the Gin context by auth
 // middleware. SessionID is internal and never serialized to API responses.
 type Principal struct {
-	UserID          int64     `json:"user_id"`
+	UserID          string    `json:"user_id"`
 	Username        string    `json:"username"`
 	AuthMethod      string    `json:"auth_method"`
 	IssuedAt        time.Time `json:"issued_at"`
@@ -56,14 +56,14 @@ var streamingSessions = newStreamingRegistry()
 type streamingRegistry struct {
 	mu        sync.Mutex
 	bySession map[uuid.UUID]map[uint64]context.CancelFunc
-	byUser    map[int64]map[uint64]context.CancelFunc
+	byUser    map[string]map[uint64]context.CancelFunc
 	nextID    uint64
 }
 
 func newStreamingRegistry() *streamingRegistry {
 	return &streamingRegistry{
 		bySession: map[uuid.UUID]map[uint64]context.CancelFunc{},
-		byUser:    map[int64]map[uint64]context.CancelFunc{},
+		byUser:    map[string]map[uint64]context.CancelFunc{},
 	}
 }
 
@@ -77,7 +77,7 @@ func (registry *streamingRegistry) register(principal Principal, cancel context.
 		}
 		registry.bySession[principal.SessionID][id] = cancel
 	}
-	if principal.UserID > 0 {
+	if principal.UserID != "" {
 		if registry.byUser[principal.UserID] == nil {
 			registry.byUser[principal.UserID] = map[uint64]context.CancelFunc{}
 		}
@@ -115,14 +115,35 @@ func CloseSessionStreams(sessionID uuid.UUID) {
 }
 
 // CloseUserStreams cancels active SSE requests bound to userID.
-func CloseUserStreams(userID int64) {
-	if userID <= 0 {
+func CloseUserStreams(userID string) {
+	if userID == "" {
 		return
 	}
 	streamingSessions.mu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(streamingSessions.byUser[userID]))
 	for _, cancel := range streamingSessions.byUser[userID] {
 		cancels = append(cancels, cancel)
+	}
+	streamingSessions.mu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+}
+
+// CloseAllStreams cancels every active SSE request; used when a PocketBase
+// user revocation must cover string-ID streams that predate the ID cutover.
+func CloseAllStreams() {
+	streamingSessions.mu.Lock()
+	var cancels []context.CancelFunc
+	for _, entries := range streamingSessions.bySession {
+		for _, cancel := range entries {
+			cancels = append(cancels, cancel)
+		}
+	}
+	for _, entries := range streamingSessions.byUser {
+		for _, cancel := range entries {
+			cancels = append(cancels, cancel)
+		}
 	}
 	streamingSessions.mu.Unlock()
 	for _, cancel := range cancels {
@@ -145,8 +166,11 @@ func SecurityHeaders() gin.HandlerFunc {
 		if isHTTPSRequest(ginCtx.Request) {
 			header.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
-		if ginCtx.Request != nil && strings.HasPrefix(ginCtx.Request.URL.Path, "/api/") {
-			header.Set("Cache-Control", "no-store")
+		if ginCtx.Request != nil && ginCtx.Request.URL != nil {
+			path := ginCtx.Request.URL.Path
+			if strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/pb/api/") {
+				header.Set("Cache-Control", "no-store")
+			}
 		}
 		ginCtx.Next()
 	}
@@ -229,13 +253,26 @@ func RequireAuth(authVerifier AuthVerifier) gin.HandlerFunc {
 
 // APIPrefixMiddleware applies CORS and JWT authentication at the engine level
 // for all /api/* paths so unauthenticated misses return 401 before NoRoute.
+// /pb/* paths share the same strict CORS policy but authenticate inside PocketBase.
 func APIPrefixMiddleware(isAllowedOrigin func(origin string) bool, authVerifier AuthVerifier) gin.HandlerFunc {
 	return func(ginCtx *gin.Context) {
-		if ginCtx.Request == nil || !strings.HasPrefix(ginCtx.Request.URL.Path, "/api/") {
+		request := ginCtx.Request
+		if request == nil || request.URL == nil {
+			ginCtx.Next()
+			return
+		}
+		path := request.URL.Path
+		isAPI := strings.HasPrefix(path, "/api/")
+		isPB := strings.HasPrefix(path, "/pb/")
+		if !isAPI && !isPB {
 			ginCtx.Next()
 			return
 		}
 		if applyCORS(ginCtx, isAllowedOrigin) {
+			return
+		}
+		if isPB {
+			ginCtx.Next()
 			return
 		}
 		token, ok := authorizeAPIRequest(ginCtx, authVerifier)
@@ -266,16 +303,35 @@ func IsSSERoute(path string) bool {
 	case "/api/logs/stream", "/api/update/stream", "/api/exploration/activity/stream":
 		return true
 	}
-	const sidePrefix = "/api/side-questions/"
-	const sideSuffix = "/events"
-	if len(path) <= len(sidePrefix)+len(sideSuffix) {
-		return false
+	for _, pattern := range [][2]string{
+		{"/api/side-questions/", "/events"},
+		{"/api/tasks/", "/stream"},
+		{"/api/conversations/", "/stream"},
+	} {
+		prefix, suffix := pattern[0], pattern[1]
+		if len(path) <= len(prefix)+len(suffix) {
+			continue
+		}
+		if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
+			continue
+		}
+		id := path[len(prefix) : len(path)-len(suffix)]
+		if id != "" && !strings.Contains(id, "/") {
+			return true
+		}
 	}
-	if !strings.HasPrefix(path, sidePrefix) || !strings.HasSuffix(path, sideSuffix) {
-		return false
+	return false
+}
+
+func extractBearerToken(request *http.Request) string {
+	if request == nil {
+		return ""
 	}
-	requestID := path[len(sidePrefix) : len(path)-len(sideSuffix)]
-	return !strings.Contains(requestID, "/")
+	header := strings.TrimSpace(request.Header.Get("Authorization"))
+	if len(header) < len("Bearer ") || !strings.EqualFold(header[:len("Bearer ")], "Bearer ") {
+		return ""
+	}
+	return strings.TrimSpace(header[len("Bearer "):])
 }
 
 // ExtractToken reads the JWT from the Authorization header or imtrex_token
@@ -284,8 +340,15 @@ func ExtractToken(request *http.Request) string {
 	if request == nil {
 		return ""
 	}
-	if header := request.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
-		return strings.TrimPrefix(header, "Bearer ")
+	header := strings.TrimSpace(request.Header.Get("Authorization"))
+	if header != "" {
+		if len(header) >= len("Bearer ") && strings.EqualFold(header[:len("Bearer ")], "Bearer ") {
+			return strings.TrimSpace(header[len("Bearer "):])
+		}
+		// PocketBase clients send the raw JWT in the Authorization header.
+		if !strings.Contains(header, " ") {
+			return header
+		}
 	}
 	if cookie, err := request.Cookie("imtrex_token"); err == nil && cookie.Value != "" {
 		return cookie.Value
@@ -459,6 +522,9 @@ func authorizeAPIRequest(ginCtx *gin.Context, authVerifier AuthVerifier) (string
 		return "", true
 	}
 	token := ExtractToken(ginCtx.Request)
+	if IsSSERoute(ginCtx.Request.URL.Path) {
+		token = extractBearerToken(ginCtx.Request)
+	}
 	if token == "" {
 		WriteError(ginCtx, &ServiceError{Kind: ErrUnauthorized, Message: "Unauthorized"})
 		ginCtx.Abort()
@@ -481,6 +547,7 @@ func authorizeAPIRequest(ginCtx *gin.Context, authVerifier AuthVerifier) (string
 	}
 	now := time.Now().UTC()
 	ginCtx.Set(principalContextKey, Principal{
+		UserID:     "IMTREX",
 		Username:   "IMTREX",
 		AuthMethod: "legacy",
 		IssuedAt:   now,

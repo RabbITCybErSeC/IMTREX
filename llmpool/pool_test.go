@@ -76,7 +76,7 @@ func failProv(name string, status int) *fakeProv {
 	return &fakeProv{name: name, errs: []error{fmt.Errorf("anthropic: status %d: nope", status)}}
 }
 
-func member(id int64, name string, rank int, p llm.Provider) *Member {
+func member(id string, name string, rank int, p llm.Provider) *Member {
 	return &Member{ID: id, Name: name, Model: "m" + name, Rank: rank, Prov: p}
 }
 
@@ -96,7 +96,7 @@ func drain(seq iter.Seq2[llm.StreamEvent, error]) (string, error) {
 
 func TestFailoverOnNoCredit(t *testing.T) {
 	a, b := failProv("a", 402), okProv("b", "hello")
-	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, NewRegistry(nil, nil))
+	p := New([]*Member{member(testID(1), "a", 10, a), member(testID(2), "b", 5, b)}, NewRegistry(nil, nil))
 
 	got, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
 	if err != nil {
@@ -115,10 +115,10 @@ func TestFailoverOnNoCredit(t *testing.T) {
 func TestHardFailureTripsBreakerImmediately(t *testing.T) {
 	a, b := failProv("a", 402), okProv("b", "x")
 	reg := NewRegistry(nil, nil)
-	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
+	p := New([]*Member{member(testID(1), "a", 10, a), member(testID(2), "b", 5, b)}, reg)
 
 	_, _ = drain(p.Stream(context.Background(), llm.CompletionRequest{}))
-	if !reg.IsOpen(1) {
+	if !reg.IsOpen(testID(1)) {
 		t.Fatal("402 should have tripped the breaker on the first failure")
 	}
 	_, _ = drain(p.Stream(context.Background(), llm.CompletionRequest{}))
@@ -135,14 +135,14 @@ func TestHardFailureTripsBreakerImmediately(t *testing.T) {
 func TestSoftFailureNeedsRepeats(t *testing.T) {
 	reg := NewRegistry(nil, nil)
 	for i := 1; i < softTripAfter; i++ {
-		if reg.Trip(1, "429", false) {
+		if reg.Trip(testID(1), "429", false) {
 			t.Fatalf("tripped after %d transient failures, want %d", i, softTripAfter)
 		}
 	}
-	if !reg.Trip(1, "429", false) {
+	if !reg.Trip(testID(1), "429", false) {
 		t.Fatalf("should trip on failure #%d", softTripAfter)
 	}
-	if !reg.IsOpen(1) {
+	if !reg.IsOpen(testID(1)) {
 		t.Fatal("breaker should be open")
 	}
 }
@@ -151,13 +151,13 @@ func TestSoftFailureNeedsRepeats(t *testing.T) {
 // accumulates its way to a trip.
 func TestPassResetsCounters(t *testing.T) {
 	reg := NewRegistry(nil, nil)
-	reg.Trip(1, "429", false)
-	reg.Trip(1, "429", false)
-	reg.Pass(1)
-	if got := reg.Get(1).Fails; got != 0 {
+	reg.Trip(testID(1), "429", false)
+	reg.Trip(testID(1), "429", false)
+	reg.Pass(testID(1))
+	if got := reg.Get(testID(1)).Fails; got != 0 {
 		t.Fatalf("fails=%d after Pass, want 0", got)
 	}
-	if reg.Trip(1, "429", false) {
+	if reg.Trip(testID(1), "429", false) {
 		t.Fatal("tripped immediately after a success — counters were not reset")
 	}
 }
@@ -166,11 +166,11 @@ func TestBackoffLadderGrows(t *testing.T) {
 	reg := NewRegistry(nil, nil)
 	var prev time.Duration
 	for i := range 4 {
-		reg.Reset(1)
+		reg.Reset(testID(1))
 		st := State{Trips: i}
-		reg.Restore(1, st)
-		reg.Trip(1, "402", true)
-		d := time.Until(reg.Get(1).OpenUntil)
+		reg.Restore(testID(1), st)
+		reg.Trip(testID(1), "402", true)
+		d := time.Until(reg.Get(testID(1)).OpenUntil)
 		// Non-decreasing, with a second of slack: the ladder plateaus at its last
 		// rung, and each Trip stamps its own time.Now().
 		if i > 0 && d < prev-time.Second {
@@ -192,7 +192,7 @@ func TestNoFailoverAfterEmit(t *testing.T) {
 		errs:   []error{fmt.Errorf("anthropic: status 500: mid-stream drop")},
 	}
 	b := okProv("b", "full")
-	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, NewRegistry(nil, nil))
+	p := New([]*Member{member(testID(1), "a", 10, a), member(testID(2), "b", 5, b)}, NewRegistry(nil, nil))
 
 	got, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
 	if err == nil {
@@ -214,7 +214,7 @@ func TestNoFailoverOnCancel(t *testing.T) {
 	a := &fakeProv{name: "a", errs: []error{context.Canceled}}
 	b := okProv("b", "x")
 	reg := NewRegistry(nil, nil)
-	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
+	p := New([]*Member{member(testID(1), "a", 10, a), member(testID(2), "b", 5, b)}, reg)
 
 	_, err := drain(p.Stream(ctx, llm.CompletionRequest{}))
 	if !errors.Is(err, context.Canceled) {
@@ -223,7 +223,7 @@ func TestNoFailoverOnCancel(t *testing.T) {
 	if b.calls != 0 {
 		t.Fatalf("failed over on cancellation (backup calls=%d)", b.calls)
 	}
-	if reg.Get(1).Fails != 0 {
+	if reg.Get(testID(1)).Fails != 0 {
 		t.Fatal("cancellation counted as a profile failure")
 	}
 }
@@ -267,9 +267,9 @@ func TestHardVsSoftClassification(t *testing.T) {
 // skip it rather than spend a round-trip proving it.
 func TestSkipsMembersTooSmallForRequest(t *testing.T) {
 	small, big := okProv("small", "s"), okProv("big", "b")
-	ms := member(1, "small", 10, small)
+	ms := member(testID(1), "small", 10, small)
 	ms.WindowTokens = 1000
-	mb := member(2, "big", 5, big)
+	mb := member(testID(2), "big", 5, big)
 	mb.WindowTokens = 1_000_000
 	p := New([]*Member{ms, mb}, NewRegistry(nil, nil))
 
@@ -290,9 +290,9 @@ func TestSkipsMembersTooSmallForRequest(t *testing.T) {
 func TestAllTrippedStillProbesHead(t *testing.T) {
 	a, b := okProv("a", "a"), okProv("b", "b")
 	reg := NewRegistry(nil, nil)
-	reg.Trip(1, "402", true)
-	reg.Trip(2, "402", true)
-	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
+	reg.Trip(testID(1), "402", true)
+	reg.Trip(testID(2), "402", true)
+	p := New([]*Member{member(testID(1), "a", 10, a), member(testID(2), "b", 5, b)}, reg)
 
 	got, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
 	if err != nil {
@@ -305,7 +305,7 @@ func TestAllTrippedStillProbesHead(t *testing.T) {
 
 func TestExhaustedChainReportsClearly(t *testing.T) {
 	a, b := failProv("a", 402), failProv("b", 402)
-	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, NewRegistry(nil, nil))
+	p := New([]*Member{member(testID(1), "a", 10, a), member(testID(2), "b", 5, b)}, NewRegistry(nil, nil))
 
 	_, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
 	if !errors.Is(err, ErrExhausted) {
@@ -316,8 +316,8 @@ func TestExhaustedChainReportsClearly(t *testing.T) {
 // Equal-rank members take turns leading, so duplicate keys share the load.
 func TestEqualRankRotates(t *testing.T) {
 	a, b := okProv("a", "a"), okProv("b", "b")
-	head := member(1, "head", RankActive, failProv("head", 402))
-	p := New([]*Member{head, member(2, "a", 5, a), member(3, "b", 5, b)}, NewRegistry(nil, nil))
+	head := member(testID(1), "head", RankActive, failProv("head", 402))
+	p := New([]*Member{head, member(testID(2), "a", 5, a), member(testID(3), "b", 5, b)}, NewRegistry(nil, nil))
 
 	first := map[string]int{}
 	for range 4 {
@@ -333,9 +333,9 @@ func TestEqualRankRotates(t *testing.T) {
 func TestHeadAlwaysFirst(t *testing.T) {
 	head := okProv("head", "H")
 	p := New([]*Member{
-		member(1, "head", RankActive, head),
-		member(2, "a", 5, okProv("a", "a")),
-		member(3, "b", 5, okProv("b", "b")),
+		member(testID(1), "head", RankActive, head),
+		member(testID(2), "a", 5, okProv("a", "a")),
+		member(testID(3), "b", 5, okProv("b", "b")),
 	}, NewRegistry(nil, nil))
 	for range 5 {
 		if txt, _ := drain(p.Stream(context.Background(), llm.CompletionRequest{})); txt != "H" {
@@ -347,7 +347,7 @@ func TestHeadAlwaysFirst(t *testing.T) {
 // A single-member chain must behave exactly like the bare provider.
 func TestSingleMemberPassthrough(t *testing.T) {
 	a := okProv("a", "solo")
-	p := New([]*Member{member(1, "a", RankActive, a)}, NewRegistry(nil, nil))
+	p := New([]*Member{member(testID(1), "a", RankActive, a)}, NewRegistry(nil, nil))
 	got, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
 	if err != nil || got != "solo" {
 		t.Fatalf("got %q / %v, want solo / nil", got, err)
@@ -363,8 +363,8 @@ func TestNewEmptyChainIsNil(t *testing.T) {
 // An expired cooling-off window must not keep a profile out of the chain.
 func TestExpiredWindowIsClosed(t *testing.T) {
 	reg := NewRegistry(nil, nil)
-	reg.Restore(1, State{Trips: 1, OpenUntil: time.Now().Add(-time.Second)})
-	if reg.IsOpen(1) {
+	reg.Restore(testID(1), State{Trips: 1, OpenUntil: time.Now().Add(-time.Second)})
+	if reg.IsOpen(testID(1)) {
 		t.Fatal("expired window should read as closed")
 	}
 }
@@ -404,7 +404,7 @@ func TestFailoverOnContentRefusalKeepsProfileHealthy(t *testing.T) {
 			a := &fakeProv{name: "a", errs: []error{fmt.Errorf("anthropic: status 400: %s", body)}}
 			b := okProv("b", "fallback")
 			reg := NewRegistry(nil, nil)
-			p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
+			p := New([]*Member{member(testID(1), "a", 10, a), member(testID(2), "b", 5, b)}, reg)
 
 			got, err := drain(p.Stream(context.Background(), llm.CompletionRequest{}))
 			if err != nil {
@@ -413,7 +413,7 @@ func TestFailoverOnContentRefusalKeepsProfileHealthy(t *testing.T) {
 			if got != "fallback" || a.calls != 1 || b.calls != 1 {
 				t.Fatalf("got=%q a.calls=%d b.calls=%d, want fallback/1/1", got, a.calls, b.calls)
 			}
-			if st := reg.Get(1); st.Fails != 0 || st.Trips != 0 || !st.OpenUntil.IsZero() {
+			if st := reg.Get(testID(1)); st.Fails != 0 || st.Trips != 0 || !st.OpenUntil.IsZero() {
 				t.Fatalf("refusing profile was penalized: %+v", st)
 			}
 		})
@@ -424,7 +424,7 @@ func TestFailoverOnContentRefusalCompleteKeepsProfileHealthy(t *testing.T) {
 	a := &fakeProv{name: "a", errs: []error{fmt.Errorf("openai: status 400: %s", `{"error":{"code":"content_policy_violation"}}`)}}
 	b := okProv("b", "fallback")
 	reg := NewRegistry(nil, nil)
-	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
+	p := New([]*Member{member(testID(1), "a", 10, a), member(testID(2), "b", 5, b)}, reg)
 
 	msg, _, _, err := p.Complete(context.Background(), llm.CompletionRequest{})
 	if err != nil {
@@ -433,7 +433,7 @@ func TestFailoverOnContentRefusalCompleteKeepsProfileHealthy(t *testing.T) {
 	if msg.Text() != "fallback" || a.calls != 1 || b.calls != 1 {
 		t.Fatalf("text=%q a.calls=%d b.calls=%d, want fallback/1/1", msg.Text(), a.calls, b.calls)
 	}
-	if st := reg.Get(1); st.Fails != 0 || st.Trips != 0 || !st.OpenUntil.IsZero() {
+	if st := reg.Get(testID(1)); st.Fails != 0 || st.Trips != 0 || !st.OpenUntil.IsZero() {
 		t.Fatalf("refusing profile was penalized: %+v", st)
 	}
 }
@@ -442,7 +442,7 @@ func TestNoFailoverOnNonRefusal400(t *testing.T) {
 	a := &fakeProv{name: "a", errs: []error{fmt.Errorf("anthropic: status 400: %s", `{"error":{"message":"invalid safety_settings"}}`)}}
 	b := okProv("b", "should-not-run")
 	reg := NewRegistry(nil, nil)
-	p := New([]*Member{member(1, "a", 10, a), member(2, "b", 5, b)}, reg)
+	p := New([]*Member{member(testID(1), "a", 10, a), member(testID(2), "b", 5, b)}, reg)
 
 	if _, err := drain(p.Stream(context.Background(), llm.CompletionRequest{})); err == nil {
 		t.Fatal("safety_settings 400 should surface instead of failing over")
@@ -450,16 +450,16 @@ func TestNoFailoverOnNonRefusal400(t *testing.T) {
 	if b.calls != 0 {
 		t.Fatalf("safety_settings 400 failed over (backup calls=%d)", b.calls)
 	}
-	if st := reg.Get(1); st.Fails != 0 || st.Trips != 0 {
+	if st := reg.Get(testID(1)); st.Fails != 0 || st.Trips != 0 {
 		t.Fatalf("non-failover 400 should not penalize health: %+v", st)
 	}
 }
 
 func TestContextWindowAccountsForMaxTokens(t *testing.T) {
 	small, big := okProv("small", "s"), okProv("big", "b")
-	ms := member(1, "small", 10, small)
+	ms := member(testID(1), "small", 10, small)
 	ms.WindowTokens = 1000
-	mb := member(2, "big", 5, big)
+	mb := member(testID(2), "big", 5, big)
 	mb.WindowTokens = 5000
 	p := New([]*Member{ms, mb}, NewRegistry(nil, nil))
 
@@ -481,9 +481,9 @@ func TestContextWindowAccountsForMaxTokens(t *testing.T) {
 
 func TestAllContextWindowSkippedFallsBackToHead(t *testing.T) {
 	a, b := okProv("a", "a"), okProv("b", "b")
-	ma := member(1, "a", 10, a)
+	ma := member(testID(1), "a", 10, a)
 	ma.WindowTokens = 100
-	mb := member(2, "b", 5, b)
+	mb := member(testID(2), "b", 5, b)
 	mb.WindowTokens = 100
 	p := New([]*Member{ma, mb}, NewRegistry(nil, nil))
 

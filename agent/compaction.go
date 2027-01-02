@@ -41,8 +41,8 @@ type Compactor struct {
 	maxDur   time.Duration // hard cap on one background compaction
 
 	mu      sync.Mutex
-	running map[int64]bool
-	lastRun map[int64]time.Time
+	running map[string]bool
+	lastRun map[string]time.Time
 }
 
 // NewCompactor builds a compactor. prov/model are used for the §4 body LLM call
@@ -56,8 +56,8 @@ func NewCompactor(prov llm.Provider, model string) *Compactor {
 		m:        8,
 		cooldown: 60 * time.Second,
 		maxDur:   5 * time.Minute,
-		running:  map[int64]bool{},
-		lastRun:  map[int64]time.Time{},
+		running:  map[string]bool{},
+		lastRun:  map[string]time.Time{},
 	}
 }
 
@@ -71,7 +71,7 @@ func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore)
 	}
 	round, uncompressed, activeDigests, err := c.maintain(ts)
 	if err != nil {
-		log.Printf("[compaction] maintain exp=%d: %v", ts.ID(), err)
+		log.Printf("[compaction] maintain exp=%s: %v", ts.ID(), err)
 		return
 	}
 	needMinor := uncompressed >= c.n
@@ -92,7 +92,7 @@ func (c *Compactor) OnPlannerRound(ctx context.Context, ts *db.ExplorationStore)
 		// x-opencode-session) would never receive it.
 		// An id stable per exploration is added here: every compaction request of the same exploration
 		// shares it, which both sends the header and lets llmrec attribute this call's tokens back to that exploration (which it previously could not).
-		bg = transcript.WithSessionID(bg, fmt.Sprintf("exp%d-compactor", ts.ID()))
+		bg = transcript.WithSessionID(bg, fmt.Sprintf("exp%s-compactor", ts.ID()))
 		if needMajor {
 			c.major(bg, ts)
 		} else {
@@ -169,7 +169,7 @@ func (c *Compactor) minor(ctx context.Context, ts *db.ExplorationStore) {
 	}
 	hot := g.hotSet()
 	elig := g.eligibleCold(g.structuralCold(hot), stamps, round, c.params)
-	uncompressed := map[int64]bool{}
+	uncompressed := map[string]bool{}
 	for id := range elig {
 		if _, ok := covered[id]; !ok {
 			uncompressed[id] = true
@@ -235,7 +235,7 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 	}
 	// Supersede stale digests FIRST (atomic drop of their covers edges) so a member
 	// is never covered by both an old and a new digest (§5.1 one-member-one-digest).
-	var stale []int64
+	var stale []string
 	for _, d := range active {
 		sig, _ := digestSigGen(d)
 		if !desired[sig] {
@@ -243,7 +243,7 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 		}
 	}
 	if err := ts.SupersedeDigests(stale); err != nil {
-		log.Printf("[compaction] supersede exp=%d: %v", ts.ID(), err)
+		log.Printf("[compaction] supersede exp=%s: %v", ts.ID(), err)
 	}
 	for _, b := range toCreate {
 		c.foldBlock(ctx, ts, g, b, nodeByID, cvers, c.generationFor(b, active))
@@ -254,10 +254,10 @@ func (c *Compactor) major(ctx context.Context, ts *db.ExplorationStore) {
 // liveness recheck (§ concurrency): between grouping and write the graph may have
 // changed, so any member that has since gone hot (revived) is dropped from the
 // covers set. If the block dissolves below K it is skipped.
-func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[int64]*db.Node, cvers map[int64]int, generation int) {
+func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *coldGraph, b block, nodeByID map[string]*db.Node, cvers map[string]int, generation int) {
 	body, err := c.compress(ctx, g, b, nodeByID)
 	if err != nil {
-		log.Printf("[compaction] compress exp=%d block=%v: %v", ts.ID(), b.Members, err)
+		log.Printf("[compaction] compress exp=%s block=%v: %v", ts.ID(), b.Members, err)
 		return
 	}
 	// Re-read fresh state and drop any member that revived while we compressed.
@@ -266,7 +266,7 @@ func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *c
 		return
 	}
 	freshHot := fresh.hotSet()
-	members := make([]int64, 0, len(b.Members))
+	members := make([]string, 0, len(b.Members))
 	for _, mID := range b.Members {
 		if !freshHot[mID] {
 			members = append(members, mID)
@@ -278,7 +278,7 @@ func (c *Compactor) foldBlock(ctx context.Context, ts *db.ExplorationStore, g *c
 	final := block{Members: members, Anchors: b.Anchors}
 	payload := digestPayload(body, final, nodeByID, generation, blockSignature(final, cvers))
 	if _, err := ts.AddDigest(payload, members); err != nil {
-		log.Printf("[compaction] add digest exp=%d: %v", ts.ID(), err)
+		log.Printf("[compaction] add digest exp=%s: %v", ts.ID(), err)
 	}
 }
 
@@ -289,7 +289,7 @@ func (c *Compactor) generationFor(b block, active []*db.Node) int {
 	if len(active) == 0 {
 		return 1
 	}
-	memberSet := make(map[int64]bool, len(b.Members))
+	memberSet := make(map[string]bool, len(b.Members))
 	for _, m := range b.Members {
 		memberSet[m] = true
 	}
@@ -309,7 +309,7 @@ func (c *Compactor) generationFor(b block, active []*db.Node) int {
 }
 
 // tryStart acquires the per-task compaction lock, honoring the cooldown.
-func (c *Compactor) tryStart(expID int64) bool {
+func (c *Compactor) tryStart(expID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.running[expID] {
@@ -322,7 +322,7 @@ func (c *Compactor) tryStart(expID int64) bool {
 	return true
 }
 
-func (c *Compactor) finish(expID int64) {
+func (c *Compactor) finish(expID string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.running[expID] = false
@@ -333,7 +333,7 @@ func (c *Compactor) finish(expID int64) {
 
 // loadColdGraph reads the exploration's nodes + edges and builds the cold-graph
 // view plus an id→node index (for summaries/payload during compression).
-func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, error) {
+func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[string]*db.Node, error) {
 	// Compaction must see the WHOLE graph, not the default row caps — pass a very
 	// high limit so the LIMIT clause is effectively unbounded for real task sizes.
 	const allRows = 1 << 30
@@ -346,7 +346,7 @@ func loadColdGraph(ts *db.ExplorationStore) (*coldGraph, map[int64]*db.Node, err
 		return nil, nil, err
 	}
 	cgNodes := make([]cgNode, 0, len(nodes))
-	byID := make(map[int64]*db.Node, len(nodes))
+	byID := make(map[string]*db.Node, len(nodes))
 	for _, n := range nodes {
 		cgNodes = append(cgNodes, cgNode{ID: n.ID, Kind: n.Kind, State: n.State})
 		byID[n.ID] = n
@@ -368,7 +368,7 @@ func toDBStampOps(ops []stampOp) []db.StampOp {
 
 // applyStampsInPlace folds the just-applied ops into the in-memory stamp map so
 // eligibility can be computed immediately without a re-read.
-func applyStampsInPlace(stamps map[int64]*int64, ops []stampOp) {
+func applyStampsInPlace(stamps map[string]*int64, ops []stampOp) {
 	for _, o := range ops {
 		if o.Set {
 			r := o.Round
@@ -384,8 +384,8 @@ func applyStampsInPlace(stamps map[int64]*int64, ops []stampOp) {
 // digestPayload builds the digest node payload (cold-digest §1): the body, the
 // member ids split by kind (restore cache; source of truth is the covers edges),
 // the anchor ids, the generation, and the change-detection signature.
-func digestPayload(body string, b block, nodeByID map[int64]*db.Node, generation int, signature string) map[string]any {
-	var facts, intents []int64
+func digestPayload(body string, b block, nodeByID map[string]*db.Node, generation int, signature string) map[string]any {
+	var facts, intents []string
 	for _, m := range b.Members {
 		if n := nodeByID[m]; n != nil && n.Kind == db.KindIntent {
 			intents = append(intents, m)
@@ -411,15 +411,15 @@ func digestSigGen(n *db.Node) (string, int) {
 	return p.Signature, p.Generation
 }
 
-func digestMemberIDs(n *db.Node) []int64 {
+func digestMemberIDs(n *db.Node) []string {
 	var p struct {
 		MemberIDs struct {
-			Facts   []int64 `json:"facts"`
-			Intents []int64 `json:"intents"`
+			Facts   []string `json:"facts"`
+			Intents []string `json:"intents"`
 		} `json:"member_ids"`
 	}
 	_ = json.Unmarshal(n.Payload, &p)
-	return append(append([]int64{}, p.MemberIDs.Facts...), p.MemberIDs.Intents...)
+	return append(append([]string{}, p.MemberIDs.Facts...), p.MemberIDs.Intents...)
 }
 
 // --- helpers: compression input + LLM (§4) ---
@@ -457,8 +457,8 @@ func nodeConfidence(n *db.Node) string {
 // member nodes (summary + id + kind + state + confidence), the internal blood
 // edges among members, and — for a §3.1 shared-parent group — the anchor parents
 // as context ("shared parent #p"), which are NOT members.
-func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) string {
-	memberSet := make(map[int64]bool, len(b.Members))
+func buildCompressionInput(g *coldGraph, b block, nodeByID map[string]*db.Node) string {
+	memberSet := make(map[string]bool, len(b.Members))
 	for _, m := range b.Members {
 		memberSet[m] = true
 	}
@@ -474,7 +474,7 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 		if n != nil {
 			state = n.State
 		}
-		line := fmt.Sprintf("- #%d [%s/%s] %s", m, kind, state, nodeSummary(n))
+		line := fmt.Sprintf("- #%s [%s/%s] %s", m, kind, state, nodeSummary(n))
 		if conf := nodeConfidence(n); conf != "" {
 			line += fmt.Sprintf(" (confidence=%s)", conf)
 		}
@@ -486,7 +486,7 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 	for _, m := range b.Members {
 		for _, to := range g.children[m] {
 			if memberSet[to] {
-				edgeLines = append(edgeLines, fmt.Sprintf("- #%d produces/derives -> #%d", m, to))
+				edgeLines = append(edgeLines, fmt.Sprintf("- #%s produces/derives -> #%s", m, to))
 			}
 		}
 	}
@@ -504,7 +504,7 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 			if n != nil {
 				state = n.State
 			}
-			fmt.Fprintf(&sb, "- #%d [%s] %s\n", a, state, nodeSummary(n))
+			fmt.Fprintf(&sb, "- #%s [%s] %s\n", a, state, nodeSummary(n))
 		}
 	}
 	return sb.String()
@@ -512,7 +512,7 @@ func buildCompressionInput(g *coldGraph, b block, nodeByID map[int64]*db.Node) s
 
 // compress runs the §4 body LLM call on one block. Uses the same model the agent
 // runs on; thinking disabled (a pure summarization step).
-func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[int64]*db.Node) (string, error) {
+func (c *Compactor) compress(ctx context.Context, g *coldGraph, b block, nodeByID map[string]*db.Node) (string, error) {
 	req := llm.CompletionRequest{
 		System:    []string{compressionSystemPrompt + UntrustedContentTail},
 		Messages:  []llm.Message{llm.UserText(WrapUntrustedData("compaction-input", buildCompressionInput(g, b, nodeByID)))},

@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strconv"
 
 	"github.com/gin-gonic/gin"
 )
@@ -15,8 +14,8 @@ type LLMService interface {
 	TestConnection(ctx context.Context, request LLMTestRequest) (map[string]any, error)
 	ListModels(ctx context.Context, request LLMModelsRequest) (map[string]any, error)
 	ListProfiles() (map[string]any, error)
-	SaveProfile(request LLMProfileRequest) (int64, error)
-	DeleteProfile(ctx context.Context, id int64) error
+	SaveProfile(request LLMProfileRequest) (string, error)
+	DeleteProfile(ctx context.Context, id string) error
 	ActivateProfile(request LLMProfileIDRequest) error
 	GetRetryPolicy() (LLMRetryPolicy, error)
 	SaveRetryPolicy(request LLMRetryPolicy) (LLMRetryPolicy, error)
@@ -53,7 +52,7 @@ type LLMTestRequest struct {
 	APIKey           string            `json:"api_key"`
 	ThinkingType     string            `json:"thinking_type"`
 	ReasoningEffort  string            `json:"reasoning_effort"`
-	ProfileID        *int64            `json:"profile_id"`
+	ProfileID        *string           `json:"profile_id"`
 	Streaming        *bool             `json:"streaming"`
 	SessionHeaderKey string            `json:"session_header_key"`
 	MaxTokensField   string            `json:"max_tokens_field,omitempty"`
@@ -66,13 +65,13 @@ type LLMModelsRequest struct {
 	BaseURL       string            `json:"base_url"`
 	APIKey        string            `json:"api_key"`
 	Proxy         string            `json:"proxy"`
-	ProfileID     *int64            `json:"profile_id"`
+	ProfileID     *string           `json:"profile_id"`
 	CustomHeaders map[string]string `json:"custom_headers,omitempty"`
 	UserAgent     string            `json:"user_agent,omitempty"`
 }
 
 type LLMProfileRequest struct {
-	ID                   int64             `json:"id"`
+	ID                   string            `json:"id"`
 	Name                 string            `json:"name"`
 	Format               string            `json:"format"`
 	BaseURL              string            `json:"base_url,omitempty"`
@@ -102,7 +101,7 @@ type LLMProfileRequest struct {
 }
 
 type LLMProfileIDRequest struct {
-	ID int64 `json:"id"`
+	ID string `json:"id"`
 }
 
 type RetryRule struct {
@@ -137,10 +136,6 @@ func (handler *LLMHandler) RegisterRoutes(engine *gin.Engine) {
 	engine.POST("/api/llm", handler.setConfig)
 	engine.POST("/api/llm/test", handler.testConnection)
 	engine.POST("/api/llm/models", handler.listModels)
-	engine.GET("/api/llm/profiles", handler.listProfiles)
-	engine.POST("/api/llm/profiles", handler.saveProfile)
-	engine.DELETE("/api/llm/profiles/:id", handler.deleteProfile)
-	engine.POST("/api/llm/profiles/active", handler.activateProfile)
 	engine.GET("/api/llm/retry-policy", handler.getRetryPolicy)
 	engine.POST("/api/llm/retry-policy", handler.saveRetryPolicy)
 	engine.GET("/api/llm/pool", handler.poolStatus)
@@ -202,8 +197,7 @@ func (handler *LLMHandler) saveProfile(ginCtx *gin.Context) {
 }
 
 func (handler *LLMHandler) deleteProfile(ginCtx *gin.Context) {
-	// Legacy deletion used ParseInt's result even on syntax errors or overflow.
-	id, _ := strconv.ParseInt(ginCtx.Param("id"), 10, 64)
+	id := ginCtx.Param("id")
 	err := handler.service.DeleteProfile(ginCtx.Request.Context(), id)
 	writeResult(ginCtx, http.StatusOK, map[string]any{"deleted": id}, err)
 }

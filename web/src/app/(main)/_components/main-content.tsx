@@ -25,8 +25,8 @@ function isFullBleed(pathname: string) {
       return pathname;
     }
   })();
-// A static export turns trailingSlash on, so the list page's own pathname is "/function/tasks/";
-// the trailing slash is stripped before the prefix check, or the list page would be mistaken for a detail page and lose the global header.
+  // A static export turns trailingSlash on, so the list page's own pathname is "/function/tasks/";
+  // the trailing slash is stripped before the prefix check, or the list page would be mistaken for a detail page and lose the global header.
   const normalized = p.replace(/\/+$/, "");
   return normalized.startsWith("/function/tasks/");
 }

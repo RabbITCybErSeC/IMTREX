@@ -65,7 +65,12 @@ export function installCompanyFetchInterceptor() {
         return originalFetch(input, init);
       }
       const param = companyQueryParamForPath(url.pathname);
-      if (!param || url.searchParams.has(param) || url.searchParams.has("company") || url.searchParams.has("company_id")) {
+      if (
+        !param ||
+        url.searchParams.has(param) ||
+        url.searchParams.has("company") ||
+        url.searchParams.has("company_id")
+      ) {
         return originalFetch(input, init);
       }
       url.searchParams.set(param, companyID);
@@ -138,7 +143,7 @@ export function GlobalCompanySwitcher({ className }: { className?: string }) {
 
   return (
     <div className={cn("flex flex-col gap-1", className)}>
-      <span className="px-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">Company</span>
+      <span className="px-1 font-medium text-[10px] text-muted-foreground uppercase tracking-wide">Company</span>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
           <Button variant="outline" size="sm" className="h-8 w-full justify-between gap-2 px-2 text-xs">
@@ -203,7 +208,7 @@ export function GlobalCompanySwitcher({ className }: { className?: string }) {
               );
             })}
             {filteredCompanies.length === 0 ? (
-              <p className="px-2 py-4 text-center text-xs text-muted-foreground">No company matches</p>
+              <p className="px-2 py-4 text-center text-muted-foreground text-xs">No company matches</p>
             ) : null}
           </div>
         </PopoverContent>

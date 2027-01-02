@@ -120,11 +120,7 @@ func (service *explorationService) ReplayTraffic(ctx context.Context, request ap
 
 	var gate *intercept.TargetGate
 	var scope intercept.TargetScope
-	if taskIDText := strings.TrimSpace(request.TaskID); taskIDText != "" {
-		taskID, parseErr := strconv.ParseInt(taskIDText, 10, 64)
-		if parseErr != nil || taskID <= 0 {
-			return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "task_id must be a positive integer"}
-		}
+	if taskID := strings.TrimSpace(request.TaskID); taskID != "" {
 		gate, scope, err = service.replayTaskContext(ctx, taskID, targetURL)
 		if err != nil {
 			return nil, err
@@ -263,13 +259,12 @@ func (service *explorationService) ExportTrafficHAR(ctx context.Context, query a
 	return raw, meta, nil
 }
 
-func (service *explorationService) replayTaskContext(ctx context.Context, taskID int64, targetURL *url.URL) (*intercept.TargetGate, intercept.TargetScope, error) {
+func (service *explorationService) replayTaskContext(ctx context.Context, taskID string, targetURL *url.URL) (*intercept.TargetGate, intercept.TargetScope, error) {
 	scope := intercept.TargetScope{TaskID: taskID}
 	if service.server.m.pg == nil {
 		return nil, scope, nil
 	}
-	taskText := strconv.FormatInt(taskID, 10)
-	if service.server.m.ResolveTask(taskText) == nil {
+	if service.server.m.ResolveTask(taskID) == nil {
 		persisted, err := service.server.m.pg.GetTask(taskID)
 		if err != nil {
 			return nil, scope, &api.ServiceError{Cause: err}
@@ -302,40 +297,12 @@ func (service *explorationService) replayTaskContext(ctx context.Context, taskID
 				continue
 			}
 			switch grant.Kind {
-			case "domain_suffix", "exact_domain":
+			case "domain_suffix", "exact_domain", "fuzzy_domain", "root_domain", "subdomain", "domain":
 				policy.Domains = append(policy.Domains, value)
-			case "exact_ip", "cidr":
+			case "exact_ip", "cidr", "ip":
 				policy.Networks = append(policy.Networks, value)
 			}
 		}
-		scopeRows, queryErr := service.server.m.pg.QueryContext(ctx,
-			`SELECT kind,COALESCE(domain,''),COALESCE(net::text,'') FROM task_scope
-WHERE task_id=$1 AND approved_by_operator=true AND kind IN ('root_domain','subdomain','domain','ip','cidr')`, taskID)
-		if queryErr != nil {
-			return nil, scope, &api.ServiceError{Kind: api.ErrUnavailable, Message: "could not load the task egress scope", Cause: queryErr}
-		}
-		for scopeRows.Next() {
-			var kind, domain, network string
-			if scanErr := scopeRows.Scan(&kind, &domain, &network); scanErr != nil {
-				scopeRows.Close()
-				return nil, scope, &api.ServiceError{Kind: api.ErrUnavailable, Message: "could not read the task egress scope", Cause: scanErr}
-			}
-			switch kind {
-			case "root_domain", "subdomain", "domain":
-				if value := strings.TrimSpace(domain); value != "" {
-					policy.Domains = append(policy.Domains, value)
-				}
-			case "ip", "cidr":
-				if value := strings.TrimSpace(network); value != "" {
-					policy.Networks = append(policy.Networks, value)
-				}
-			}
-		}
-		if err := scopeRows.Err(); err != nil {
-			scopeRows.Close()
-			return nil, scope, &api.ServiceError{Kind: api.ErrUnavailable, Message: "could not read the task egress scope", Cause: err}
-		}
-		scopeRows.Close()
 		sandboxDecision, _ := policy.CheckURL(ctx, targetURL.String(), sandbox.ProtocolHTTP)
 		if sandboxDecision.Decision != sandbox.DecisionAllow {
 			reason := sandboxDecision.Reason
@@ -466,25 +433,15 @@ func (service *explorationService) resolveCompanyTrafficFilter(ctx context.Conte
 		return nil, nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "company filtering requires the database"}
 	}
 	pg := service.server.m.pg
-	var companyID int64
-	if parsed, parseErr := strconv.ParseInt(companyFilter, 10, 64); parseErr == nil {
-		companyID = parsed
-	} else {
-		company, lookupErr := pg.Companies().GetCompanyByName(companyFilter)
-		if lookupErr != nil {
-			return nil, nil, &api.ServiceError{Cause: lookupErr}
-		}
-		if company == nil {
-			return nil, nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "company not found"}
-		}
-		companyID = company.ID
-	}
-	if companyID <= 0 {
-		return nil, nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid company"}
-	}
-	company, err := pg.Companies().GetCompany(companyID)
+	company, err := pg.Companies().GetCompany(companyFilter)
 	if err != nil {
 		return nil, nil, &api.ServiceError{Cause: err}
+	}
+	if company == nil {
+		company, err = pg.Companies().GetCompanyByName(companyFilter)
+		if err != nil {
+			return nil, nil, &api.ServiceError{Cause: err}
+		}
 	}
 	if company == nil {
 		return nil, nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "company not found"}
@@ -493,59 +450,45 @@ func (service *explorationService) resolveCompanyTrafficFilter(ctx context.Conte
 	hostSet := map[string]struct{}{}
 	domainSet := map[string]struct{}{}
 	var networks []netip.Prefix
-	assetRows, err := pg.QueryContext(ctx, `SELECT COALESCE(type,''),COALESCE(domain,''),COALESCE(root_domain,''),COALESCE(url,''),COALESCE(ip,'')
-FROM assets WHERE company_id=$1`, companyID)
+	assets, err := pg.Assets().QueryByCompany(company.ID, "", 0, 0)
 	if err != nil {
 		return nil, nil, &api.ServiceError{Cause: err}
 	}
-	for assetRows.Next() {
-		var assetType, domain, rootDomain, assetURL, ipText string
-		if scanErr := assetRows.Scan(&assetType, &domain, &rootDomain, &assetURL, &ipText); scanErr != nil {
-			assetRows.Close()
-			return nil, nil, &api.ServiceError{Cause: scanErr}
+	for _, asset := range assets {
+		if asset == nil {
+			continue
 		}
-		if host := normalizeCompanyHost(domain); host != "" {
+		if host := normalizeCompanyHost(asset.Domain); host != "" {
 			hostSet[host] = struct{}{}
-			if assetType == "root_domain" {
+			if asset.Type == "root_domain" {
 				domainSet[host] = struct{}{}
 			}
 		}
-		if host := normalizeCompanyHost(rootDomain); host != "" {
+		if host := normalizeCompanyHost(asset.RootDomain); host != "" {
 			domainSet[host] = struct{}{}
 			hostSet[host] = struct{}{}
 		}
-		if host := normalizeCompanyHost(assetURL); host != "" {
+		if host := normalizeCompanyHost(asset.URL); host != "" {
 			hostSet[host] = struct{}{}
 		}
-		if host := normalizeCompanyHost(ipText); host != "" {
+		if host := normalizeCompanyHost(asset.IP); host != "" {
 			hostSet[host] = struct{}{}
 		}
 	}
-	if err := assetRows.Err(); err != nil {
-		assetRows.Close()
-		return nil, nil, &api.ServiceError{Cause: err}
-	}
-	assetRows.Close()
 
-	scopeRows, err := pg.QueryContext(ctx, `SELECT kind,COALESCE(domain,''),COALESCE(net::text,'')
-FROM company_scope WHERE company_id=$1 AND kind IN ('domain','ip','cidr')`, companyID)
+	rules, err := pg.Companies().GetScope(company.ID)
 	if err != nil {
 		return nil, nil, &api.ServiceError{Cause: err}
 	}
-	for scopeRows.Next() {
-		var kind, domain, network string
-		if scanErr := scopeRows.Scan(&kind, &domain, &network); scanErr != nil {
-			scopeRows.Close()
-			return nil, nil, &api.ServiceError{Cause: scanErr}
-		}
-		switch kind {
+	for _, rule := range rules {
+		switch rule.Kind {
 		case "domain":
-			if host := normalizeCompanyHost(domain); host != "" {
+			if host := normalizeCompanyHost(rule.Domain); host != "" {
 				domainSet[host] = struct{}{}
 				hostSet[host] = struct{}{}
 			}
 		case "ip", "cidr":
-			network = strings.TrimSpace(network)
+			network := strings.TrimSpace(rule.Net)
 			if prefix, parseErr := netip.ParsePrefix(network); parseErr == nil {
 				networks = append(networks, prefix.Masked())
 			} else if address, parseErr := netip.ParseAddr(network); parseErr == nil {
@@ -553,11 +496,6 @@ FROM company_scope WHERE company_id=$1 AND kind IN ('domain','ip','cidr')`, comp
 			}
 		}
 	}
-	if err := scopeRows.Err(); err != nil {
-		scopeRows.Close()
-		return nil, nil, &api.ServiceError{Cause: err}
-	}
-	scopeRows.Close()
 
 	if len(networks) > 0 {
 		trafficStore := service.server.m.Traffic()

@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
-# Rotate the IMTREX AES-256-GCM secrets key: re-encrypt all sealed database values in one
-# transaction, revoke every active user session, and atomically replace secret.key after commit.
+# Rotate the IMTREX AES-256-GCM secrets key offline, revoke all sessions, and create a fresh backup.
 #
 # Usage: scripts/rotate-secrets.sh [--local | --docker] [--bin PATH]
 #
 # Options:
 #   --local        Run the local imtrex binary (default: $IMTREX_BIN or <repo>/imtrex)
-#   --docker       Run /app/imtrex -rotate-secrets in a one-off docker compose container
+#   --docker       Run in a one-off docker compose imtrex container
 #   --bin PATH     Local imtrex binary path
 #
-# Restart IMTREX after a successful rotation so the running server loads the new key.
+# Stop IMTREX before rotating. Archive the old keys/secret.key securely first: backups made
+# before rotation can only be decrypted with that old key. A post-rotation backup runs at the end.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,7 +17,18 @@ MODE="auto"
 BIN="${IMTREX_BIN:-$ROOT/imtrex}"
 
 die() { echo "error: $*" >&2; exit 1; }
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() {
+  cat <<'EOF'
+Usage: scripts/rotate-secrets.sh [--local | --docker] [--bin PATH]
+
+Options:
+  --local        Run the local imtrex binary (default: $IMTREX_BIN or <repo>/imtrex)
+  --docker       Run in a one-off docker compose imtrex container
+  --bin PATH     Local imtrex binary path
+
+Stop IMTREX before rotating. Archive the old keys/secret.key securely first.
+EOF
+}
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -60,13 +71,40 @@ fi
 
 if [ "$MODE" = "local" ]; then
   [ -x "$BIN" ] || die "imtrex binary not found or not executable: $BIN"
-  "$BIN" -rotate-secrets
+  pb_data_dir="${IMTREX_PB_DATA_DIR:-$ROOT/pb_data}"
+  if [ -S "$pb_data_dir/.imtrex-admin.sock" ]; then
+    die "imtrex appears to be running (found $pb_data_dir/.imtrex-admin.sock); stop it before rotating secrets"
+  fi
 elif [ "$MODE" = "docker" ]; then
   command -v docker >/dev/null 2>&1 || die "docker not found"
   docker compose version >/dev/null 2>&1 || die "docker compose not found"
-  (cd "$ROOT" && docker compose run --rm -T --entrypoint /app/imtrex imtrex -rotate-secrets)
+  running_services="$(cd "$ROOT" && docker compose ps --status running --services 2>/dev/null || true)"
+  if [[ $'\n'"$running_services"$'\n' == *$'\nimtrex\n'* ]]; then
+    die "imtrex is running; stop it before rotating secrets (docker compose stop imtrex)"
+  fi
 else
   die "invalid mode: $MODE"
+fi
+
+key_path="${IMTREX_JWT_KEY_DIR:-$ROOT/keys}/secret.key"
+echo "WARNING: Archive the old keys/secret.key securely before rotating." >&2
+echo "WARNING: Backups created before rotation require the old key to decrypt." >&2
+if [ -f "$key_path" ]; then
+  echo "WARNING: Copy $key_path to secure offline storage now." >&2
+fi
+
+if [ "$MODE" = "local" ]; then
+  "$BIN" -rotate-secrets
+else
+  (cd "$ROOT" && docker compose run --rm -T --entrypoint /app/imtrex imtrex -rotate-secrets)
+fi
+
+backup_args=("--$MODE")
+if [ "$MODE" = "local" ]; then
+  backup_args+=(--bin "$BIN")
+fi
+if ! bash "$ROOT/scripts/backup.sh" "${backup_args[@]}"; then
+  die "secret key rotated, but the post-rotation backup failed; run scripts/backup.sh manually"
 fi
 
 echo "Secret key rotated and existing sessions revoked. Restart IMTREX so the running server loads the new key."

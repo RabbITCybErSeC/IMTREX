@@ -30,7 +30,7 @@ const (
 // HookSpec is the operator-authored hook definition stored by the database and
 // compiled by the constrained Go-subset virtual machine.
 type HookSpec struct {
-	ID          int64  `json:"id,omitempty"`
+	ID          string `json:"id,omitempty"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
 	Phase       string `json:"phase"`

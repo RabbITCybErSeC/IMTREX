@@ -13,7 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { http } from "@/lib/api";
 
 interface ProxyPoolEntry {
-  id: number;
+  id: string;
   label: string;
   address: string;
   address_set: boolean;
@@ -60,8 +60,8 @@ export function ProxyPoolCard() {
   const [address, setAddress] = React.useState("");
   const [enabled, setEnabled] = React.useState(true);
   const [creating, setCreating] = React.useState(false);
-  const [busyId, setBusyId] = React.useState<number | null>(null);
-  const [editingId, setEditingId] = React.useState<number | null>(null);
+  const [busyId, setBusyId] = React.useState<string | null>(null);
+  const [editingId, setEditingId] = React.useState<string | null>(null);
   const [editLabel, setEditLabel] = React.useState("");
   const [editAddress, setEditAddress] = React.useState("");
 
@@ -69,7 +69,7 @@ export function ProxyPoolCard() {
     setLoading(true);
     return http<unknown>("/proxy-pool")
       .then((payload) => setEntries(parseProxyEntries(payload)))
-      .catch((error) => toast.error("Failed to load proxy pool: " + proxyErrorMessage(error)))
+      .catch((error) => toast.error(`Failed to load proxy pool: ${proxyErrorMessage(error)}`))
       .finally(() => {
         setLoading(false);
         setLoaded(true);
@@ -97,11 +97,15 @@ export function ProxyPoolCard() {
         toast.success("Proxy candidate added");
         return load();
       })
-      .catch((error) => toast.error("Add failed: " + proxyErrorMessage(error)))
+      .catch((error) => toast.error(`Add failed: ${proxyErrorMessage(error)}`))
       .finally(() => setCreating(false));
   };
 
-  const patchEntry = (entry: ProxyPoolEntry, patch: { label?: string; address?: string; enabled?: boolean }, success: string) => {
+  const patchEntry = (
+    entry: ProxyPoolEntry,
+    patch: { label?: string; address?: string; enabled?: boolean },
+    success: string,
+  ) => {
     setBusyId(entry.id);
     return http<ProxyPoolEntry>(`/proxy-pool/${entry.id}`, {
       method: "PATCH",
@@ -111,7 +115,7 @@ export function ProxyPoolCard() {
         toast.success(success);
         return load();
       })
-      .catch((error) => toast.error("Update failed: " + proxyErrorMessage(error)))
+      .catch((error) => toast.error(`Update failed: ${proxyErrorMessage(error)}`))
       .finally(() => setBusyId(null));
   };
 
@@ -142,12 +146,16 @@ export function ProxyPoolCard() {
         toast.success("Proxy candidate updated");
         return load();
       })
-      .catch((error) => toast.error("Update failed: " + proxyErrorMessage(error)))
+      .catch((error) => toast.error(`Update failed: ${proxyErrorMessage(error)}`))
       .finally(() => setBusyId(null));
   };
 
   const toggleEnabled = (entry: ProxyPoolEntry, nextEnabled: boolean) => {
-    void patchEntry(entry, { enabled: nextEnabled }, nextEnabled ? "Proxy candidate enabled" : "Proxy candidate disabled");
+    void patchEntry(
+      entry,
+      { enabled: nextEnabled },
+      nextEnabled ? "Proxy candidate enabled" : "Proxy candidate disabled",
+    );
   };
 
   const activateEntry = (entry: ProxyPoolEntry) => {
@@ -159,7 +167,7 @@ export function ProxyPoolCard() {
         );
         return load();
       })
-      .catch((error) => toast.error("Activate failed: " + proxyErrorMessage(error)))
+      .catch((error) => toast.error(`Activate failed: ${proxyErrorMessage(error)}`))
       .finally(() => setBusyId(null));
   };
 
@@ -170,11 +178,11 @@ export function ProxyPoolCard() {
         if (result.ok) {
           toast.success(result.egress_ip ? `Check passed, exit IP ${result.egress_ip}` : "Check passed");
         } else {
-          toast.error("Check failed: " + (result.error || "unknown error"));
+          toast.error(`Check failed: ${result.error || "unknown error"}`);
         }
         return load();
       })
-      .catch((error) => toast.error("Check failed: " + proxyErrorMessage(error)))
+      .catch((error) => toast.error(`Check failed: ${proxyErrorMessage(error)}`))
       .finally(() => setBusyId(null));
   };
 
@@ -185,7 +193,7 @@ export function ProxyPoolCard() {
         toast.success("Proxy candidate deleted");
         return load();
       })
-      .catch((error) => toast.error("Delete failed: " + proxyErrorMessage(error)))
+      .catch((error) => toast.error(`Delete failed: ${proxyErrorMessage(error)}`))
       .finally(() => setBusyId(null));
   };
 
@@ -197,15 +205,15 @@ export function ProxyPoolCard() {
           Proxy Pool
         </CardTitle>
         <CardDescription>
-          Encrypted egress proxy candidates (http / https / socks5). Normalized addresses are stored masked and never returned in
-          plaintext. Activating a candidate atomically updates the global proxy, recording proxy upstream, browser MCP and agent
-          proxy environment. Health checks run a handshake or a GET to the configured exit-IP check URL with no redirects and a 15s
-          timeout.
+          Encrypted egress proxy candidates (http / https / socks5). Normalized addresses are stored masked and never
+          returned in plaintext. Activating a candidate atomically updates the global proxy, recording proxy upstream,
+          browser MCP and agent proxy environment. Health checks run a handshake or a GET to the configured exit-IP
+          check URL with no redirects and a 15s timeout.
         </CardDescription>
       </CardHeader>
       <CardContent className="flex flex-col gap-4">
         <div className="flex flex-col gap-2">
-          <Label htmlFor="proxy-pool-label" className="text-sm font-normal text-muted-foreground">
+          <Label htmlFor="proxy-pool-label" className="font-normal text-muted-foreground text-sm">
             Candidate label
           </Label>
           <div className="flex flex-col gap-2 md:flex-row md:items-center">
@@ -227,8 +235,13 @@ export function ProxyPoolCard() {
           </div>
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-2">
-              <Switch id="proxy-pool-enabled" checked={enabled} disabled={!loaded || creating} onCheckedChange={setEnabled} />
-              <Label htmlFor="proxy-pool-enabled" className="text-sm font-normal text-muted-foreground">
+              <Switch
+                id="proxy-pool-enabled"
+                checked={enabled}
+                disabled={!loaded || creating}
+                onCheckedChange={setEnabled}
+              />
+              <Label htmlFor="proxy-pool-enabled" className="font-normal text-muted-foreground text-sm">
                 Enabled
               </Label>
             </div>
@@ -243,23 +256,28 @@ export function ProxyPoolCard() {
           </div>
         </div>
 
-        <div className="border-border/60 rounded-md border">
+        <div className="rounded-md border border-border/60">
           {!loaded ? (
-            <p className="text-muted-foreground p-3 text-xs">Loading proxy candidates...</p>
+            <p className="p-3 text-muted-foreground text-xs">Loading proxy candidates...</p>
           ) : entries.length === 0 ? (
-            <p className="text-muted-foreground p-3 text-xs">No proxy candidates yet</p>
+            <p className="p-3 text-muted-foreground text-xs">No proxy candidates yet</p>
           ) : (
             <div className="divide-y">
               {entries.map((entry) => {
                 const busy = busyId === entry.id;
                 const editing = editingId === entry.id;
-                const checkLabel = entry.last_check_ok === undefined ? "not checked" : entry.last_check_ok ? "last check ok" : "last check failed";
+                const checkLabel =
+                  entry.last_check_ok === undefined
+                    ? "not checked"
+                    : entry.last_check_ok
+                      ? "last check ok"
+                      : "last check failed";
                 return (
                   <div key={entry.id} className="flex flex-col gap-3 p-3 text-xs">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-col gap-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-medium">{entry.label}</span>
+                          <span className="font-medium text-sm">{entry.label}</span>
                           {entry.active ? (
                             <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-emerald-600">Active</span>
                           ) : null}
@@ -267,7 +285,9 @@ export function ProxyPoolCard() {
                             <span className="bg-muted px-2 py-0.5 text-muted-foreground">Disabled</span>
                           ) : null}
                         </div>
-                        <span className="text-muted-foreground font-mono">{entry.address_set ? entry.address : "not set"}</span>
+                        <span className="font-mono text-muted-foreground">
+                          {entry.address_set ? entry.address : "not set"}
+                        </span>
                         <span className="text-muted-foreground">
                           {entry.egress_ip ? `Exit IP ${entry.egress_ip} · ` : ""}
                           {checkLabel}
@@ -285,7 +305,12 @@ export function ProxyPoolCard() {
                         <Button type="button" variant="outline" onClick={() => checkEntry(entry)} disabled={busy}>
                           Check
                         </Button>
-                        <Button type="button" variant="outline" onClick={() => startEdit(entry)} disabled={busy || editing}>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => startEdit(entry)}
+                          disabled={busy || editing}
+                        >
                           Edit
                         </Button>
                         <Button
@@ -339,7 +364,7 @@ export function ProxyPoolCard() {
             </div>
           )}
         </div>
-        <p className="text-muted-foreground flex items-center gap-2 text-xs">
+        <p className="flex items-center gap-2 text-muted-foreground text-xs">
           <ShieldAlertIcon className="size-3" />
           Saving global proxy in settings manually clears the active pool attribution.
         </p>

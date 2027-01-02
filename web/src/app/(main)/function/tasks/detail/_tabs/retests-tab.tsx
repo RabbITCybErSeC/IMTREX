@@ -84,7 +84,9 @@ export function RetestsTab({ taskId }: { taskId: string }) {
         <Card className="min-w-0">
           <CardHeader>
             <CardTitle>Pick a finding{data ? ` - ${data.total}` : ""}</CardTitle>
-            <CardDescription>Look at the retest records of this task's findings, or start a new retest.</CardDescription>
+            <CardDescription>
+              Look at the retest records of this task's findings, or start a new retest.
+            </CardDescription>
           </CardHeader>
           <CardContent className="flex max-h-[32rem] flex-col overflow-y-auto">
             {!loaded && !error ? <Skeleton className="h-24 w-full" /> : null}
@@ -110,7 +112,9 @@ export function RetestsTab({ taskId }: { taskId: string }) {
               <Empty>
                 <EmptyHeader>
                   <EmptyTitle>No finding available to retest</EmptyTitle>
-                  <EmptyDescription>Once this task records a finding, a retest can be started here by hand.</EmptyDescription>
+                  <EmptyDescription>
+                    Once this task records a finding, a retest can be started here by hand.
+                  </EmptyDescription>
                 </EmptyHeader>
               </Empty>
             ) : null}

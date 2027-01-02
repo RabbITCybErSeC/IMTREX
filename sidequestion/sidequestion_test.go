@@ -44,7 +44,7 @@ func TestCheckpointDeepCopyAndBoundaries(t *testing.T) {
 	p := Bind(fakeProvider{complete: func(context.Context, llm.CompletionRequest) (llm.Message, string, llm.Usage, error) {
 		return assistant("finished"), "end_turn", llm.Usage{}, nil
 	}}, Model{Model: "actual"})
-	ctx, deps := Attach(WithPublisher(t.Context(), func(s Snapshot) { snapshots = append(snapshots, s) }), Parent{ConversationID: 1}, harness.QueryDeps{}, p)
+	ctx, deps := Attach(WithPublisher(t.Context(), func(s Snapshot) { snapshots = append(snapshots, s) }), Parent{ConversationID: "1"}, harness.QueryDeps{}, p)
 	req := fixture()
 	if _, _, _, err := deps.CallModelSync(ctx, req); err != nil {
 		t.Fatal(err)
@@ -102,8 +102,8 @@ func TestSnapshotExcludesPartialStreamAndSelectsPoolMember(t *testing.T) {
 			y(llm.StreamEvent{Type: llm.SEMessageStop}, nil)
 		}
 	}}, Model{Model: "selected"})
-	pool := llmpool.New([]*llmpool.Member{{ID: 1, Name: "failed", Rank: 2, Prov: failed}, {ID: 2, Name: "selected", Rank: 1, Prov: good}}, nil)
-	ctx, deps := Attach(WithPublisher(t.Context(), func(s Snapshot) { snapshots = append(snapshots, s) }), Parent{ConversationID: 2}, harness.QueryDeps{}, pool)
+	pool := llmpool.New([]*llmpool.Member{{ID: "1", Name: "failed", Rank: 2, Prov: failed}, {ID: "2", Name: "selected", Rank: 1, Prov: good}}, nil)
+	ctx, deps := Attach(WithPublisher(t.Context(), func(s Snapshot) { snapshots = append(snapshots, s) }), Parent{ConversationID: "2"}, harness.QueryDeps{}, pool)
 	for ev, err := range deps.CallModel(ctx, fixture()) {
 		if err != nil {
 			t.Fatal(err)
@@ -216,7 +216,7 @@ func TestMainSideConcurrencyAndIndependentCancellation(t *testing.T) {
 			defer stopSide()
 			var mu sync.Mutex
 			bound := Bind(p, Model{Model: "blocking"})
-			mainCtx, deps := Attach(WithPublisher(mainCtx, func(Snapshot) { mu.Lock(); mu.Unlock() }), Parent{ConversationID: 3}, harness.QueryDeps{}, bound)
+			mainCtx, deps := Attach(WithPublisher(mainCtx, func(Snapshot) { mu.Lock(); mu.Unlock() }), Parent{ConversationID: "3"}, harness.QueryDeps{}, bound)
 			mainDone, sideDone := make(chan struct{}), make(chan Answer, 1)
 			go func() {
 				defer close(mainDone)

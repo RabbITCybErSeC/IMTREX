@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +25,7 @@ const (
 )
 
 type chatBridgeViewDTO struct {
-	ID             int64     `json:"id"`
+	ID             string    `json:"id"`
 	Kind           string    `json:"kind"`
 	Name           string    `json:"name"`
 	Enabled        bool      `json:"enabled"`
@@ -45,7 +44,7 @@ type chatBridgeService struct {
 	transport chatbridge.Transport
 	router    *chatbridge.Router
 	pollMu    sync.Mutex
-	pollers   map[int64]context.CancelFunc
+	pollers   map[string]context.CancelFunc
 }
 
 func newChatBridgeService(server *Server) *chatBridgeService {
@@ -53,7 +52,7 @@ func newChatBridgeService(server *Server) *chatBridgeService {
 	service := &chatBridgeService{
 		server:    server,
 		transport: transport,
-		pollers:   map[int64]context.CancelFunc{},
+		pollers:   map[string]context.CancelFunc{},
 	}
 	service.router = &chatbridge.Router{
 		Transport: transport,
@@ -146,7 +145,7 @@ func (service *chatBridgeService) CreateBridge(ctx context.Context, req api.Chat
 	return toChatBridgeView(*record), nil
 }
 
-func (service *chatBridgeService) UpdateBridge(ctx context.Context, id int64, req api.ChatBridgeRequest) (any, error) {
+func (service *chatBridgeService) UpdateBridge(ctx context.Context, id string, req api.ChatBridgeRequest) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -214,7 +213,7 @@ func (service *chatBridgeService) UpdateBridge(ctx context.Context, id int64, re
 	return toChatBridgeView(*record), nil
 }
 
-func (service *chatBridgeService) DeleteBridge(ctx context.Context, id int64) error {
+func (service *chatBridgeService) DeleteBridge(ctx context.Context, id string) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
@@ -231,7 +230,7 @@ func (service *chatBridgeService) DeleteBridge(ctx context.Context, id int64) er
 }
 
 // LoadBridgeConfig implements chatbridge.BridgeLoader for the router.
-func (service *chatBridgeService) LoadBridgeConfig(ctx context.Context, bridgeID int64) (*chatbridge.BridgeConfig, error) {
+func (service *chatBridgeService) LoadBridgeConfig(ctx context.Context, bridgeID string) (*chatbridge.BridgeConfig, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -261,10 +260,10 @@ func (service *chatBridgeService) SaveApproval(ctx context.Context, record chatb
 }
 
 // ConsumeApproval implements chatbridge.ApprovalStore.
-func (service *chatBridgeService) ConsumeApproval(ctx context.Context, bridgeID int64, nonceSHA256 string, configVersion int64) (int64, bool, error) {
+func (service *chatBridgeService) ConsumeApproval(ctx context.Context, bridgeID string, nonceSHA256 string, configVersion int64) (string, bool, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
-		return 0, false, err
+		return "", false, err
 	}
 	return pg.ConsumeChatBridgeApproval(ctx, bridgeID, nonceSHA256, configVersion)
 }
@@ -292,7 +291,7 @@ func (service *chatBridgeService) ListTasks(ctx context.Context) (string, error)
 		if strings.TrimSpace(title) == "" {
 			title = task.Description
 		}
-		builder.WriteString(fmt.Sprintf("#%d [%s] %s\n", task.ID, chatBridgeTaskStatus(task), truncateOneLine(title, 80)))
+		builder.WriteString(fmt.Sprintf("#%s [%s] %s\n", task.ID, chatBridgeTaskStatus(task), truncateOneLine(title, 80)))
 	}
 	return strings.TrimRight(builder.String(), "\n"), nil
 }
@@ -302,23 +301,23 @@ func (service *chatBridgeService) TaskDetail(ctx context.Context, rawID string) 
 	if err != nil {
 		return "", err
 	}
-	id, err := strconv.ParseInt(strings.TrimSpace(rawID), 10, 64)
-	if err != nil || id <= 0 {
-		return "", fmt.Errorf("task id must be a positive number")
+	id := strings.TrimSpace(rawID)
+	if id == "" {
+		return "", fmt.Errorf("task id is required")
 	}
 	task, err := pg.GetTask(id)
 	if err != nil {
 		return "", err
 	}
 	if task == nil {
-		return "", fmt.Errorf("task #%d was not found", id)
+		return "", fmt.Errorf("task #%s was not found", id)
 	}
 	title := task.Name
 	if title == "" {
 		title = "unnamed task"
 	}
 	lines := []string{
-		fmt.Sprintf("Task #%d: %s", task.ID, truncateOneLine(title, chatBridgeMaxNameRunes)),
+		fmt.Sprintf("Task #%s: %s", task.ID, truncateOneLine(title, chatBridgeMaxNameRunes)),
 		"Status: " + chatBridgeTaskStatus(task),
 	}
 	if goal := strings.TrimSpace(task.Goal); goal != "" {
@@ -359,9 +358,9 @@ func (service *chatBridgeService) ListFindings(ctx context.Context) (string, err
 		}
 		taskLabel := "unassigned"
 		if finding.TaskID != nil {
-			taskLabel = fmt.Sprintf("#%d", *finding.TaskID)
+			taskLabel = "#" + *finding.TaskID
 		}
-		builder.WriteString(fmt.Sprintf("#%d [%s] %s - %s (%s)\n",
+		builder.WriteString(fmt.Sprintf("#%s [%s] %s - %s (%s)\n",
 			finding.ID, finding.Severity, finding.Status, truncateOneLine(title, 100), taskLabel))
 	}
 	return strings.TrimRight(builder.String(), "\n"), nil
@@ -385,7 +384,7 @@ func (service *chatBridgeService) ChatWithMainAgent(ctx context.Context, message
 	return result.Reply, nil
 }
 
-func (service *chatBridgeService) DecideApproval(ctx context.Context, approvalID int64, allowed bool) (string, error) {
+func (service *chatBridgeService) DecideApproval(ctx context.Context, approvalID string, allowed bool) (string, error) {
 	decision := "denied"
 	if allowed {
 		decision = "allowed"
@@ -393,7 +392,7 @@ func (service *chatBridgeService) DecideApproval(ctx context.Context, approvalID
 	if err := newInterceptService(service.server).DecidePending(approvalID, decision); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("Approval #%d %s.", approvalID, decision), nil
+	return fmt.Sprintf("Approval #%s %s.", approvalID, decision), nil
 }
 
 func (service *chatBridgeService) controlTask(taskID string, action string) (string, error) {
@@ -439,7 +438,7 @@ func (service *chatBridgeService) reconcilePollers(ctx context.Context) {
 		log.Printf("[chatbridge] list bridges failed: %v", err)
 		return
 	}
-	enabled := map[int64]bool{}
+	enabled := map[string]bool{}
 	for _, bridge := range bridges {
 		if bridge.Enabled && bridge.BotToken != "" {
 			enabled[bridge.ID] = true
@@ -469,14 +468,14 @@ func (service *chatBridgeService) stopPollers() {
 	for _, cancel := range service.pollers {
 		cancels = append(cancels, cancel)
 	}
-	service.pollers = map[int64]context.CancelFunc{}
+	service.pollers = map[string]context.CancelFunc{}
 	service.pollMu.Unlock()
 	for _, cancel := range cancels {
 		cancel()
 	}
 }
 
-func (service *chatBridgeService) stopPoller(id int64) {
+func (service *chatBridgeService) stopPoller(id string) {
 	service.pollMu.Lock()
 	cancel := service.pollers[id]
 	delete(service.pollers, id)
@@ -486,7 +485,7 @@ func (service *chatBridgeService) stopPoller(id int64) {
 	}
 }
 
-func (service *chatBridgeService) pollBridge(ctx context.Context, bridgeID int64) {
+func (service *chatBridgeService) pollBridge(ctx context.Context, bridgeID string) {
 	offset := int64(0)
 	for {
 		if ctx.Err() != nil {
@@ -497,7 +496,7 @@ func (service *chatBridgeService) pollBridge(ctx context.Context, bridgeID int64
 			if ctx.Err() != nil {
 				return
 			}
-			log.Printf("[chatbridge] load bridge %d failed: %v", bridgeID, err)
+			log.Printf("[chatbridge] load bridge %s failed: %v", bridgeID, err)
 			if !sleepContext(ctx, 3*time.Second) {
 				return
 			}
@@ -511,7 +510,7 @@ func (service *chatBridgeService) pollBridge(ctx context.Context, bridgeID int64
 			if ctx.Err() != nil {
 				return
 			}
-			log.Printf("[chatbridge] poll bridge %d failed: %v", bridgeID, err)
+			log.Printf("[chatbridge] poll bridge %s failed: %v", bridgeID, err)
 			if !sleepContext(ctx, 3*time.Second) {
 				return
 			}
@@ -520,7 +519,7 @@ func (service *chatBridgeService) pollBridge(ctx context.Context, bridgeID int64
 		offset = nextOffset
 		for _, message := range updates {
 			if err := service.router.Handle(ctx, bridgeID, message); err != nil && ctx.Err() == nil {
-				log.Printf("[chatbridge] handle bridge %d update failed: %v", bridgeID, err)
+				log.Printf("[chatbridge] handle bridge %s update failed: %v", bridgeID, err)
 			}
 		}
 	}
@@ -552,7 +551,7 @@ func (service *chatBridgeService) dispatchPendingApprovals(ctx context.Context) 
 		for _, item := range pending {
 			exists, err := pg.HasChatBridgeApproval(ctx, bridge.ID, item.ID)
 			if err != nil {
-				log.Printf("[chatbridge] check approval %d failed: %v", item.ID, err)
+				log.Printf("[chatbridge] check approval %s failed: %v", item.ID, err)
 				continue
 			}
 			if exists {
@@ -561,13 +560,13 @@ func (service *chatBridgeService) dispatchPendingApprovals(ctx context.Context) 
 			expiresAt := time.Now().Add(chatBridgeApprovalTTL)
 			buttons, err := chatbridge.CreateApprovalButtons(ctx, service, config, item.ID, expiresAt)
 			if err != nil {
-				log.Printf("[chatbridge] create approval %d failed: %v", item.ID, err)
+				log.Printf("[chatbridge] create approval %s failed: %v", item.ID, err)
 				continue
 			}
 			text := approvalRequestText(config, item, expiresAt)
 			for _, chatID := range bridge.AllowedChatIDs {
 				if err := service.transport.SendText(ctx, config, chatID, text, buttons); err != nil {
-					log.Printf("[chatbridge] send approval %d to bridge %d failed: %v", item.ID, bridge.ID, err)
+					log.Printf("[chatbridge] send approval %s to bridge %s failed: %v", item.ID, bridge.ID, err)
 				}
 			}
 		}
@@ -580,7 +579,7 @@ func approvalRequestText(config chatbridge.BridgeConfig, pending db.InterceptPen
 		taskLabel = "#" + *pending.TaskID
 	}
 	lines := []string{
-		fmt.Sprintf("Approval #%d requested", pending.ID),
+		fmt.Sprintf("Approval #%s requested", pending.ID),
 		"Task: " + taskLabel,
 		"Tool: " + pending.ToolName,
 	}

@@ -108,11 +108,11 @@ func TestConversationHandlerWireContract(t *testing.T) {
 		response                   string
 	}{
 		{"mention query", "GET", "/api/chat/mentions?kind=asset&q=x+y&cursor=abc%2B1", "", 200, `{"items":[]}`},
-		{"batch route", "POST", "/api/conversations/delete/batch", `{"ids":[7,8]}`, 200, `{"items":[7,8]}`},
+		{"batch route", "POST", "/api/conversations/delete/batch", `{"ids":["7","8"]}`, 200, `{"items":["7","8"]}`},
 		{"wildcard beside batch", "POST", "/api/conversations/delete/stop", "", 400, `{"error":"bad conversation id"}`},
 		{"nested message params", "GET", "/api/conversations/7/messages/-2", "", 200, `{"detail":"7/-2"}`},
 		{"conversation limit", "POST", "/api/conversations", `{"title":"` + strings.Repeat("a", maxConversationBodyBytes) + `"}`, 413, `{"error":"the request body is too large"}`},
-		{"first JSON value only", "POST", "/api/conversations", `{"agent_key":"demo"} {}`, 200, `{"id":0,"agent_key":"demo","title":"","pinned":false,"created_at":"0001-01-01T00:00:00Z","updated_at":"0001-01-01T00:00:00Z"}`},
+		{"first JSON value only", "POST", "/api/conversations", `{"agent_key":"demo"} {}`, 200, `{"id":"","agent_key":"demo","title":"","pinned":false,"created_at":"0001-01-01T00:00:00Z","updated_at":"0001-01-01T00:00:00Z"}`},
 		{"empty body error", "POST", "/api/conversations", "", 400, `{"error":"EOF"}`},
 		{"wrong title type", "POST", "/api/conversations", `{"title":1}`, 400, `{"error":"json: cannot unmarshal number into Go struct field CreateConversationRequest.title of type string"}`},
 		{"wrong attachment type", "POST", "/api/chat?task=active", `{"attachments":{}}`, 400, `{"error":"json: cannot unmarshal object into Go struct field TaskChatRequest.attachments of type []api.ChatAttachment"}`},

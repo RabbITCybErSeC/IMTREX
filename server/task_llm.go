@@ -8,7 +8,6 @@ import (
 	"iter"
 	"log"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -32,7 +31,7 @@ type taskAgentBundle struct {
 }
 
 type llmAuditProfile struct {
-	ID     int64  `json:"id"`
+	ID     string `json:"id"`
 	Name   string `json:"name"`
 	Format string `json:"format"`
 	Model  string `json:"model"`
@@ -89,11 +88,11 @@ func isQuotaExhaustedError(err error) bool {
 
 type taskLLMSelection struct {
 	task      *Task
-	profileID int64
+	profileID string
 	// healthProfileID is the profile key for circuit-breaker recording on every
 	// path; profileID stays task-chain-only so bound/global failures never mutate
 	// the task's failover chain.
-	healthProfileID int64
+	healthProfileID string
 	revision        int64
 	provider        llm.Provider
 	// retry holds the retry parameters resolved from the configuration selected this time (profile override -> global policy -> builtin defaults).
@@ -110,14 +109,14 @@ type taskLLMStreamHooks struct {
 
 type taskRotationRouterKey struct {
 	server *Server
-	taskID int64
+	taskID string
 }
 
 var taskRotationRouters sync.Map
 
 // rotationRouter returns the per-task in-memory router, preserving its cursor
 // across chain saves and task state refreshes.
-func (s *Server) rotationRouter(taskID int64) *llmpool.RotationRouter {
+func (s *Server) rotationRouter(taskID string) *llmpool.RotationRouter {
 	key := taskRotationRouterKey{server: s, taskID: taskID}
 	if existing, ok := taskRotationRouters.Load(key); ok {
 		return existing.(*llmpool.RotationRouter)
@@ -138,11 +137,7 @@ func (r *taskLLMRuntime) current() (taskLLMSelection, error) {
 }
 
 func (r *taskLLMRuntime) currentWithContext(ctx context.Context) (taskLLMSelection, error) {
-	taskNum, err := parseTaskID(r.taskID)
-	if err != nil {
-		return taskLLMSelection{}, err
-	}
-	pt, err := r.s.m.pg.GetTask(taskNum)
+	pt, err := r.s.m.pg.GetTask(r.taskID)
 	if err != nil {
 		return taskLLMSelection{}, err
 	}
@@ -164,14 +159,14 @@ func (r *taskLLMRuntime) currentWithContext(ctx context.Context) (taskLLMSelecti
 			return sel, &taskLLMError{taskID: r.taskID, chainExhausted: true, cause: errors.New("all selected profiles are quota exhausted")}
 		}
 		profileID := *pt.ActiveLLMProfileID
-		if rotated := r.rotatedProfile(ctx, pt); rotated > 0 {
+		if rotated := r.rotatedProfile(ctx, pt); rotated != "" {
 			profileID = rotated
 		}
 		sel.profileID = profileID
 		sel.healthProfileID = profileID
 		prov, cfg, ok := r.s.providerForProfile(sel.profileID)
 		if !ok {
-			return sel, fmt.Errorf("LLM profile #%d is missing or invalid", sel.profileID)
+			return sel, fmt.Errorf("LLM profile #%s is missing or invalid", sel.profileID)
 		}
 		sel.provider, sel.retry = prov, cfg.Retry
 		return sel, nil
@@ -191,25 +186,25 @@ func (r *taskLLMRuntime) currentWithContext(ctx context.Context) (taskLLMSelecti
 
 // rotatedProfile returns the round-robin profile for a worker intent when the
 // task opted in. Non-worker roles and fixed bindings keep the task primary.
-func (r *taskLLMRuntime) rotatedProfile(ctx context.Context, pt *db.Task) int64 {
+func (r *taskLLMRuntime) rotatedProfile(ctx context.Context, pt *db.Task) string {
 	if r.agentKey != "worker" || !pt.LLMRotate || r.s == nil || r.s.m == nil || r.s.m.pg == nil {
-		return 0
+		return ""
 	}
 	candidates := r.s.rotationCandidates(pt)
 	if len(candidates) == 0 {
-		return 0
+		return ""
 	}
 	return r.s.rotationRouter(pt.ID).Assign(rotationIntentKey(ctx), candidates)
 }
 
 func rotationIntentKey(ctx context.Context) string {
-	if info := agent.RunInfoFrom(ctx); info.IntentID > 0 {
-		return fmt.Sprintf("intent-%d", info.IntentID)
+	if info := agent.RunInfoFrom(ctx); info.IntentID != "" {
+		return "intent-" + info.IntentID
 	}
 	return transcript.SessionIDFrom(ctx)
 }
 
-func (s *Server) rotationCandidates(pt *db.Task) []int64 {
+func (s *Server) rotationCandidates(pt *db.Task) []string {
 	entries, err := s.m.pg.TaskLLMProfiles(pt.ID)
 	if err != nil {
 		return nil
@@ -218,11 +213,11 @@ func (s *Server) rotationCandidates(pt *db.Task) []int64 {
 	if err != nil {
 		return nil
 	}
-	byID := make(map[int64]*db.LLMProfile, len(profiles))
+	byID := make(map[string]*db.LLMProfile, len(profiles))
 	for _, profile := range profiles {
 		byID[profile.ID] = profile
 	}
-	candidates := make([]int64, 0, len(entries))
+	candidates := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		if entry.Status != "ready" {
 			continue
@@ -242,11 +237,7 @@ func (s *Server) rotationCandidates(pt *db.Task) []int64 {
 // the caller. If failover switches profiles, the change takes effect on the next
 // agent run (a fresh Session is built per run in captureRun).
 func (r *taskLLMRuntime) activeCfg() (agent.Config, bool) {
-	taskNum, err := parseTaskID(r.taskID)
-	if err != nil {
-		return agent.Config{}, false
-	}
-	pt, err := r.s.m.pg.GetTask(taskNum)
+	pt, err := r.s.m.pg.GetTask(r.taskID)
 	if err != nil || pt == nil {
 		return agent.Config{}, false
 	}
@@ -278,14 +269,6 @@ func (r *taskLLMRuntime) maxTokens() int {
 	return cfg.MaxTokens
 }
 
-func parseTaskID(id string) (int64, error) {
-	n, err := strconv.ParseInt(id, 10, 64)
-	if err != nil || n <= 0 {
-		return 0, fmt.Errorf("invalid task id %q", id)
-	}
-	return n, nil
-}
-
 // streamHooks builds the failover/exhaustion callbacks shared by Stream and
 // Complete: how to read the current profile selection, how to mark it quota
 // exhausted, and how to emit a failover transition.
@@ -296,12 +279,11 @@ func (r *taskLLMRuntime) streamHooks(ctx context.Context) taskLLMStreamHooks {
 			r.s.recordTaskLLMHealth(callCtx, selection, callErr)
 		},
 		exhaust: func(selection taskLLMSelection, cause error) (db.TaskLLMTransition, error) {
-			taskNum, _ := parseTaskID(r.taskID)
-			transition, err := r.s.m.pg.MarkTaskLLMProfileQuotaExhaustedAtRevision(taskNum, selection.profileID, selection.revision, cause.Error())
+			transition, err := r.s.m.pg.MarkTaskLLMProfileQuotaExhaustedAtRevision(r.taskID, selection.profileID, selection.revision, cause.Error())
 			if err != nil {
 				return transition, err
 			}
-			if pt, getErr := r.s.m.pg.GetTask(taskNum); getErr == nil && pt != nil {
+			if pt, getErr := r.s.m.pg.GetTask(r.taskID); getErr == nil && pt != nil {
 				r.s.syncTaskLLMState(pt)
 			}
 			return transition, nil
@@ -329,17 +311,17 @@ func (r *taskLLMRuntime) Complete(ctx context.Context, req llm.CompletionRequest
 
 func (s *Server) recordTaskLLMHealth(ctx context.Context, selection taskLLMSelection, err error) {
 	profileID := selection.healthProfileID
-	if profileID == 0 {
+	if profileID == "" {
 		profileID = selection.profileID
 	}
-	if s == nil || s.llmHealth == nil || profileID <= 0 {
+	if s == nil || s.llmHealth == nil || profileID == "" {
 		return
 	}
 	if _, pooled := selection.provider.(*llmpool.Pool); pooled {
 		return
 	}
 	if s.llmHealth.RecordOutcome(ctx, profileID, err) {
-		log.Printf("[llmpool] configuration #%d tripped the circuit breaker: %v", profileID, err)
+		log.Printf("[llmpool] configuration #%s tripped the circuit breaker: %v", profileID, err)
 	}
 }
 
@@ -384,7 +366,7 @@ func completeTaskLLM(ctx context.Context, taskID string, req llm.CompletionReque
 		}
 		observeTaskLLMCall(hooks, ctx, selection, callErr)
 		// profileID=0: the explicit chain has been cleared; a non-quota error: pass it through. Neither changes the task's failover state.
-		if selection.profileID == 0 || !isQuotaExhaustedError(callErr) {
+		if selection.profileID == "" || !isQuotaExhaustedError(callErr) {
 			return llm.Message{}, "", llm.Usage{}, callErr
 		}
 		transition, markErr := hooks.exhaust(selection, callErr)
@@ -467,7 +449,7 @@ func streamTaskLLM(ctx context.Context, taskID string, req llm.CompletionRequest
 			// profileID=0 means the explicit chain was cleared while this stable task
 			// bundle was still in use. Agent/global fallback errors follow the legacy
 			// behavior and never mutate task failover state.
-			if selection.profileID == 0 || !isQuotaExhaustedError(streamErr) {
+			if selection.profileID == "" || !isQuotaExhaustedError(streamErr) {
 				for _, buffered := range pending {
 					if !yield(buffered, nil) {
 						return
@@ -576,11 +558,7 @@ func (r *taskLLMRuntime) CompactionWindow() int {
 	if _, cfg, ok := r.s.agentBindingProvider(r.agentKey); ok {
 		return cfg.CompactionWindow()
 	}
-	taskNum, err := parseTaskID(r.taskID)
-	if err != nil {
-		return (agent.Config{}).CompactionWindow()
-	}
-	chain, err := r.s.m.pg.TaskLLMProfiles(taskNum)
+	chain, err := r.s.m.pg.TaskLLMProfiles(r.taskID)
 	if err != nil {
 		return (agent.Config{}).CompactionWindow()
 	}
@@ -728,7 +706,7 @@ func (s *Server) syncTaskLLMState(pt *db.Task) {
 	if pt == nil {
 		return
 	}
-	id := fmt.Sprintf("%d", pt.ID)
+	id := pt.ID
 	s.m.mu.Lock()
 	if task := s.m.tasks[id]; task != nil {
 		task.setLLMState(pt.LLMProfileID, pt.ActiveLLMProfileID, pt.LLMProfileIDs, pt.LLMChainRevision, pt.LLMFailoverState, pt.LLMFailoverReason)
@@ -745,11 +723,7 @@ func (t *Task) setLLMRotate(rotate bool) {
 
 // SetTaskLLMRotate persists the rotation switch and mirrors it on the live task.
 func (m *Manager) SetTaskLLMRotate(id string, rotate bool) error {
-	taskID, err := strconv.ParseInt(id, 10, 64)
-	if err != nil {
-		return err
-	}
-	if err := m.pg.SetTaskLLMRotate(taskID, rotate); err != nil {
+	if err := m.pg.SetTaskLLMRotate(id, rotate); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -786,13 +760,13 @@ func (s *Server) emitTaskLLMTransition(t *Task, transition db.TaskLLMTransition,
 	log.Printf("[llm-failover] task %s: %s", t.ID, summary)
 }
 
-func (s *Server) llmAuditProfile(id int64) *llmAuditProfile {
-	if id <= 0 || s.m == nil || s.m.pg == nil {
+func (s *Server) llmAuditProfile(id string) *llmAuditProfile {
+	if id == "" || s.m == nil || s.m.pg == nil {
 		return nil
 	}
 	p, err := s.m.pg.ProfileByID(id)
 	if err != nil || p == nil {
-		return &llmAuditProfile{ID: id, Name: fmt.Sprintf("configuration #%d", id)}
+		return &llmAuditProfile{ID: id, Name: fmt.Sprintf("configuration #%s", id)}
 	}
 	return &llmAuditProfile{ID: p.ID, Name: p.Name, Format: p.Format, Model: p.Model}
 }
@@ -803,7 +777,7 @@ func llmAuditProfileLabel(profile *llmAuditProfile) string {
 	}
 	name := profile.Name
 	if name == "" {
-		name = fmt.Sprintf("configuration #%d", profile.ID)
+		name = fmt.Sprintf("configuration #%s", profile.ID)
 	}
 	detail := []string{}
 	if profile.Format != "" {
@@ -818,14 +792,14 @@ func llmAuditProfileLabel(profile *llmAuditProfile) string {
 	return fmt.Sprintf("%s (%s)", name, strings.Join(detail, " / "))
 }
 
-func sameOptionalID(a, b *int64) bool {
+func sameOptionalID(a, b *string) bool {
 	if a == nil || b == nil {
 		return a == nil && b == nil
 	}
 	return *a == *b
 }
 
-func (s *Server) emitManualTaskLLMSwitch(t *Task, previousID, nextID *int64) db.Activity {
+func (s *Server) emitManualTaskLLMSwitch(t *Task, previousID, nextID *string) db.Activity {
 	previous := (*llmAuditProfile)(nil)
 	next := (*llmAuditProfile)(nil)
 	if previousID != nil {

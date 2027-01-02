@@ -6,7 +6,7 @@ import (
 )
 
 type BridgeConfig struct {
-	ID             int64
+	ID             string
 	Kind           string
 	Name           string
 	Enabled        bool
@@ -39,8 +39,8 @@ type Transport interface {
 }
 
 type ApprovalRecord struct {
-	BridgeID      int64
-	ApprovalID    int64
+	BridgeID      string
+	ApprovalID    string
 	NonceSHA256   string
 	ConfigVersion int64
 	ExpiresAt     time.Time
@@ -48,11 +48,11 @@ type ApprovalRecord struct {
 
 type ApprovalStore interface {
 	SaveApproval(ctx context.Context, record ApprovalRecord) error
-	ConsumeApproval(ctx context.Context, bridgeID int64, nonceSHA256 string, configVersion int64) (approvalID int64, consumed bool, err error)
+	ConsumeApproval(ctx context.Context, bridgeID string, nonceSHA256 string, configVersion int64) (approvalID string, consumed bool, err error)
 }
 
 type BridgeLoader interface {
-	LoadBridgeConfig(ctx context.Context, bridgeID int64) (*BridgeConfig, error)
+	LoadBridgeConfig(ctx context.Context, bridgeID string) (*BridgeConfig, error)
 }
 
 type CommandExecutor interface {
@@ -62,5 +62,5 @@ type CommandExecutor interface {
 	ResumeTask(ctx context.Context, taskID string) (string, error)
 	ListFindings(ctx context.Context) (string, error)
 	ChatWithMainAgent(ctx context.Context, message string) (string, error)
-	DecideApproval(ctx context.Context, approvalID int64, allowed bool) (string, error)
+	DecideApproval(ctx context.Context, approvalID string, allowed bool) (string, error)
 }

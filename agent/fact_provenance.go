@@ -3,7 +3,6 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -57,8 +56,8 @@ type ToolCallRecord struct {
 	Input            string
 	Output           string
 	IsError          bool
-	UseActivityID    int64
-	ResultActivityID int64
+	UseActivityID    string
+	ResultActivityID string
 }
 
 // VerifyEvidenceLines checks whether evidence lines are grounded in one recorded
@@ -180,16 +179,13 @@ func decodedValueContainsLine(value any, line string) bool {
 }
 
 func toolResultID(call ToolCallRecord) string {
-	if call.ResultActivityID > 0 {
-		return strconv.FormatInt(call.ResultActivityID, 10)
+	if call.ResultActivityID != "" {
+		return call.ResultActivityID
 	}
 	if call.ToolUseID != "" {
 		return call.ToolUseID
 	}
-	if call.UseActivityID > 0 {
-		return strconv.FormatInt(call.UseActivityID, 10)
-	}
-	return ""
+	return call.UseActivityID
 }
 
 func verifyEvidenceAgainstResult(evidence string, calls []ToolCallRecord, resultID string) ProvenanceResult {
@@ -269,7 +265,7 @@ func loadToolCallRecords(store *db.ExplorationStore) ([]ToolCallRecord, error) {
 }
 
 func (t *ToolSet) toolCallRecordsForNode(node *db.Node) ([]ToolCallRecord, error) {
-	if node != nil && node.Inherited && node.SourceTaskID > 0 && t.ts != nil {
+	if node != nil && node.Inherited && node.SourceTaskID != "" && t.ts != nil {
 		if sources, err := t.ts.DirectSourceStores(); err == nil {
 			for _, source := range sources {
 				if source.Task.TaskID == node.SourceTaskID {

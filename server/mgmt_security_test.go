@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/RabbITCybErSeC/IMTREX/internal/urlguard"
 	"github.com/RabbITCybErSeC/IMTREX/notify"
 )
 
@@ -297,10 +298,10 @@ func TestListModelsSSRFAndSchemeGuards(t *testing.T) {
 
 	t.Run("proxyMatchesRedacted checks host match", func(t *testing.T) {
 		stored := "http://alice:secret@proxy.internal:8080"
-		if !proxyMatchesRedacted("http://alice:***@proxy.internal:8080", stored) {
+		if !urlguard.ProxyMatchesRedacted("http://alice:***@proxy.internal:8080", stored) {
 			t.Errorf("expected redacted proxy with same host to match")
 		}
-		if proxyMatchesRedacted("http://***@evil.example:8080", stored) {
+		if urlguard.ProxyMatchesRedacted("http://***@evil.example:8080", stored) {
 			t.Errorf("expected redacted proxy with different host to be rejected")
 		}
 	})

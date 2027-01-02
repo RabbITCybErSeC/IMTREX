@@ -381,7 +381,7 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 	if s.m != nil {
 		as = s.m.Assets()
 	}
-	taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+	taskID := t.ID
 	s.engine.BeginLLMCall(t.ID)
 	goalRuntime := s.agentsForTask(t).runtime
 	decomposed := agent.DecomposeGoalsWithProvider(ctx, goalRuntime, s.m.dir, t.Goal, t.Description, as, t.Store, taskID, goalRuntime.nonStreaming(), goalRuntime.maxTokens(), emit)
@@ -399,7 +399,7 @@ func (s *Server) createGoals(ctx context.Context, t *Task, emit func(db.Activity
 			log.Printf("[goals] task %s: the LLM goal decomposition produced nothing, falling back to \"the original goal as a single goal\"", t.ID)
 			origin, _ := t.Store.OriginFactID()
 			id, _ := t.Store.AddNode(db.KindGoal, map[string]any{"text": g}, 0, "open", "system", nil)
-			if origin > 0 && id > 0 {
+			if origin != "" && id != "" {
 				_ = t.Store.Link(origin, db.RelSpawns, id) // goal descends from the task root (origin fact)
 			}
 			specs = []goalSpec{{Text: g}}

@@ -18,6 +18,7 @@ import (
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/skill"
 	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
+	"github.com/RabbITCybErSeC/IMTREX/internal/urlguard"
 	"github.com/RabbITCybErSeC/IMTREX/server/api"
 )
 
@@ -384,20 +385,20 @@ func (service mcpService) ListMCP() (any, error) {
 	return masked, nil
 }
 
-func (service mcpService) SaveMCP(ctx context.Context, request api.MCPConfigRequest) (int64, error) {
+func (service mcpService) SaveMCP(ctx context.Context, request api.MCPConfigRequest) (string, error) {
 	config := db.MCPServer(request)
-	if err := validatePanelMCPConfig(&config); err != nil {
-		return 0, &api.ServiceError{Kind: api.ErrForbidden, Message: err.Error(), Cause: err}
+	if err := urlguard.ValidatePanelMCPConfig(panelMCPConfig(&config)); err != nil {
+		return "", &api.ServiceError{Kind: api.ErrForbidden, Message: err.Error(), Cause: err}
 	}
 	pg, err := service.server.requirePG()
 	if err != nil {
-		return 0, err
+		return "", err
 	}
-	isNew := config.ID == 0
+	isNew := config.ID == ""
 	if !isNew {
 		existingList, err := pg.ListMCP()
 		if err != nil {
-			return 0, toolsSkillsInternalError(err)
+			return "", toolsSkillsInternalError(err)
 		}
 		for _, existing := range existingList {
 			if existing.ID == config.ID {
@@ -408,7 +409,7 @@ func (service mcpService) SaveMCP(ctx context.Context, request api.MCPConfigRequ
 	}
 	id, err := pg.SaveMCP(&config)
 	if err != nil {
-		return 0, toolsSkillsInternalError(err)
+		return "", toolsSkillsInternalError(err)
 	}
 	// Only discover on initial add; plain updates must not re-spawn the server.
 	if isNew && config.Enabled {
@@ -422,7 +423,7 @@ func (service mcpService) SaveMCP(ctx context.Context, request api.MCPConfigRequ
 	return id, nil
 }
 
-func (service mcpService) DeleteMCP(id int64) error {
+func (service mcpService) DeleteMCP(id string) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
@@ -433,7 +434,7 @@ func (service mcpService) DeleteMCP(id int64) error {
 	return nil
 }
 
-func (service mcpService) MCPTools(id int64) ([]db.MCPTool, error) {
+func (service mcpService) MCPTools(id string) ([]db.MCPTool, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -448,7 +449,7 @@ func (service mcpService) MCPTools(id int64) ([]db.MCPTool, error) {
 	return tools, nil
 }
 
-func (service mcpService) RefreshMCP(ctx context.Context, id int64) ([]db.MCPTool, error) {
+func (service mcpService) RefreshMCP(ctx context.Context, id string) ([]db.MCPTool, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -467,7 +468,7 @@ func (service mcpService) RefreshMCP(ctx context.Context, id int64) ([]db.MCPToo
 	if target == nil {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "MCP not found"}
 	}
-	if err := validatePanelMCPConfig(target); err != nil {
+	if err := urlguard.ValidatePanelMCPConfig(panelMCPConfig(target)); err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrForbidden, Message: err.Error(), Cause: err}
 	}
 	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)

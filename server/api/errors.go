@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/gin-gonic/gin"
 )
@@ -107,6 +108,15 @@ func writeResult(ginCtx *gin.Context, status int, payload any, err error) {
 		return
 	}
 	WriteJSON(ginCtx, status, payload)
+}
+
+func parsePathID(ginCtx *gin.Context, param, invalidMsg string) (string, bool) {
+	id := strings.TrimSpace(ginCtx.Param(param))
+	if id == "" {
+		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: invalidMsg})
+		return "", false
+	}
+	return id, true
 }
 
 func parsePositivePathInt64(ginCtx *gin.Context, param, invalidMsg string) (int64, bool) {

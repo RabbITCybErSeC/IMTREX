@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"golang.org/x/sys/unix"
 )
 
 // noFollowFlag is O_NOFOLLOW on Linux; the !linux build sets it to zero.
@@ -20,15 +22,7 @@ const execTaskEnv = "IMTREX_EXEC_TASK="
 // so a daemonized grandchild is still discoverable as a descendant after its
 // immediate parent exits.
 func applyChildSubreaper() error {
-	_, _, errno := syscall.Syscall6(
-		syscall.SYS_PRCTL,
-		uintptr(syscall.PR_SET_CHILD_SUBREAPER),
-		1, 0, 0, 0, 0,
-	)
-	if errno != 0 {
-		return errno
-	}
-	return nil
+	return unix.Prctl(unix.PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0)
 }
 
 type taskProcess struct {

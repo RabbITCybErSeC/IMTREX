@@ -1,6 +1,6 @@
 # IMTREX MCP Stdio Server
 
-`cmd/imtrex-mcp-server` is a standalone Model Context Protocol (MCP) server that exposes a running IMTREX instance over JSON-RPC 2.0 on standard input and standard output. It uses only the Go standard library and calls IMTREX's authenticated HTTP API, so authentication, scoping, and audit rules stay in the IMTREX server. It never connects to PostgreSQL directly.
+`cmd/imtrex-mcp-server` is a standalone Model Context Protocol (MCP) server that exposes a running IMTREX instance over JSON-RPC 2.0 on standard input and standard output. It uses only the Go standard library and calls IMTREX's authenticated HTTP API, so authentication, scoping, and audit rules stay in the IMTREX server. It never connects to the datalayer directly.
 
 ## Build
 

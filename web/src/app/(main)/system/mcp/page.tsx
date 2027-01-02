@@ -1,27 +1,22 @@
 "use client";
 
 import * as React from "react";
-import { toast } from "sonner";
-import { PlusIcon, RefreshCwIcon, ServerIcon, Trash2Icon } from "lucide-react";
 
+import { PlusIcon, RefreshCwIcon, ServerIcon, Trash2Icon } from "lucide-react";
+import { toast } from "sonner";
+
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
-import { Checkbox } from "@/components/ui/checkbox";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import {
-  Sheet,
-  SheetContent,
-  SheetHeader,
-  SheetTitle,
-  SheetDescription,
-} from "@/components/ui/sheet";
-import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Textarea } from "@/components/ui/textarea";
 import { api } from "@/lib/api";
-import type { MCPServer, MCPTool, Agent } from "@/lib/types";
+import type { Agent, MCPServer, MCPTool } from "@/lib/types";
 
 type Transport = "stdio" | "http" | "sse";
 type FormState = {
@@ -46,7 +41,7 @@ const emptyForm: FormState = {
 export default function MCPPage() {
   const [servers, setServers] = React.useState<MCPServer[]>([]);
   const [agents, setAgents] = React.useState<Agent[]>([]);
-  const [visibility, setVisibility] = React.useState<Record<number, string[]>>({});
+  const [visibility, setVisibility] = React.useState<Record<string, string[]>>({});
 
   const [open, setOpen] = React.useState(false);
   const [editing, setEditing] = React.useState<MCPServer | null>(null); // null = add mode
@@ -58,19 +53,22 @@ export default function MCPPage() {
   const [refreshing, setRefreshing] = React.useState(false);
 
   const load = React.useCallback(() => {
-    api.agents().then(setAgents).catch(() => {});
+    api
+      .agents()
+      .then(setAgents)
+      .catch(() => undefined);
     api
       .mcpServers()
       .then((ss) => {
         setServers(ss);
-        ss.forEach((s) =>
-          api
+        ss.forEach((s) => {
+          void api
             .resourceVisibility("mcp", s.id)
             .then((ids) => setVisibility((v) => ({ ...v, [s.id]: ids })))
-            .catch(() => {}),
-        );
+            .catch(() => undefined);
+        });
       })
-      .catch(() => {});
+      .catch(() => undefined);
   }, []);
   React.useEffect(() => {
     load();
@@ -120,10 +118,10 @@ export default function MCPPage() {
     });
     setTab("config");
     setOpen(true);
-    loadTools(s.id);
+    void loadTools(s.id);
   }
 
-  async function loadTools(id: number) {
+  async function loadTools(id: string) {
     setToolsLoading(true);
     try {
       setTools(await api.mcpTools(id));
@@ -149,6 +147,8 @@ export default function MCPPage() {
     }
     setSaving(true);
     try {
+      const env = parseEnv(form.env);
+      const includeEnv = !editing || form.env !== envToText(editing.env);
       const base =
         form.transport !== "stdio"
           ? {
@@ -156,14 +156,14 @@ export default function MCPPage() {
               url: form.url.trim(),
               command: "",
               args: [] as string[],
-              env: parseEnv(form.env), // in remote mode env holds the request headers
+              ...(includeEnv ? { env } : {}),
               insecure: form.insecure,
             }
           : {
               transport: "stdio" as const,
               command: form.command.trim(),
               args: form.args.trim() ? form.args.trim().split(/\s+/) : [],
-              env: parseEnv(form.env),
+              ...(includeEnv ? { env } : {}),
               insecure: false,
             };
       await api.saveMcpServer({
@@ -176,7 +176,7 @@ export default function MCPPage() {
       if (!editing) setOpen(false);
       load();
     } catch (e) {
-      toast.error("Save failed: " + (e as Error).message);
+      toast.error(`Save failed: ${(e as Error).message}`);
     } finally {
       setSaving(false);
     }
@@ -191,7 +191,7 @@ export default function MCPPage() {
       toast.success(`${t.length} tools discovered`);
       load();
     } catch (e) {
-      toast.error("Refresh failed: " + (e as Error).message);
+      toast.error(`Refresh failed: ${(e as Error).message}`);
     } finally {
       setRefreshing(false);
     }
@@ -204,27 +204,27 @@ export default function MCPPage() {
       setOpen(false);
       load();
     } catch (e) {
-      toast.error("Delete failed: " + (e as Error).message);
+      toast.error(`Delete failed: ${(e as Error).message}`);
     }
   }
 
   async function toggleEnabled(s: MCPServer) {
     try {
-      await api.saveMcpServer({ ...s, enabled: !s.enabled });
+      await api.saveMcpServer({ id: s.id, enabled: !s.enabled });
       load();
     } catch (e) {
-      toast.error("The operation failed: " + (e as Error).message);
+      toast.error(`The operation failed: ${(e as Error).message}`);
     }
   }
 
-  async function toggleVisibility(serverId: number, agentId: string, agentName: string) {
+  async function toggleVisibility(serverId: string, agentId: string, agentName: string) {
     const on = (visibility[serverId] ?? []).includes(agentId);
     try {
       await api.toggleVisibility(agentId, "mcp", serverId, !on);
       toast.success(`Visibility for "${agentName}" was ${on ? "revoked" : "granted"}`);
       load();
     } catch (e) {
-      toast.error("The operation failed: " + (e as Error).message);
+      toast.error(`The operation failed: ${(e as Error).message}`);
     }
   }
 
@@ -299,11 +299,9 @@ export default function MCPPage() {
               value={form.url}
               onChange={(e) => setF({ url: e.target.value })}
             />
+            {/* biome-ignore lint/a11y/noLabelWithoutControl: custom design-system control renders the input */}
             <label className="flex items-center gap-2 text-sm">
-              <Checkbox
-                checked={form.insecure}
-                onCheckedChange={(v) => setF({ insecure: v === true })}
-              />
+              <Checkbox checked={form.insecure} onCheckedChange={(v) => setF({ insecure: v === true })} />
               Skip the TLS certificate check (a self-signed certificate)
             </label>
           </div>
@@ -317,9 +315,7 @@ export default function MCPPage() {
           <Textarea
             id="m-env"
             className="font-mono"
-            placeholder={
-              form.transport !== "stdio" ? "Authorization=Bearer xxxx" : "API_KEY=xxxx\nFOO=bar"
-            }
+            placeholder={form.transport !== "stdio" ? "Authorization=Bearer xxxx" : "API_KEY=xxxx\nFOO=bar"}
             value={form.env}
             onChange={(e) => setF({ env: e.target.value })}
           />
@@ -347,9 +343,7 @@ export default function MCPPage() {
               <div key={t.name} className="py-2.5">
                 <code className="font-mono text-sm">{t.name}</code>
                 {t.description && (
-                  <p className="text-muted-foreground mt-0.5 text-xs leading-relaxed">
-                    {t.description}
-                  </p>
+                  <p className="mt-0.5 text-muted-foreground text-xs leading-relaxed">{t.description}</p>
                 )}
               </div>
             ))}
@@ -362,7 +356,7 @@ export default function MCPPage() {
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight">MCP</h1>
+        <h1 className="font-semibold text-xl tracking-tight">MCP</h1>
         <p className="text-muted-foreground text-sm">External MCP tool servers - visibility granted per agent</p>
       </div>
 
@@ -370,7 +364,7 @@ export default function MCPPage() {
         <button
           type="button"
           onClick={openAdd}
-          className="text-foreground/70 border-foreground/70 hover:bg-muted/60 hover:shadow-sm flex min-h-[116px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed transition"
+          className="flex min-h-[116px] flex-col items-center justify-center gap-2 rounded-xl border border-foreground/70 border-dashed text-foreground/70 transition hover:bg-muted/60 hover:shadow-sm"
         >
           <PlusIcon className="size-6" />
           <span className="text-sm">Add an MCP</span>
@@ -380,27 +374,20 @@ export default function MCPPage() {
           <Card
             key={s.id}
             onClick={() => openEdit(s)}
-            className="hover:border-primary/60 cursor-pointer gap-3 transition hover:shadow-sm"
+            className="cursor-pointer gap-3 transition hover:border-primary/60 hover:shadow-sm"
           >
             <CardHeader>
               <div className="flex items-center gap-2">
-                <ServerIcon className="text-muted-foreground size-4 shrink-0" />
+                <ServerIcon className="size-4 shrink-0 text-muted-foreground" />
                 <CardTitle className="truncate text-base">{s.name}</CardTitle>
                 <Badge variant="outline" className="uppercase">
                   {s.transport}
                 </Badge>
+                {/* biome-ignore lint/a11y/useKeyWithClickEvents: wrapper only stops click propagation from inner controls */}
+                {/* biome-ignore lint/a11y/noStaticElementInteractions: wrapper only stops click propagation from inner controls */}
                 <div className="ml-auto flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
-                  <Switch
-                    checked={s.enabled}
-                    onCheckedChange={() => toggleEnabled(s)}
-                    aria-label="Enabled"
-                  />
-                  <Button
-                    size="icon"
-                    variant="outline"
-                    aria-label="Delete"
-                    onClick={() => removeServer(s)}
-                  >
+                  <Switch checked={s.enabled} onCheckedChange={() => toggleEnabled(s)} aria-label="Enabled" />
+                  <Button size="icon" variant="outline" aria-label="Delete" onClick={() => removeServer(s)}>
                     <Trash2Icon className="text-destructive" />
                   </Button>
                 </div>
@@ -410,10 +397,13 @@ export default function MCPPage() {
               <p className="text-muted-foreground text-sm">
                 {s.tools && s.tools.length > 0 ? `${s.tools.length} tools` : "No tool discovered yet"}
               </p>
+              {/* biome-ignore lint/a11y/noStaticElementInteractions: wrapper only stops click propagation from inner controls */}
+              {/* biome-ignore lint/a11y/useKeyWithClickEvents: wrapper only stops click propagation from inner controls */}
               <div className="grid gap-2" onClick={(e) => e.stopPropagation()}>
                 <span className="text-muted-foreground text-xs">Visibility (granted per agent)</span>
                 <div className="flex flex-wrap gap-x-4 gap-y-2">
                   {agents.map((a) => (
+                    // biome-ignore lint/a11y/noLabelWithoutControl: custom design-system control renders the input
                     <label key={a.key} className="flex items-center gap-2 text-sm">
                       <Checkbox
                         checked={(visibility[s.id] ?? []).includes(a.id)}
@@ -430,15 +420,10 @@ export default function MCPPage() {
       </div>
 
       <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent
-          side="right"
-          className="w-full data-[side=right]:sm:max-w-lg"
-        >
+        <SheetContent side="right" className="w-full data-[side=right]:sm:max-w-lg">
           <SheetHeader>
             <SheetTitle>{editing ? editing.name : "Add an MCP server"}</SheetTitle>
-            <SheetDescription>
-              stdio (starts a local process) or http (a remote Streamable HTTP)
-            </SheetDescription>
+            <SheetDescription>stdio (starts a local process) or http (a remote Streamable HTTP)</SheetDescription>
           </SheetHeader>
 
           {editing ? (
@@ -449,9 +434,7 @@ export default function MCPPage() {
             >
               <TabsList>
                 <TabsTrigger value="config">Configuration</TabsTrigger>
-                <TabsTrigger value="tools">
-                  Tools{tools.length ? ` (${tools.length})` : ""}
-                </TabsTrigger>
+                <TabsTrigger value="tools">Tools{tools.length ? ` (${tools.length})` : ""}</TabsTrigger>
               </TabsList>
               <TabsContent value="config" className="min-h-0 flex-1 overflow-y-auto">
                 {renderForm()}

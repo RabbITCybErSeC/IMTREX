@@ -16,6 +16,7 @@ import (
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
+	"github.com/RabbITCybErSeC/IMTREX/internal/urlguard"
 	"github.com/RabbITCybErSeC/IMTREX/llmrec"
 	"github.com/RabbITCybErSeC/IMTREX/notify"
 	"github.com/RabbITCybErSeC/IMTREX/server/api"
@@ -43,17 +44,6 @@ func newLLMService(server *Server) *llmService {
 	return &llmService{server: server}
 }
 
-func validateLLMCustomHeaders(headers map[string]string) (map[string]string, error) {
-	cleaned, err := agent.ValidateCustomHeaders(agent.HeaderConfig(headers))
-	if err != nil {
-		return nil, err
-	}
-	if cleaned == nil {
-		return nil, nil
-	}
-	return map[string]string(cleaned), nil
-}
-
 func maskLLMCustomHeaders(headers map[string]string) map[string]string {
 	if len(headers) == 0 {
 		return nil
@@ -78,34 +68,6 @@ func headerConfigMap(value any) map[string]string {
 	default:
 		return nil
 	}
-}
-
-func mergeLLMCustomHeaders(stored, incoming map[string]string) map[string]string {
-	if len(incoming) == 0 {
-		return nil
-	}
-	storedByLowerName := make(map[string]string, len(stored))
-	for name, value := range stored {
-		storedByLowerName[strings.ToLower(name)] = value
-	}
-	merged := make(map[string]string, len(incoming))
-	for name, value := range incoming {
-		if notify.IsMasked(value) {
-			original, exists := stored[name]
-			if !exists {
-				original, exists = storedByLowerName[strings.ToLower(name)]
-			}
-			if exists {
-				merged[name] = original
-			}
-			continue
-		}
-		merged[name] = value
-	}
-	if len(merged) == 0 {
-		return nil
-	}
-	return merged
 }
 
 func llmProfileServiceDTOFor(profile *db.LLMProfile) llmProfileServiceDTO {
@@ -135,7 +97,7 @@ func (service *llmService) GetConfig() map[string]any {
 		"provider":         cfg.Provider(),
 		"model":            cfg.Model,
 		"base_url":         cfg.BaseURL,
-		"proxy":            maskProxyURL(cfg.Proxy),
+		"proxy":            urlguard.MaskProxyURL(cfg.Proxy),
 		"key_set":          cfg.APIKey != "",
 		"rate_per_second":  cfg.RatePerSecond,
 		"rate_per_minute":  cfg.RatePerMinute,
@@ -159,14 +121,14 @@ func (service *llmService) SetConfig(request api.LLMConfigRequest) (map[string]a
 	existingHeaders, existingUserAgent := server.llmCfg.CustomHeaders, server.llmCfg.UserAgent
 	server.cfgMu.Unlock()
 
-	headers, err := validateLLMCustomHeaders(request.CustomHeaders)
+	headers, err := urlguard.ValidateLLMCustomHeaders(request.CustomHeaders)
 	if err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid custom_headers: " + err.Error(), Cause: err}
 	}
 	existingHeadersMap := headerConfigMap(existingHeaders)
 	resolvedHeaders := existingHeadersMap
 	if request.CustomHeaders != nil {
-		resolvedHeaders = mergeLLMCustomHeaders(existingHeadersMap, headers)
+		resolvedHeaders = urlguard.MergeLLMCustomHeaders(existingHeadersMap, headers)
 	}
 	rawUserAgent := request.UserAgent
 	if strings.TrimSpace(rawUserAgent) == "" {
@@ -189,24 +151,24 @@ func (service *llmService) SetConfig(request api.LLMConfigRequest) (map[string]a
 	} else if keepStoredKey {
 		cfg.APIKey = existingAPIKey
 	}
-	if cfg.Proxy != "" && isMaskedProxyURL(cfg.Proxy) && cfg.Proxy == maskProxyURL(existingProxy) {
+	if cfg.Proxy != "" && urlguard.IsMaskedProxyURL(cfg.Proxy) && cfg.Proxy == urlguard.MaskProxyURL(existingProxy) {
 		cfg.Proxy = existingProxy
 	}
 	if cfg.APIKey == "" && !keyless {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "api_key required"}
 	}
 	if keepStoredKey && existingAPIKey != "" {
-		if !sameLLMOrigin(existingBaseURL, cfg.BaseURL) {
+		if !urlguard.SameLLMOrigin(existingBaseURL, cfg.BaseURL) {
 			return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "cannot change base_url origin while reusing a stored API key"}
 		}
 		if strings.TrimSpace(cfg.Proxy) != strings.TrimSpace(existingProxy) {
 			return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "cannot change proxy while reusing a stored API key"}
 		}
 	}
-	if err := validateLLMEgressURL(context.Background(), cfg.BaseURL, false); err != nil {
+	if err := urlguard.ValidateLLMEgressURL(context.Background(), cfg.BaseURL, false); err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid base_url: " + err.Error(), Cause: err}
 	}
-	if err := validateLLMEgressURL(context.Background(), cfg.Proxy, true); err != nil {
+	if err := urlguard.ValidateLLMEgressURL(context.Background(), cfg.Proxy, true); err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid proxy: " + err.Error(), Cause: err}
 	}
 	if _, err := cfg.NewProvider(); err != nil {
@@ -305,7 +267,7 @@ func (service *llmService) TestConnection(ctx context.Context, request api.LLMTe
 		return map[string]any{"ok": false, "error": "no API key was provided"}, nil
 	}
 
-	headers, err := validateLLMCustomHeaders(request.CustomHeaders)
+	headers, err := urlguard.ValidateLLMCustomHeaders(request.CustomHeaders)
 	if err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid custom_headers: " + err.Error(), Cause: err}
 	}
@@ -317,7 +279,7 @@ func (service *llmService) TestConnection(ctx context.Context, request api.LLMTe
 	if request.CustomHeaders == nil {
 		resolvedHeaders = storedHeaders
 	} else {
-		resolvedHeaders = mergeLLMCustomHeaders(storedHeaders, headers)
+		resolvedHeaders = urlguard.MergeLLMCustomHeaders(storedHeaders, headers)
 	}
 	cfg.CustomHeaders = agent.HeaderConfig(resolvedHeaders)
 
@@ -331,18 +293,18 @@ func (service *llmService) TestConnection(ctx context.Context, request api.LLMTe
 	}
 	cfg.UserAgent = userAgent
 
-	if cfg.Proxy != "" && isMaskedProxyURL(cfg.Proxy) && cfg.Proxy == maskProxyURL(storedProxy) {
+	if cfg.Proxy != "" && urlguard.IsMaskedProxyURL(cfg.Proxy) && cfg.Proxy == urlguard.MaskProxyURL(storedProxy) {
 		cfg.Proxy = storedProxy
 	}
 	if usingStoredKey && cfg.APIKey != "" {
-		if !sameLLMOrigin(cfg.BaseURL, storedBaseURL) || (cfg.Proxy != "" && cfg.Proxy != storedProxy) {
+		if !urlguard.SameLLMOrigin(cfg.BaseURL, storedBaseURL) || (cfg.Proxy != "" && cfg.Proxy != storedProxy) {
 			return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "cannot override base_url or proxy when reusing a stored API key"}
 		}
 	}
-	if err := validateLLMEgressURL(ctx, cfg.BaseURL, false); err != nil {
+	if err := urlguard.ValidateLLMEgressURL(ctx, cfg.BaseURL, false); err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid base_url: " + err.Error(), Cause: err}
 	}
-	if err := validateLLMEgressURL(ctx, cfg.Proxy, true); err != nil {
+	if err := urlguard.ValidateLLMEgressURL(ctx, cfg.Proxy, true); err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid proxy: " + err.Error(), Cause: err}
 	}
 	latency, reply, err := agent.TestConnection(ctx, cfg)
@@ -374,9 +336,9 @@ func (service *llmService) ListModels(ctx context.Context, request api.LLMModels
 			if baseURL == "" {
 				baseURL = storedBase
 			}
-			if baseURL == "" || sameLLMOrigin(baseURL, storedBase) {
+			if baseURL == "" || urlguard.SameLLMOrigin(baseURL, storedBase) {
 				storedProxy := strings.TrimSpace(profile.Proxy)
-				if proxyRaw == "" || proxyMatchesRedacted(proxyRaw, storedProxy) {
+				if proxyRaw == "" || urlguard.ProxyMatchesRedacted(proxyRaw, storedProxy) {
 					proxyRaw = storedProxy
 				} else if proxyRaw != storedProxy && usingStoredKey {
 					return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "cannot override proxy when using a stored profile API key"}
@@ -402,7 +364,7 @@ func (service *llmService) ListModels(ctx context.Context, request api.LLMModels
 		baseURL = agent.NormalizeProviderBaseURL(provider, baseURL)
 	}
 
-	headers, err := validateLLMCustomHeaders(request.CustomHeaders)
+	headers, err := urlguard.ValidateLLMCustomHeaders(request.CustomHeaders)
 	if err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid custom_headers: " + err.Error(), Cause: err}
 	}
@@ -410,7 +372,7 @@ func (service *llmService) ListModels(ctx context.Context, request api.LLMModels
 	if request.CustomHeaders == nil {
 		resolvedHeaders = storedHeaders
 	} else {
-		resolvedHeaders = mergeLLMCustomHeaders(storedHeaders, headers)
+		resolvedHeaders = urlguard.MergeLLMCustomHeaders(storedHeaders, headers)
 	}
 	rawUserAgent := request.UserAgent
 	if strings.TrimSpace(rawUserAgent) == "" {
@@ -468,7 +430,7 @@ func (service *llmService) ListModels(ctx context.Context, request api.LLMModels
 		}
 	}
 	for _, endpoint := range candidates {
-		if err := validateLLMEgressURL(ctx, endpoint.url, false); err != nil {
+		if err := urlguard.ValidateLLMEgressURL(ctx, endpoint.url, false); err != nil {
 			return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid base_url: only public http/https URLs are allowed: " + err.Error(), Cause: err}
 		}
 	}
@@ -476,11 +438,11 @@ func (service *llmService) ListModels(ctx context.Context, request api.LLMModels
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout: 10 * time.Second,
-			Control: llmDialControl(baseURL, proxyRaw),
+			Control: urlguard.LLMDialControl(baseURL, proxyRaw),
 		}).DialContext,
 	}
 	if proxyRaw != "" {
-		if err := validateLLMEgressURL(ctx, proxyRaw, true); err != nil {
+		if err := urlguard.ValidateLLMEgressURL(ctx, proxyRaw, true); err != nil {
 			return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid proxy: " + err.Error(), Cause: err}
 		}
 		proxyURL, err := url.Parse(proxyRaw)
@@ -492,7 +454,7 @@ func (service *llmService) ListModels(ctx context.Context, request api.LLMModels
 	client := &http.Client{
 		Transport:     transport,
 		Timeout:       30 * time.Second,
-		CheckRedirect: CheckSameOriginRedirect,
+		CheckRedirect: urlguard.CheckSameOriginRedirect,
 	}
 
 	var lastError string
@@ -563,33 +525,33 @@ func (service *llmService) ListProfiles() (map[string]any, error) {
 	return map[string]any{"profiles": profilesDTO}, nil
 }
 
-func (service *llmService) SaveProfile(request api.LLMProfileRequest) (int64, error) {
+func (service *llmService) SaveProfile(request api.LLMProfileRequest) (string, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	var existing *db.LLMProfile
-	if request.ID > 0 {
+	if request.ID != "" {
 		existing, err = pg.ProfileByID(request.ID)
 		if err != nil {
-			return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "cannot verify the stored profile", Cause: err}
+			return "", &api.ServiceError{Kind: api.ErrValidation, Message: "cannot verify the stored profile", Cause: err}
 		}
 	}
 
-	headers, err := validateLLMCustomHeaders(request.CustomHeaders)
+	headers, err := urlguard.ValidateLLMCustomHeaders(request.CustomHeaders)
 	if err != nil {
-		return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid custom_headers: " + err.Error(), Cause: err}
+		return "", &api.ServiceError{Kind: api.ErrValidation, Message: "invalid custom_headers: " + err.Error(), Cause: err}
 	}
 	if request.CustomHeaders == nil {
 		if existing != nil {
 			headers = existing.CustomHeaders
 		}
 	} else if existing != nil {
-		headers = mergeLLMCustomHeaders(existing.CustomHeaders, headers)
+		headers = urlguard.MergeLLMCustomHeaders(existing.CustomHeaders, headers)
 	}
 	userAgent, err := agent.ValidateUserAgent(request.UserAgent)
 	if err != nil {
-		return 0, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
+		return "", &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
 	}
 
 	profile := db.LLMProfile{
@@ -616,23 +578,23 @@ func (service *llmService) SaveProfile(request api.LLMProfileRequest) (int64, er
 		profile.MaxTokensField = ""
 	}
 	if existing != nil && strings.Contains(profile.Proxy, "***@") {
-		if !proxyMatchesRedacted(profile.Proxy, existing.Proxy) {
-			return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "proxy URL contains a redacted placeholder that does not match the stored proxy"}
+		if !urlguard.ProxyMatchesRedacted(profile.Proxy, existing.Proxy) {
+			return "", &api.ServiceError{Kind: api.ErrValidation, Message: "proxy URL contains a redacted placeholder that does not match the stored proxy"}
 		}
 		profile.Proxy = existing.Proxy
 	}
-	if err := validateLLMEgressURL(context.Background(), profile.BaseURL, false); err != nil {
-		return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid base_url: " + err.Error(), Cause: err}
+	if err := urlguard.ValidateLLMEgressURL(context.Background(), profile.BaseURL, false); err != nil {
+		return "", &api.ServiceError{Kind: api.ErrValidation, Message: "invalid base_url: " + err.Error(), Cause: err}
 	}
-	if err := validateLLMEgressURL(context.Background(), profile.Proxy, true); err != nil {
-		return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid proxy: " + err.Error(), Cause: err}
+	if err := urlguard.ValidateLLMEgressURL(context.Background(), profile.Proxy, true); err != nil {
+		return "", &api.ServiceError{Kind: api.ErrValidation, Message: "invalid proxy: " + err.Error(), Cause: err}
 	}
 	if existing != nil && (strings.TrimSpace(profile.APIKey) == "" || notify.IsMasked(profile.APIKey)) {
-		if !sameLLMOrigin(existing.BaseURL, profile.BaseURL) {
-			return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "cannot change base_url origin while keeping the stored API key"}
+		if !urlguard.SameLLMOrigin(existing.BaseURL, profile.BaseURL) {
+			return "", &api.ServiceError{Kind: api.ErrValidation, Message: "cannot change base_url origin while keeping the stored API key"}
 		}
 		if strings.TrimSpace(profile.Proxy) != strings.TrimSpace(existing.Proxy) {
-			return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "cannot change proxy while keeping the stored API key"}
+			return "", &api.ServiceError{Kind: api.ErrValidation, Message: "cannot change proxy while keeping the stored API key"}
 		}
 		if notify.IsMasked(profile.APIKey) {
 			profile.APIKey = existing.APIKey
@@ -640,7 +602,7 @@ func (service *llmService) SaveProfile(request api.LLMProfileRequest) (int64, er
 	}
 	id, err := pg.SaveProfile(&profile)
 	if err != nil {
-		return 0, &api.ServiceError{Message: err.Error(), Cause: err}
+		return "", &api.ServiceError{Message: err.Error(), Cause: err}
 	}
 	// Even an inactive profile edit can reshape the running failover chain.
 	service.server.invalidateProfileAgents()
@@ -667,7 +629,7 @@ func (service *llmService) ContextSummary() (map[string]any, error) {
 	}, nil
 }
 
-func (service *llmService) DeleteProfile(ctx context.Context, id int64) error {
+func (service *llmService) DeleteProfile(ctx context.Context, id string) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
@@ -749,7 +711,7 @@ func (service *llmService) ResetPool(request api.LLMProfileIDRequest) (map[strin
 		return nil, err
 	}
 	server := service.server
-	if request.ID > 0 {
+	if request.ID != "" {
 		server.llmHealth.Reset(request.ID)
 	} else {
 		for id := range server.llmHealth.Snapshot() {

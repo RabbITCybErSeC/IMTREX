@@ -23,27 +23,27 @@ type TaskAuxService interface {
 
 	ListCategories() (any, error)
 	CreateCategory(name string) (any, error)
-	RenameCategory(id int64, name string) (any, error)
-	DeleteCategory(id int64) error
-	UpdateTaskCategory(taskID string, categoryID *int64) (any, error)
-	UpdateTasksCategoryBatch(taskIDs []string, categoryID *int64) (any, any, error)
+	RenameCategory(id string, name string) (any, error)
+	DeleteCategory(id string) error
+	UpdateTaskCategory(taskID string, categoryID *string) (any, error)
+	UpdateTasksCategoryBatch(taskIDs []string, categoryID *string) (any, any, error)
 
 	ListTemplates() (any, error)
 	CreateTemplate(req TaskTemplateRequest) (any, error)
-	UpdateTemplate(id int64, req TaskTemplateRequest, present map[string]struct{}) (any, error)
-	DeleteTemplate(id int64) error
+	UpdateTemplate(id string, req TaskTemplateRequest, present map[string]struct{}) (any, error)
+	DeleteTemplate(id string) error
 
 	ListArchives(query string, state string, page int, size int) (any, error)
-	GetArchive(id int64) (any, error)
+	GetArchive(id string) (any, error)
 	QueueArchive(taskID string) (any, error)
 	QueueArchivesBatch(taskIDs []string) (any, error)
-	QueueArchiveRestore(id int64) (any, error)
-	QueueArchiveRestoreBatch(archiveIDs []int64) (any, error)
-	QueueArchiveDelete(id int64) (any, error)
-	QueueArchiveDeleteBatch(archiveIDs []int64) (any, error)
+	QueueArchiveRestore(id string) (any, error)
+	QueueArchiveRestoreBatch(archiveIDs []string) (any, error)
+	QueueArchiveDelete(id string) (any, error)
+	QueueArchiveDeleteBatch(archiveIDs []string) (any, error)
 
 	AttachTaskAssets(taskID string, req AttachTaskAssetsRequest) (any, error)
-	DetachTaskAsset(taskID string, assetID int64) error
+	DetachTaskAsset(taskID string, assetID string) error
 	TaskIntentAssets(taskID string) (any, error)
 
 	TaskLLMResolution(taskID string) (any, error)
@@ -60,13 +60,13 @@ type TaskTemplateRequest struct {
 	Name           *string                    `json:"name"`
 	Description    *string                    `json:"description"`
 	Goal           *string                    `json:"goal"`
-	CategoryID     *int64                     `json:"category_id"`
+	CategoryID     *string                    `json:"category_id"`
 	InterceptRules []TaskInterceptRuleRequest `json:"intercept_rules"`
 }
 
 // AttachTaskAssetsRequest carries asset IDs or scope entries to attach to a task.
 type AttachTaskAssetsRequest struct {
-	AssetIDs      []int64         `json:"asset_ids"`
+	AssetIDs      []string        `json:"asset_ids"`
 	SourceSummary string          `json:"source_summary"`
 	Scope         []db.ScopeInput `json:"scope"`
 }
@@ -85,17 +85,8 @@ func NewTaskAuxHandler(service TaskAuxService) *TaskAuxHandler {
 func (handler *TaskAuxHandler) RegisterRoutes(engine *gin.Engine) {
 	engine.PATCH("/api/tasks/:id", handler.updateTaskMetadata)
 
-	engine.GET("/api/task-categories", handler.listCategories)
-	engine.POST("/api/task-categories", handler.createCategory)
-	engine.PATCH("/api/task-categories/:id", handler.renameCategory)
-	engine.DELETE("/api/task-categories/:id", handler.deleteCategory)
 	engine.PATCH("/api/tasks/:id/category", handler.updateTaskCategory)
 	engine.POST("/api/tasks/category/batch", handler.updateTasksCategoryBatch)
-
-	engine.GET("/api/task-templates", handler.listTemplates)
-	engine.POST("/api/task-templates", handler.createTemplate)
-	engine.PATCH("/api/task-templates/:id", handler.updateTemplate)
-	engine.DELETE("/api/task-templates/:id", handler.deleteTemplate)
 
 	engine.GET("/api/task-archives", handler.listArchives)
 	engine.GET("/api/task-archives/:id", handler.getArchive)
@@ -150,7 +141,7 @@ func (handler *TaskAuxHandler) createCategory(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) renameCategory(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad task category id")
+	id, ok := parsePathID(ginCtx, "id", "bad task category id")
 	if !ok {
 		return
 	}
@@ -167,7 +158,7 @@ func (handler *TaskAuxHandler) renameCategory(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) deleteCategory(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad task category id")
+	id, ok := parsePathID(ginCtx, "id", "bad task category id")
 	if !ok {
 		return
 	}
@@ -242,7 +233,7 @@ func (handler *TaskAuxHandler) createTemplate(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) updateTemplate(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad task template id")
+	id, ok := parsePathID(ginCtx, "id", "bad task template id")
 	if !ok {
 		return
 	}
@@ -260,7 +251,7 @@ func (handler *TaskAuxHandler) updateTemplate(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) deleteTemplate(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "bad task template id")
+	id, ok := parsePathID(ginCtx, "id", "bad task template id")
 	if !ok {
 		return
 	}
@@ -283,7 +274,7 @@ func (handler *TaskAuxHandler) listArchives(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) getArchive(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid archive id")
+	id, ok := parsePathID(ginCtx, "id", "invalid archive id")
 	if !ok {
 		return
 	}
@@ -321,7 +312,7 @@ func (handler *TaskAuxHandler) queueArchivesBatch(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) queueArchiveRestore(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid archive id")
+	id, ok := parsePathID(ginCtx, "id", "invalid archive id")
 	if !ok {
 		return
 	}
@@ -335,7 +326,7 @@ func (handler *TaskAuxHandler) queueArchiveRestore(ginCtx *gin.Context) {
 
 func (handler *TaskAuxHandler) restoreArchivesBatch(ginCtx *gin.Context) {
 	var req struct {
-		ArchiveIDs []int64 `json:"archive_ids"`
+		ArchiveIDs []string `json:"archive_ids"`
 	}
 	if err := BindJSON(ginCtx, 0, &req); err != nil {
 		WriteError(ginCtx, err)
@@ -350,7 +341,7 @@ func (handler *TaskAuxHandler) restoreArchivesBatch(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) queueArchiveDelete(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid archive id")
+	id, ok := parsePathID(ginCtx, "id", "invalid archive id")
 	if !ok {
 		return
 	}
@@ -364,7 +355,7 @@ func (handler *TaskAuxHandler) queueArchiveDelete(ginCtx *gin.Context) {
 
 func (handler *TaskAuxHandler) deleteArchivesBatch(ginCtx *gin.Context) {
 	var req struct {
-		ArchiveIDs []int64 `json:"archive_ids"`
+		ArchiveIDs []string `json:"archive_ids"`
 	}
 	if err := BindJSON(ginCtx, 0, &req); err != nil {
 		WriteError(ginCtx, err)
@@ -393,7 +384,7 @@ func (handler *TaskAuxHandler) attachTaskAssets(ginCtx *gin.Context) {
 }
 
 func (handler *TaskAuxHandler) detachTaskAsset(ginCtx *gin.Context) {
-	assetID, ok := parsePositivePathInt64(ginCtx, "assetID", "bad asset id")
+	assetID, ok := parsePathID(ginCtx, "assetID", "bad asset id")
 	if !ok {
 		return
 	}
@@ -437,7 +428,7 @@ func bindCategoryName(ginCtx *gin.Context) (string, bool) {
 	return *req.Name, true
 }
 
-func parseCategoryIDRaw(ginCtx *gin.Context, raw json.RawMessage) (*int64, bool) {
+func parseCategoryIDRaw(ginCtx *gin.Context, raw json.RawMessage) (*string, bool) {
 	if len(raw) == 0 {
 		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "category_id is required"})
 		return nil, false
@@ -445,8 +436,8 @@ func parseCategoryIDRaw(ginCtx *gin.Context, raw json.RawMessage) (*int64, bool)
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil, true
 	}
-	var id int64
-	if err := json.Unmarshal(raw, &id); err != nil || id <= 0 {
+	var id string
+	if err := json.Unmarshal(raw, &id); err != nil || id == "" {
 		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "invalid task category id"})
 		return nil, false
 	}

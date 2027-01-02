@@ -32,16 +32,8 @@ func isolateSecretKey(t *testing.T) {
 // Exercise the actual SDK event -> hook -> execution -> result path. No real
 // model or command is used; the probe tool only returns a fixed string.
 func TestCaptureApprovalLifecycle(t *testing.T) {
-	dsn, _, err := db.DSN()
-	if err != nil {
-		t.Skip("no test database configured")
-	}
 	isolateSecretKey(t)
-	d, err := db.Open(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
+	d := db.OpenTest(t)
 	ic := intercept.New(d)
 	priorTools, err := ic.GetEnabledTools()
 	if err != nil {
@@ -68,18 +60,17 @@ func TestCaptureApprovalLifecycle(t *testing.T) {
 		{"timeout_allow", "ask", "timeout", "succeeded", false, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ic.SetReviewer(func(context.Context, int64, string, intercept.ReviewInput) (intercept.Decision, error) {
-				return intercept.Decision{Action: tc.action, Message: "probe review", ProfileID: 7}, nil
+			ic.SetReviewer(func(context.Context, string, string, intercept.ReviewInput) (intercept.Decision, error) {
+				return intercept.Decision{Action: tc.action, Message: "probe review", ProfileID: "7"}, nil
 			})
 			g := guard.NewWithInterceptor(ic)
 			taskID := "approval-lifecycle-" + tc.name
-			t.Cleanup(func() { _, _ = d.Exec(`DELETE FROM intercept_pending WHERE task_id=$1`, taskID) })
 			ctx := intercept.WithTaskContext(t.Context(), taskID, "test-agent", func(a db.Activity) {
 				if a.Kind != "intercept_request" || !tc.manual {
 					return
 				}
 				var detail struct {
-					ID int64 `json:"pending_id"`
+					ID string `json:"pending_id"`
 				}
 				if err := json.Unmarshal([]byte(a.Detail), &detail); err != nil {
 					t.Error(err)
@@ -138,7 +129,7 @@ func TestCaptureApprovalLifecycle(t *testing.T) {
 				// intentionally omit the bulky replay context from the audit row.
 				wantUserMessage = ""
 			}
-			if detail.Status != tc.status || detail.DecisionSource != "model" || a == nil || a.ExecutionStatus != tc.execution || a.ToolUseID != "probe-call" || a.UserMessage != wantUserMessage || a.InitialAction != initialAction || a.ModelFallback != (tc.action == "invalid") || a.ProfileID != 7 {
+			if detail.Status != tc.status || detail.DecisionSource != "model" || a == nil || a.ExecutionStatus != tc.execution || a.ToolUseID != "probe-call" || a.UserMessage != wantUserMessage || a.InitialAction != initialAction || a.ModelFallback != (tc.action == "invalid") || a.ProfileID != "7" {
 				t.Fatalf("unexpected review: row=%+v audit=%+v", detail.InterceptApprovalRow, a)
 			}
 			if initialAction == "allow" && (len(a.Context) != 0 || a.UserTruncated || a.ContextTruncated) {

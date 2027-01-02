@@ -26,7 +26,7 @@ type ConversationService interface {
 	DeleteConversations(request DeleteConversationsRequest) (any, error)
 	RenameConversation(id string, request RenameConversationRequest) (*db.Conversation, error)
 	UpdateConversationProfile(id string, request ConversationProfileRequest) error
-	DeleteConversation(id string) (int64, error)
+	DeleteConversation(id string) (string, error)
 	ConversationMessages(id, rawLimit, since, before string) (any, error)
 	SendConversationMessage(id string, request ConversationMessageRequest) error
 	StopConversation(id string) (string, error)
@@ -87,13 +87,13 @@ type TaskChatResult struct {
 }
 
 type CreateConversationRequest struct {
-	AgentKey     string `json:"agent_key"`
-	Title        string `json:"title"`
-	LLMProfileID *int64 `json:"llm_profile_id"`
+	AgentKey     string  `json:"agent_key"`
+	Title        string  `json:"title"`
+	LLMProfileID *string `json:"llm_profile_id"`
 }
 
 type ConversationProfileRequest struct {
-	LLMProfileID *int64 `json:"llm_profile_id"`
+	LLMProfileID *string `json:"llm_profile_id"`
 }
 
 type RenameConversationRequest struct {
@@ -102,7 +102,7 @@ type RenameConversationRequest struct {
 }
 
 type DeleteConversationsRequest struct {
-	IDs []int64 `json:"ids"`
+	IDs []string `json:"ids"`
 }
 
 type ConversationHandler struct {

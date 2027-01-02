@@ -8,7 +8,8 @@
 #   docker compose -f docker-compose.yml -f docker-compose.desktop.yml up -d
 #
 # Compose interpolation fails closed when the variable is unset or empty, so
-# the stack cannot silently start with an unusable workspace path.
+# the stack cannot silently start with an unusable workspace path. The isolated
+# ./pb_data mount remains on imtrex only and is never added to imtrex-runner.
 services:
   imtrex-runner:
     environment:

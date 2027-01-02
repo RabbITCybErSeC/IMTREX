@@ -2,34 +2,16 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log"
-	"strings"
 	"time"
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/mcp"
 	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
+	"github.com/RabbITCybErSeC/IMTREX/internal/urlguard"
 	"github.com/RabbITCybErSeC/IMTREX/mcphttp"
-	"github.com/RabbITCybErSeC/IMTREX/sandbox"
 )
-
-// validatePanelMCPConfig refuses panel-side stdio MCP servers in sandbox mode.
-// HTTP and SSE MCP clients remain available behind the existing SSRF guard.
-func validatePanelMCPConfig(serverConfig *db.MCPServer) error {
-	if serverConfig == nil {
-		return errors.New("MCP server configuration is required")
-	}
-	if strings.EqualFold(strings.TrimSpace(serverConfig.Transport), "stdio") && sandbox.SandboxRequired() {
-		name := strings.TrimSpace(serverConfig.Name)
-		if name == "" {
-			name = "unnamed"
-		}
-		return fmt.Errorf("panel-side stdio MCP server %q is disabled when IMTREX_SANDBOX=required; use an HTTP/SSE MCP server or an administrator-defined task-scoped container profile", name)
-	}
-	return nil
-}
 
 // mcpClient is the shared surface of a connected MCP server (stdio, Streamable HTTP,
 // or legacy SSE),
@@ -39,11 +21,18 @@ type mcpClient interface {
 	Close() error
 }
 
+func panelMCPConfig(serverConfig *db.MCPServer) *urlguard.MCPServerConfig {
+	if serverConfig == nil {
+		return nil
+	}
+	return &urlguard.MCPServerConfig{Name: serverConfig.Name, Transport: serverConfig.Transport}
+}
+
 // connectMCP dials one MCP server per its transport. Callers must Close the client.
 func connectMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 	switch m.Transport {
 	case "stdio":
-		if err := validatePanelMCPConfig(m); err != nil {
+		if err := urlguard.ValidatePanelMCPConfig(panelMCPConfig(m)); err != nil {
 			return nil, err
 		}
 		if m.Command == "" {
@@ -54,7 +43,7 @@ func connectMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 		if m.URL == "" {
 			return nil, fmt.Errorf("the http transport has no URL")
 		}
-		if err := validateMCPURL(ctx, m.URL); err != nil {
+		if err := urlguard.ValidateMCPURL(ctx, m.URL); err != nil {
 			return nil, err
 		}
 		// env map doubles as HTTP headers (e.g. Authorization).
@@ -63,7 +52,7 @@ func connectMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 		if m.URL == "" {
 			return nil, fmt.Errorf("the sse transport has no URL")
 		}
-		if err := validateMCPURL(ctx, m.URL); err != nil {
+		if err := urlguard.ValidateMCPURL(ctx, m.URL); err != nil {
 			return nil, err
 		}
 		return mcphttp.NewSSE(ctx, m.Name, m.URL, jsonStrMap(m.Env), m.Insecure)
@@ -75,7 +64,7 @@ func connectMCP(ctx context.Context, m *db.MCPServer) (mcpClient, error) {
 // discoverAndCacheMCP connects to one MCP, lists its tools, and persists the tool
 // names to mcp_tools_cache so the UI shows them without a live connection.
 func (s *Server) discoverAndCacheMCP(ctx context.Context, m *db.MCPServer) error {
-	if err := validatePanelMCPConfig(m); err != nil {
+	if err := urlguard.ValidatePanelMCPConfig(panelMCPConfig(m)); err != nil {
 		return err
 	}
 	cl, err := connectMCP(ctx, m)
@@ -112,7 +101,7 @@ func (s *Server) discoverEmptyMCPsOnStartup() {
 		if !m.Enabled || len(m.Tools) > 0 {
 			continue
 		}
-		if err := validatePanelMCPConfig(m); err != nil {
+		if err := urlguard.ValidatePanelMCPConfig(panelMCPConfig(m)); err != nil {
 			log.Printf("[mcp] automatic discovery of %s skipped: %v", m.Name, err)
 			continue
 		}

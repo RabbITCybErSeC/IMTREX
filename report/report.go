@@ -121,8 +121,8 @@ func renderCoverageSection(b *strings.Builder, summary *db.CoverageSummary) {
 		fmt.Fprintf(b, "\n### Coverage gaps (%d)\n\n", len(summary.Gaps))
 		for _, gap := range summary.Gaps {
 			asset := ""
-			if gap.AssetID != nil && *gap.AssetID > 0 {
-				asset = fmt.Sprintf(" asset #%d", *gap.AssetID)
+			if gap.AssetID != nil && *gap.AssetID != "" {
+				asset = fmt.Sprintf(" asset #%s", *gap.AssetID)
 			}
 			if notes := strings.TrimSpace(gap.Notes); notes != "" {
 				fmt.Fprintf(b, "- **%s** / %s (%s)%s: %s\n", gap.Surface, gap.RiskClass, gap.Status, asset, notes)

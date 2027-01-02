@@ -24,7 +24,7 @@ type trafficHookService struct {
 }
 
 type trafficHookDTO struct {
-	ID          int64     `json:"id"`
+	ID          string    `json:"id"`
 	Name        string    `json:"name"`
 	Description string    `json:"description,omitempty"`
 	Phase       string    `json:"phase"`
@@ -36,8 +36,8 @@ type trafficHookDTO struct {
 }
 
 type trafficHookVersionDTO struct {
-	ID        int64     `json:"id"`
-	HookID    int64     `json:"hook_id"`
+	ID        string    `json:"id"`
+	HookID    string    `json:"hook_id"`
 	Version   int       `json:"version"`
 	Source    string    `json:"source"`
 	Note      string    `json:"note,omitempty"`
@@ -189,7 +189,7 @@ func (service *trafficHookService) ListTrafficHooks(ctx context.Context) (any, e
 	}, nil
 }
 
-func (service *trafficHookService) GetTrafficHook(ctx context.Context, id int64) (any, error) {
+func (service *trafficHookService) GetTrafficHook(ctx context.Context, id string) (any, error) {
 	if service == nil || service.server == nil {
 		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic hooks are unavailable"}
 	}
@@ -234,7 +234,7 @@ func (service *trafficHookService) CreateTrafficHook(ctx context.Context, reques
 	return trafficHookToDTO(*saved), nil
 }
 
-func (service *trafficHookService) UpdateTrafficHook(ctx context.Context, id int64, request api.TrafficHookRequest) (any, error) {
+func (service *trafficHookService) UpdateTrafficHook(ctx context.Context, id string, request api.TrafficHookRequest) (any, error) {
 	if service == nil || service.server == nil {
 		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic hooks are unavailable"}
 	}
@@ -278,7 +278,7 @@ func (service *trafficHookService) UpdateTrafficHook(ctx context.Context, id int
 	return trafficHookToDTO(*saved), nil
 }
 
-func (service *trafficHookService) DeleteTrafficHook(ctx context.Context, id int64) error {
+func (service *trafficHookService) DeleteTrafficHook(ctx context.Context, id string) error {
 	if service == nil || service.server == nil {
 		return &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic hooks are unavailable"}
 	}
@@ -292,7 +292,7 @@ func (service *trafficHookService) DeleteTrafficHook(ctx context.Context, id int
 	return nil
 }
 
-func (service *trafficHookService) ToggleTrafficHook(ctx context.Context, id int64, enabled *bool) (any, error) {
+func (service *trafficHookService) ToggleTrafficHook(ctx context.Context, id string, enabled *bool) (any, error) {
 	if service == nil || service.server == nil {
 		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic hooks are unavailable"}
 	}
@@ -320,7 +320,7 @@ func (service *trafficHookService) ToggleTrafficHook(ctx context.Context, id int
 	return trafficHookToDTO(*saved), nil
 }
 
-func (service *trafficHookService) ListTrafficHookVersions(ctx context.Context, id int64) (any, error) {
+func (service *trafficHookService) ListTrafficHookVersions(ctx context.Context, id string) (any, error) {
 	if service == nil || service.server == nil {
 		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic hooks are unavailable"}
 	}
@@ -343,7 +343,7 @@ func (service *trafficHookService) ListTrafficHookVersions(ctx context.Context, 
 	}, nil
 }
 
-func (service *trafficHookService) RollbackTrafficHook(ctx context.Context, id int64, version int) (any, error) {
+func (service *trafficHookService) RollbackTrafficHook(ctx context.Context, id string, version int) (any, error) {
 	if service == nil || service.server == nil {
 		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic hooks are unavailable"}
 	}
@@ -370,7 +370,7 @@ func (service *trafficHookService) RollbackTrafficHook(ctx context.Context, id i
 	return trafficHookToDTO(*restored), nil
 }
 
-func (service *trafficHookService) DryRunTrafficHook(ctx context.Context, id int64, request api.TrafficHookDryRunRequest) (any, error) {
+func (service *trafficHookService) DryRunTrafficHook(ctx context.Context, id string, request api.TrafficHookDryRunRequest) (any, error) {
 	if service == nil || service.server == nil {
 		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic hooks are unavailable"}
 	}

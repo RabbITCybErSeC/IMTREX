@@ -3,7 +3,6 @@ package server
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -75,7 +74,7 @@ func (service *taskAuxService) CreateCategory(name string) (any, error) {
 	return category, nil
 }
 
-func (service *taskAuxService) RenameCategory(id int64, name string) (any, error) {
+func (service *taskAuxService) RenameCategory(id string, name string) (any, error) {
 	if err := validateCategoryName(name); err != nil {
 		return nil, err
 	}
@@ -86,7 +85,7 @@ func (service *taskAuxService) RenameCategory(id int64, name string) (any, error
 	return category, nil
 }
 
-func (service *taskAuxService) DeleteCategory(id int64) error {
+func (service *taskAuxService) DeleteCategory(id string) error {
 	deleted, err := service.server.m.DeleteTaskCategory(id)
 	if err != nil {
 		return translateTaskCategoryErr(err)
@@ -97,7 +96,7 @@ func (service *taskAuxService) DeleteCategory(id int64) error {
 	return nil
 }
 
-func (service *taskAuxService) UpdateTaskCategory(taskID string, categoryID *int64) (any, error) {
+func (service *taskAuxService) UpdateTaskCategory(taskID string, categoryID *string) (any, error) {
 	if _, ok := service.server.m.Task(taskID); !ok {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
 	}
@@ -108,7 +107,7 @@ func (service *taskAuxService) UpdateTaskCategory(taskID string, categoryID *int
 	return taskDTO(task, service.server.resolvedTaskStatus(task)), nil
 }
 
-func (service *taskAuxService) UpdateTasksCategoryBatch(taskIDs []string, categoryID *int64) (any, any, error) {
+func (service *taskAuxService) UpdateTasksCategoryBatch(taskIDs []string, categoryID *string) (any, any, error) {
 	normalized := normalizeBatchTaskIDs(taskIDs)
 	if len(normalized) == 0 || len(normalized) > db.MaxTaskCategoryBatchSize {
 		return nil, nil, &api.ServiceError{
@@ -188,7 +187,7 @@ func (service *taskAuxService) CreateTemplate(req api.TaskTemplateRequest) (any,
 	return template, nil
 }
 
-func (service *taskAuxService) UpdateTemplate(id int64, req api.TaskTemplateRequest, present map[string]struct{}) (any, error) {
+func (service *taskAuxService) UpdateTemplate(id string, req api.TaskTemplateRequest, present map[string]struct{}) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -226,7 +225,7 @@ func (service *taskAuxService) UpdateTemplate(id int64, req api.TaskTemplateRequ
 	return template, nil
 }
 
-func (service *taskAuxService) DeleteTemplate(id int64) error {
+func (service *taskAuxService) DeleteTemplate(id string) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
@@ -249,7 +248,7 @@ func (service *taskAuxService) ListArchives(query string, state string, page int
 	return result, nil
 }
 
-func (service *taskAuxService) GetArchive(id int64) (any, error) {
+func (service *taskAuxService) GetArchive(id string) (any, error) {
 	item, err := service.server.m.pg.GetTaskArchive(id)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
@@ -265,8 +264,7 @@ func (service *taskAuxService) QueueArchive(rawTaskID string) (any, error) {
 	if !ok {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid task id"}
 	}
-	numeric, _ := strconv.ParseInt(id, 10, 64)
-	item, err := service.server.m.pg.QueueTaskArchive(numeric)
+	item, err := service.server.m.pg.QueueTaskArchive(id)
 	if err != nil {
 		return nil, translateTaskArchiveErr(err)
 	}
@@ -293,8 +291,7 @@ func (service *taskAuxService) QueueArchivesBatch(taskIDs []string) (any, error)
 	}
 	ids = service.server.orderLiveTaskArchiveBatch(ids)
 	for _, id := range ids {
-		numeric, _ := strconv.ParseInt(id, 10, 64)
-		archive, err := service.server.m.pg.QueueTaskArchive(numeric)
+		archive, err := service.server.m.pg.QueueTaskArchive(id)
 		item := archiveBatchItem{ID: id, OK: err == nil, Queued: err == nil}
 		if err != nil {
 			item.Error = err.Error()
@@ -307,7 +304,7 @@ func (service *taskAuxService) QueueArchivesBatch(taskIDs []string) (any, error)
 	return items, nil
 }
 
-func (service *taskAuxService) QueueArchiveRestore(id int64) (any, error) {
+func (service *taskAuxService) QueueArchiveRestore(id string) (any, error) {
 	item, err := service.server.m.pg.QueueTaskArchiveRestore(id)
 	if err != nil {
 		return nil, translateTaskArchiveErr(err)
@@ -316,11 +313,11 @@ func (service *taskAuxService) QueueArchiveRestore(id int64) (any, error) {
 	return item, nil
 }
 
-func (service *taskAuxService) QueueArchiveRestoreBatch(archiveIDs []int64) (any, error) {
+func (service *taskAuxService) QueueArchiveRestoreBatch(archiveIDs []string) (any, error) {
 	return service.queueArchiveActionBatch(archiveIDs, "restore")
 }
 
-func (service *taskAuxService) QueueArchiveDelete(id int64) (any, error) {
+func (service *taskAuxService) QueueArchiveDelete(id string) (any, error) {
 	item, err := service.server.m.pg.QueueTaskArchiveDelete(id)
 	if err != nil {
 		return nil, translateTaskArchiveErr(err)
@@ -329,11 +326,11 @@ func (service *taskAuxService) QueueArchiveDelete(id int64) (any, error) {
 	return item, nil
 }
 
-func (service *taskAuxService) QueueArchiveDeleteBatch(archiveIDs []int64) (any, error) {
+func (service *taskAuxService) QueueArchiveDeleteBatch(archiveIDs []string) (any, error) {
 	return service.queueArchiveActionBatch(archiveIDs, "delete")
 }
 
-func (service *taskAuxService) queueArchiveActionBatch(archiveIDs []int64, action string) (any, error) {
+func (service *taskAuxService) queueArchiveActionBatch(archiveIDs []string, action string) (any, error) {
 	ids, err := normalizeArchiveIDs(archiveIDs)
 	if err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
@@ -347,7 +344,7 @@ func (service *taskAuxService) queueArchiveActionBatch(archiveIDs []int64, actio
 		} else {
 			archive, err = service.server.m.pg.QueueTaskArchiveDelete(id)
 		}
-		item := archiveBatchItem{ID: strconv.FormatInt(id, 10), Archive: id, OK: err == nil, Queued: err == nil}
+		item := archiveBatchItem{ID: id, Archive: id, OK: err == nil, Queued: err == nil}
 		if err != nil {
 			item.Error = err.Error()
 		} else if archive != nil {
@@ -365,7 +362,7 @@ func (service *taskAuxService) AttachTaskAssets(rawTaskID string, req api.Attach
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
 	}
 	sourceSummary := strings.TrimSpace(req.SourceSummary)
-	taskID, _ := parseTaskID(task.ID)
+	taskID := task.ID
 	if req.Scope != nil && len(req.AssetIDs) > 0 {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "scope and asset_ids cannot be submitted together"}
 	}
@@ -385,12 +382,12 @@ func (service *taskAuxService) AttachTaskAssets(rawTaskID string, req api.Attach
 	return mutation, nil
 }
 
-func (service *taskAuxService) DetachTaskAsset(rawTaskID string, assetID int64) error {
+func (service *taskAuxService) DetachTaskAsset(rawTaskID string, assetID string) error {
 	task, ok := service.server.m.Task(rawTaskID)
 	if !ok {
 		return &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
 	}
-	taskID, _ := parseTaskID(task.ID)
+	taskID := task.ID
 	detached, err := service.server.m.Assets().DetachAssetFromTask(taskID, assetID)
 	if err != nil {
 		return translateTaskAssetErr(err)
@@ -407,7 +404,7 @@ func (service *taskAuxService) TaskIntentAssets(rawTaskID string) (any, error) {
 	if !ok {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
 	}
-	taskID, _ := parseTaskID(task.ID)
+	taskID := task.ID
 	assets, err := service.server.m.Assets().IntentAssets(taskID)
 	if err != nil {
 		return nil, translateTaskAssetErr(err)

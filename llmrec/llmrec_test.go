@@ -3,9 +3,9 @@ package llmrec
 import (
 	"context"
 	"iter"
-	"os"
 	"testing"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
@@ -83,15 +83,7 @@ func (meteredStreamProvider) Stream(context.Context, llm.CompletionRequest) iter
 }
 
 func TestSideUsageRecordedOnceOnConsumerCancellation(t *testing.T) {
-	dsn := os.Getenv("IMTREX_PG_DSN")
-	if dsn == "" {
-		t.Skip("requires isolated IMTREX_PG_DSN")
-	}
-	pg, err := db.Open(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer pg.Close()
+	pg := db.OpenTest(t)
 	for _, early := range []bool{false, true} {
 		profile := "btw-metering-" + uuid.NewString()
 		ctx, cancel := context.WithCancel(transcript.WithSessionID(t.Context(), "exp0-btw-test"))
@@ -108,9 +100,8 @@ func TestSideUsageRecordedOnceOnConsumerCancellation(t *testing.T) {
 		cancel()
 		var count, input, output int
 		var worker, status string
-		err = pg.QueryRow(`SELECT count(*),max(input_tokens),max(output_tokens),max(worker),max(status)
-FROM llm_usage WHERE profile_name=$1`, profile).Scan(&count, &input, &output, &worker, &status)
-		_, _ = pg.Exec(`DELETE FROM llm_usage WHERE profile_name=$1`, profile)
+		err := pg.NonconcurrentDB().NewQuery(`SELECT count(*), COALESCE(MAX(input_tokens), 0), COALESCE(MAX(output_tokens), 0), COALESCE(MAX(worker), ''), COALESCE(MAX(status), '')
+FROM llm_usage WHERE profile_name={:profile}`).Bind(dbx.Params{"profile": profile}).Row(&count, &input, &output, &worker, &status)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -20,7 +20,6 @@ func (failingFindingRecorder) Record(context.Context, db.RecordFindingInput, []d
 
 func TestReportFindingOptionalTrafficWithoutCapture(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 	task, err := d.CreateTask("TCP evidence", "fixture", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -30,7 +29,7 @@ func TestReportFindingOptionalTrafficWithoutCapture(t *testing.T) {
 	ts.ts, ts.taskID = d.Exploration(task.ExplorationID), task.ID
 	ts.SetFindingRecorder(evidence.New(d, nil, t.TempDir()))
 	notices := 0
-	ts.notifyFinding = func(int64, string) { notices++ }
+	ts.notifyFinding = func(string, string) { notices++ }
 	for _, refs := range []string{"", `,"traffic_refs":[]`, `,"traffic_refs":null`} {
 		res, err := ts.addFinding().Call(t.Context(), json.RawMessage(`{"vulnclass":"TCP","severity":"low","summary":"verified TCP fixture","evidence":"command output proves the finding"`+refs+`}`), nil)
 		if err != nil || !strings.HasPrefix(res.Flatten(), "finding recorded: ") {
@@ -55,7 +54,6 @@ func TestReportFindingAtomicContract(t *testing.T) {
 	FindingTrafficBindingEnabled = func() bool { return true }
 	t.Cleanup(func() { FindingTrafficBindingEnabled = old })
 	d := testDB(t)
-	defer d.Close()
 	task, err := d.CreateTask("report contract", "fixture", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +64,7 @@ func TestReportFindingAtomicContract(t *testing.T) {
 	ts.taskID = task.ID
 	ts.worker = "fixture"
 	notices := 0
-	ts.notifyFinding = func(int64, string) { notices++ }
+	ts.notifyFinding = func(string, string) { notices++ }
 	call := func(body string) string {
 		t.Helper()
 		res, err := ts.addFinding().Call(t.Context(), json.RawMessage(body), nil)
@@ -92,7 +90,7 @@ func TestReportFindingAtomicContract(t *testing.T) {
 	if err = json.Unmarshal([]byte(lines[1]), &out); err != nil {
 		t.Fatal(err)
 	}
-	if lines[0] != fmt.Sprintf("finding recorded: %d", out.NodeID) || out.FindingID <= 0 || notices != 1 {
+	if lines[0] != fmt.Sprintf("finding recorded: %s", out.NodeID) || out.FindingID == "" || notices != 1 {
 		t.Fatal(got)
 	}
 	f, err := d.GetFinding(out.FindingID)

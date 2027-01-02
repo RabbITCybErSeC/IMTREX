@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -30,40 +29,40 @@ type TaskService interface {
 	SetActiveTask(id string) error
 	TaskCoverage(id string) (any, error)
 	TaskCoverageGraph(id string) (any, error)
-	TaskAssetRefs(id string, assetID int64) (intents any, facts any, findings any, err error)
+	TaskAssetRefs(id string, assetID string) (intents any, facts any, findings any, err error)
 
-	ControlIntent(ctx context.Context, id string, intentID int64, req IntentControlRequest) (any, error)
-	SendWorkerMessage(id string, intentID int64, req WorkerMessageRequest) (any, error)
-	RerunIntent(id string, intentID int64) (any, error)
+	ControlIntent(ctx context.Context, id string, intentID string, req IntentControlRequest) (any, error)
+	SendWorkerMessage(id string, intentID string, req WorkerMessageRequest) (any, error)
+	RerunIntent(id string, intentID string) (any, error)
 	RerunBlockedIntents(id string) (any, error)
 
 	ListTaskScope(id string) (any, error)
 	AddTaskScope(id string, req TaskScopeRequest) (any, error)
-	DeleteTaskScope(id string, scopeID int64) error
+	DeleteTaskScope(id string, scopeID string) error
 
 	CheckTaskExists(id string) error
 	ListGoals(id string) (any, error)
 	AddGoal(id string, req GoalRequest) (any, error)
-	EditGoal(id string, goalID int64, req GoalRequest) (any, error)
-	DeleteGoal(id string, goalID int64) error
+	EditGoal(id string, goalID string, req GoalRequest) (any, error)
+	DeleteGoal(id string, goalID string) error
 
 	ListConstraints(id string) (any, error)
 	AddConstraint(id string, req ConstraintRequest) (any, error)
-	EditConstraint(id string, constraintID int64, req ConstraintRequest) (any, error)
-	DeleteConstraint(id string, constraintID int64) error
+	EditConstraint(id string, constraintID string, req ConstraintRequest) (any, error)
+	DeleteConstraint(id string, constraintID string) error
 }
 
 // CreateTaskRequest carries options for creating and launching a task.
 type CreateTaskRequest struct {
 	Name                 string                   `json:"name,omitempty"`
-	CategoryID           *int64                   `json:"category_id,omitempty"`
+	CategoryID           *string                  `json:"category_id,omitempty"`
 	Description          string                   `json:"description"`
 	Goal                 string                   `json:"goal"`
-	LLMProfileID         *int64                   `json:"llm_profile_id,omitempty"`
-	LLMProfileIDs        []int64                  `json:"llm_profile_ids,omitempty"`
+	LLMProfileID         *string                  `json:"llm_profile_id,omitempty"`
+	LLMProfileIDs        []string                 `json:"llm_profile_ids,omitempty"`
 	LLMRotate            bool                     `json:"llm_rotate,omitempty"`
 	SourceTaskIDs        []string                 `json:"source_task_ids,omitempty"`
-	CompanyIDs           []int64                  `json:"company_ids,omitempty"`
+	CompanyIDs           []string                 `json:"company_ids,omitempty"`
 	TimeoutSeconds       int                      `json:"timeout_seconds"`
 	PlanHeartbeatSeconds int                      `json:"plan_heartbeat_seconds"`
 	SeedFirstIntent      *bool                    `json:"seed_first_intent,omitempty"`
@@ -112,7 +111,7 @@ func requestActor(ginCtx *gin.Context) (string, string) {
 	}
 	clientIP := ""
 	if ginCtx != nil && ginCtx.Request != nil {
-		clientIP = remoteClientIP(ginCtx.Request)
+		clientIP = RemoteClientIP(ginCtx.Request)
 	}
 	return username, clientIP
 }
@@ -143,9 +142,9 @@ type BatchTaskControlRequest struct {
 
 // UpdateTaskLLMProfilesRequest updates a task's ordered LLM profile chain.
 type UpdateTaskLLMProfilesRequest struct {
-	LLMProfileIDs      []int64 `json:"llm_profile_ids"`
-	ActiveLLMProfileID *int64  `json:"active_llm_profile_id"`
-	LLMRotate          *bool   `json:"llm_rotate,omitempty"`
+	LLMProfileIDs      []string `json:"llm_profile_ids"`
+	ActiveLLMProfileID *string  `json:"active_llm_profile_id"`
+	LLMRotate          *bool    `json:"llm_rotate,omitempty"`
 }
 
 // IntentControlRequest pauses, resumes, or cancels one worker intent.
@@ -171,11 +170,11 @@ type TaskScopeRequest struct {
 // TaskScopeApproveRequest promotes selected pending scope IDs, or every pending row
 // when ApproveAll is true, to operator-approved.
 type TaskScopeApproveRequest struct {
-	ScopeIDs   []int64 `json:"scope_ids,omitempty"`
-	ScopeID    int64   `json:"scope_id,omitempty"`
-	IDs        []int64 `json:"ids,omitempty"`
-	ID         int64   `json:"id,omitempty"`
-	ApproveAll bool    `json:"approve_all,omitempty"`
+	ScopeIDs   []string `json:"scope_ids,omitempty"`
+	ScopeID    string   `json:"scope_id,omitempty"`
+	IDs        []string `json:"ids,omitempty"`
+	ID         string   `json:"id,omitempty"`
+	ApproveAll bool     `json:"approve_all,omitempty"`
 }
 
 // TaskScopeApprovalService extends TaskService with operator scope approval so
@@ -206,12 +205,12 @@ type ConstraintRequest struct {
 type TaskCredentialService interface {
 	ListTaskCredentials(id string, reveal bool) (any, error)
 	AddTaskCredential(id string, req TaskCredentialRequest) (any, error)
-	DeleteTaskCredential(id string, credentialID int64) error
+	DeleteTaskCredential(id string, credentialID string) error
 }
 
 // TaskCompanyFilterService extends TaskService with server-side company filtering.
 type TaskCompanyFilterService interface {
-	ListTasksForCompany(companyID int64) (any, string, error)
+	ListTasksForCompany(companyID string) (any, string, error)
 }
 
 // TaskCredentialRequest creates a credential row in a task's vault.
@@ -264,15 +263,6 @@ func (handler *TaskHandler) RegisterRoutes(engine *gin.Engine) {
 	engine.PATCH("/api/tasks/:id/goals/:gid", handler.editGoal)
 	engine.DELETE("/api/tasks/:id/goals/:gid", handler.deleteGoal)
 
-	engine.GET("/api/tasks/:id/constraints", handler.listConstraints)
-	engine.POST("/api/tasks/:id/constraints", handler.addConstraint)
-	engine.PATCH("/api/tasks/:id/constraints/:cid", handler.editConstraint)
-	engine.DELETE("/api/tasks/:id/constraints/:cid", handler.deleteConstraint)
-
-	engine.GET("/api/tasks/:id/credentials", handler.listTaskCredentials)
-	engine.POST("/api/tasks/:id/credentials", handler.addTaskCredential)
-	engine.DELETE("/api/tasks/:id/credentials", handler.deleteTaskCredentialFromRequest)
-	engine.DELETE("/api/tasks/:id/credentials/:cid", handler.deleteTaskCredential)
 }
 
 func (handler *TaskHandler) listTasks(ginCtx *gin.Context) {
@@ -433,8 +423,8 @@ func (handler *TaskHandler) taskEgress(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) taskAssetRefs(ginCtx *gin.Context) {
-	assetID, err := strconv.ParseInt(ginCtx.Query("asset_id"), 10, 64)
-	if err != nil || assetID <= 0 {
+	assetID := strings.TrimSpace(ginCtx.Query("asset_id"))
+	if assetID == "" {
 		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "asset_id is required"})
 		return
 	}
@@ -451,7 +441,7 @@ func (handler *TaskHandler) taskAssetRefs(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) controlIntent(ginCtx *gin.Context) {
-	intentID, ok := parsePositivePathInt64(ginCtx, "iid", "bad intent id")
+	intentID, ok := parsePathID(ginCtx, "iid", "bad intent id")
 	if !ok {
 		return
 	}
@@ -469,7 +459,7 @@ func (handler *TaskHandler) controlIntent(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) sendWorkerMessage(ginCtx *gin.Context) {
-	intentID, ok := parsePositivePathInt64(ginCtx, "iid", "bad intent id")
+	intentID, ok := parsePathID(ginCtx, "iid", "bad intent id")
 	if !ok {
 		return
 	}
@@ -487,7 +477,7 @@ func (handler *TaskHandler) sendWorkerMessage(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) rerunIntent(ginCtx *gin.Context) {
-	intentID, ok := parsePositivePathInt64(ginCtx, "iid", "bad intent id")
+	intentID, ok := parsePathID(ginCtx, "iid", "bad intent id")
 	if !ok {
 		return
 	}
@@ -551,7 +541,7 @@ func (handler *TaskHandler) approveTaskScope(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) deleteTaskScope(ginCtx *gin.Context) {
-	scopeID, ok := parsePositivePathInt64(ginCtx, "sid", "invalid scope id")
+	scopeID, ok := parsePathID(ginCtx, "sid", "invalid scope id")
 	if !ok {
 		return
 	}
@@ -596,7 +586,7 @@ func (handler *TaskHandler) editGoal(ginCtx *gin.Context) {
 		WriteError(ginCtx, err)
 		return
 	}
-	goalID, ok := parsePositivePathInt64(ginCtx, "gid", "bad goal id")
+	goalID, ok := parsePathID(ginCtx, "gid", "bad goal id")
 	if !ok {
 		return
 	}
@@ -614,7 +604,7 @@ func (handler *TaskHandler) editGoal(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) deleteGoal(ginCtx *gin.Context) {
-	goalID, ok := parsePositivePathInt64(ginCtx, "gid", "bad goal id")
+	goalID, ok := parsePathID(ginCtx, "gid", "bad goal id")
 	if !ok {
 		return
 	}
@@ -659,7 +649,7 @@ func (handler *TaskHandler) editConstraint(ginCtx *gin.Context) {
 		WriteError(ginCtx, err)
 		return
 	}
-	constraintID, ok := parsePositivePathInt64(ginCtx, "cid", "bad constraint id")
+	constraintID, ok := parsePathID(ginCtx, "cid", "bad constraint id")
 	if !ok {
 		return
 	}
@@ -677,7 +667,7 @@ func (handler *TaskHandler) editConstraint(ginCtx *gin.Context) {
 }
 
 func (handler *TaskHandler) deleteConstraint(ginCtx *gin.Context) {
-	constraintID, ok := parsePositivePathInt64(ginCtx, "cid", "bad constraint id")
+	constraintID, ok := parsePathID(ginCtx, "cid", "bad constraint id")
 	if !ok {
 		return
 	}
@@ -729,7 +719,7 @@ func (handler *TaskHandler) deleteTaskCredential(ginCtx *gin.Context) {
 		WriteError(ginCtx, &ServiceError{Kind: ErrUnavailable, Message: "task credentials are unavailable"})
 		return
 	}
-	credentialID, ok := parsePositivePathInt64(ginCtx, "cid", "bad credential id")
+	credentialID, ok := parsePathID(ginCtx, "cid", "bad credential id")
 	if !ok {
 		return
 	}
@@ -747,25 +737,24 @@ func (handler *TaskHandler) deleteTaskCredentialFromRequest(ginCtx *gin.Context)
 		return
 	}
 	var req struct {
-		ID           int64 `json:"id"`
-		CredentialID int64 `json:"credential_id"`
+		ID           string `json:"id"`
+		CredentialID string `json:"credential_id"`
 	}
 	if err := BindJSON(ginCtx, maxTaskCredentialBytes, &req, AllowEmptyBody()); err != nil {
 		WriteError(ginCtx, err)
 		return
 	}
-	credentialID := req.CredentialID
-	if credentialID == 0 {
-		credentialID = req.ID
+	credentialID := strings.TrimSpace(req.CredentialID)
+	if credentialID == "" {
+		credentialID = strings.TrimSpace(req.ID)
 	}
-	if credentialID == 0 {
-		if parsed, err := strconv.ParseInt(ginCtx.Query("credential_id"), 10, 64); err == nil {
-			credentialID = parsed
-		} else if parsed, err := strconv.ParseInt(ginCtx.Query("id"), 10, 64); err == nil {
-			credentialID = parsed
-		}
+	if credentialID == "" {
+		credentialID = strings.TrimSpace(ginCtx.Query("credential_id"))
 	}
-	if credentialID <= 0 {
+	if credentialID == "" {
+		credentialID = strings.TrimSpace(ginCtx.Query("id"))
+	}
+	if credentialID == "" {
 		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "bad credential id"})
 		return
 	}

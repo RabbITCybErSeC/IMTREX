@@ -1,132 +1,113 @@
 #!/usr/bin/env bash
-# =============================================================================
-# IMTREX admin password reset script
+# Reset an IMTREX user password through the imtrex CLI (live via admin socket, or offline).
 #
-# The login username is always IMTREX; the password is stored as a bcrypt hash on the break-glass
-# users row (and mirrored to settings.auth.password_hash for pre-users compatibility). This script
-# connects to the database, generates the bcrypt hash in-database with pgcrypto, updates the user,
-# bumps password_version, and revokes every active session in one transaction.
+# Usage: reset-password.sh [--local | --docker] [--bin PATH] [--username NAME] [-y]
 #
-# Two deployment modes:
-#   local  (default) -- connect to the database with psql on the host. Connection details are
-#                    resolved in this order: command-line flags > --dsn/$IMTREX_PG_DSN > database.* in config.json
-#   docker        -- run psql inside the postgres container via `docker compose exec` (or
-#                    `docker exec`); compose does not expose 5432 to the host by default, hence in-container.
+# Options:
+#   --local          Run the local imtrex binary (default: $IMTREX_BIN or <repo>/imtrex)
+#   --docker         Run the imtrex compose service (exec when running, one-off when stopped)
+#   --bin PATH       Local imtrex binary path
+#   --username NAME  User to reset (default: the sole break-glass user)
+#   -y, --yes        Skip the interactive confirmation prompt
 #
-# Examples:
-#   ./reset-password.sh                          # local, reads config.json/environment, prompts for the new password
-#   ./reset-password.sh -p 'NewPass!'            # local, new password given directly
-#   ./reset-password.sh --dsn postgres://u:p@h:5432/imtrex
-#   ./reset-password.sh -H 127.0.0.1 -P 5433 -U imtrex -W pass -d imtrex
-#   ./reset-password.sh -m docker                # docker deployment (reads POSTGRES_* from .env)
-#   ./reset-password.sh -m docker -c pg-container-name --exec docker
-#
-# Security: the new password is passed in via an environment variable + psql \getenv (so it never
-# enters the process argv) and escaped automatically with :'var' (preventing SQL injection); the
-# database password is passed via PGPASSWORD, likewise never in argv.
-# =============================================================================
+# Security: the new password is read from IMTREX_NEW_PASSWORD, stdin, or a silent prompt and
+# passed to imtrex reset-password only through stdin/env, never in process argv.
 set -euo pipefail
 
-MODE=""            # local | docker (empty = auto-detect)
-DSN=""
-HOST="" PORT="" USER="" DBPASS="" DBNAME="" SSLMODE=""
-CONFIG=""
-CONTAINER=""       # postgres service/container name for docker mode (default: postgres)
-EXEC_KIND=""       # compose | docker (which exec to use in docker mode; empty = auto)
-NEWPASS=""
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+MODE="auto"
+BIN="${IMTREX_BIN:-$ROOT/imtrex}"
+USERNAME=""
 ASSUME_YES=0
+NEWPASS="${IMTREX_NEW_PASSWORD:-}"
 
 die() { echo "error: $*" >&2; exit 1; }
-info() { echo "- $*" >&2; }
+usage() {
+  cat <<'EOF'
+Usage: reset-password.sh [--local | --docker] [--bin PATH] [--username NAME] [-y]
 
-usage() { sed -n '2,40p' "$0" | sed 's/^# \{0,1\}//'; exit 0; }
+Options:
+  --local          Run the local imtrex binary (default: $IMTREX_BIN or <repo>/imtrex)
+  --docker         Run the imtrex compose service (exec when running, one-off when stopped)
+  --bin PATH       Local imtrex binary path
+  --username NAME  User to reset (default: the sole break-glass user)
+  -y, --yes        Skip the interactive confirmation prompt
+EOF
+}
 
-# ---- argument parsing -----------------------------------------------------
-while [[ $# -gt 0 ]]; do
+while [ "$#" -gt 0 ]; do
   case "$1" in
-    -m|--mode)        MODE="${2:-}"; shift 2 ;;
-    --dsn)            DSN="${2:-}"; shift 2 ;;
-    -H|--host)        HOST="${2:-}"; shift 2 ;;
-    -P|--port)        PORT="${2:-}"; shift 2 ;;
-    -U|--user)        USER="${2:-}"; shift 2 ;;
-    -W|--db-password) DBPASS="${2:-}"; shift 2 ;;
-    -d|--dbname)      DBNAME="${2:-}"; shift 2 ;;
-    --sslmode)        SSLMODE="${2:-}"; shift 2 ;;
-    --config)         CONFIG="${2:-}"; shift 2 ;;
-    -c|--container)   CONTAINER="${2:-}"; shift 2 ;;
-    --exec)           EXEC_KIND="${2:-}"; shift 2 ;;
-    -p|--new-password) NEWPASS="${2:-}"; shift 2 ;;
-    -y|--yes)         ASSUME_YES=1; shift ;;
-    -h|--help)        usage ;;
-    *) die "unknown argument: $1 (-h for usage)" ;;
+    --local)
+      MODE="local"
+      shift
+      ;;
+    --docker)
+      MODE="docker"
+      shift
+      ;;
+    --bin)
+      [ "$#" -ge 2 ] || die "--bin requires a path"
+      BIN="$2"
+      shift 2
+      ;;
+    --bin=*)
+      BIN="${1#*=}"
+      shift
+      ;;
+    --username)
+      [ "$#" -ge 2 ] || die "--username requires a value"
+      USERNAME="$2"
+      shift 2
+      ;;
+    --username=*)
+      USERNAME="${1#*=}"
+      shift
+      ;;
+    -y|--yes)
+      ASSUME_YES=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown argument: $1 (try --help)"
+      ;;
   esac
 done
 
-# ---- read database.* from config.json (local mode only, and only when no connection was given) ----
-# Prefer python3 for parsing (robust); fall back to grep when python3 is missing (config.json uses plain fields).
-read_config_json() {
-  local path="$1"
-  [[ -f "$path" ]] || return 1
-  if command -v python3 >/dev/null 2>&1; then
-    python3 - "$path" <<'PY'
-import json, sys
-try:
-    d = json.load(open(sys.argv[1])).get("database", {})
-except Exception:
-    sys.exit(1)
-# Either a dsn can be given directly, or the individual fields
-if d.get("dsn"):
-    print("DSN\t" + d["dsn"]); sys.exit(0)
-for k in ("host","port","user","password","dbname","sslmode"):
-    if d.get(k) is not None:
-        print(k.upper() + "\t" + str(d[k]))
-PY
-  else
-    # Minimal fallback: grep key by key (values are strings or numbers)
-    local k
-    for k in host port user password dbname sslmode; do
-      local v
-      v=$(grep -oE "\"$k\"[[:space:]]*:[[:space:]]*(\"[^\"]*\"|[0-9]+)" "$path" 2>/dev/null \
-            | head -1 | sed -E "s/.*:[[:space:]]*//; s/^\"//; s/\"$//") || true
-      [[ -n "$v" ]] && echo -e "${k^^}\t$v"
-    done
-  fi
-}
-
-apply_config_fields() {
-  local line key val
-  while IFS=$'\t' read -r key val; do
-    [[ -z "$key" ]] && continue
-    case "$key" in
-      DSN)      [[ -z "$DSN" ]] && DSN="$val" ;;
-      HOST)     [[ -z "$HOST" ]] && HOST="$val" ;;
-      PORT)     [[ -z "$PORT" ]] && PORT="$val" ;;
-      USER)     [[ -z "$USER" ]] && USER="$val" ;;
-      PASSWORD) [[ -z "$DBPASS" ]] && DBPASS="$val" ;;
-      DBNAME)   [[ -z "$DBNAME" ]] && DBNAME="$val" ;;
-      SSLMODE)  [[ -z "$SSLMODE" ]] && SSLMODE="$val" ;;
-    esac
-  done
-}
-
-# ---- auto-detect the mode -------------------------------------------------
-if [[ -z "$MODE" ]]; then
-  if [[ -n "$DSN$HOST$USER$DBNAME" || -n "${IMTREX_PG_DSN:-}" || -f "${CONFIG:-config.json}" ]]; then
+if [ "$MODE" = "auto" ]; then
+  if [ -x "$BIN" ]; then
     MODE="local"
-  elif command -v docker >/dev/null 2>&1 && [[ -f docker-compose.yml ]]; then
+  elif command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     MODE="docker"
   else
-    MODE="local"
+    die "imtrex binary not found at $BIN and docker compose is unavailable"
   fi
 fi
-info "Deployment mode: $MODE"
 
-# ---- collect the new password ---------------------------------------------
+case "$MODE" in
+  local)
+    [ -x "$BIN" ] || die "imtrex binary not found or not executable: $BIN"
+    ;;
+  docker)
+    command -v docker >/dev/null 2>&1 || die "docker not found"
+    docker compose version >/dev/null 2>&1 || die "docker compose not found"
+    ;;
+  *)
+    die "invalid mode: $MODE"
+    ;;
+esac
+
 if [[ -z "$NEWPASS" ]]; then
-  read -r -s -p "Enter the new password (the username is always IMTREX): " NEWPASS; echo >&2
-  [[ -n "$NEWPASS" ]] || die "the password must not be empty"
-  read -r -s -p "Enter it again to confirm: " NEWPASS2; echo >&2
-  [[ "$NEWPASS" == "$NEWPASS2" ]] || die "the two entries do not match"
+  if [[ -t 0 ]]; then
+    read -r -s -p "Enter the new password (12-72 bytes): " NEWPASS; echo >&2
+    read -r -s -p "Enter it again to confirm: " confirm_password; echo >&2
+    [[ "$NEWPASS" == "$confirm_password" ]] || die "the two entries do not match"
+  else
+    IFS= read -r NEWPASS || true
+  fi
 fi
 [[ -n "$NEWPASS" ]] || die "the password must not be empty"
 char_count=${#NEWPASS}
@@ -134,135 +115,38 @@ byte_count=$(LC_ALL=C; printf '%s' "$NEWPASS" | wc -c | tr -d ' ')
 [[ "$char_count" -ge 12 ]] || die "the password must be at least 12 characters"
 [[ "$byte_count" -le 72 ]] || die "the password cannot exceed 72 bytes"
 
-# Hand the password to psql through an environment variable (read with \getenv, never in argv/ps)
-export IMTREX_RESET_NEWPASS="$NEWPASS"
+target="the sole break-glass user"
+if [[ -n "$USERNAME" ]]; then
+  target="user $USERNAME"
+fi
+if [[ "$ASSUME_YES" -ne 1 && -t 0 ]]; then
+  read -r -p "Reset the password for $target? [y/N] " answer
+  [[ "$answer" == "y" || "$answer" == "Y" ]] || die "cancelled"
+fi
 
-# Generate the bcrypt hash in-database and apply the reset. CREATE EXTENSION is idempotent; the hash
-# and session revocation commit together so a failure leaves the account untouched.
-SQL=$(cat <<'SQL'
-\set ON_ERROR_STOP on
-\getenv newpw IMTREX_RESET_NEWPASS
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
-BEGIN;
-INSERT INTO settings(key, value)
-VALUES ('auth.password_hash', crypt(:'newpw', gen_salt('bf', 10)))
-ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
-DO $do$
-DECLARE
-    admin_id BIGINT;
-    new_version BIGINT;
-BEGIN
-    IF to_regclass('users') IS NOT NULL THEN
-        UPDATE users
-           SET password_hash = (SELECT value FROM settings WHERE key = 'auth.password_hash'),
-               password_version = password_version + 1
-         WHERE LOWER(username) = LOWER('IMTREX')
-        RETURNING id, password_version INTO admin_id, new_version;
-        IF admin_id IS NOT NULL THEN
-            UPDATE user_sessions
-               SET revoked_at = now()
-             WHERE user_id = admin_id AND revoked_at IS NULL;
-            INSERT INTO settings(key, value)
-            VALUES ('auth.token_version', (new_version - 1)::text)
-            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now();
-        END IF;
-    END IF;
-    IF admin_id IS NULL THEN
-        INSERT INTO settings(key, value) VALUES ('auth.token_version', '1')
-        ON CONFLICT (key) DO UPDATE
-        SET value = (COALESCE(NULLIF(BTRIM(settings.value), ''), '0')::bigint + 1)::text,
-            updated_at = now();
-    END IF;
-END
-$do$;
-COMMIT;
-SQL
-)
+reset_args=(reset-password)
+if [[ -n "$USERNAME" ]]; then
+  reset_args+=(--username "$USERNAME")
+fi
 
-# ---- run ------------------------------------------------------------------
-if [[ "$MODE" == "local" ]]; then
-  # Connection precedence: command line > --dsn/$IMTREX_PG_DSN > config.json
-  if [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]]; then
-    [[ -n "${IMTREX_PG_DSN:-}" ]] && DSN="$IMTREX_PG_DSN"
-  fi
-  if [[ -z "$DSN" && -z "$HOST$USER$DBNAME" ]]; then
-    cfg="${CONFIG:-config.json}"
-    if [[ -f "$cfg" ]]; then
-      info "Reading the database configuration from $cfg"
-      apply_config_fields < <(read_config_json "$cfg")
-    fi
-  fi
+imtrex_container_running() {
+  local services
+  services="$(cd "$ROOT" && docker compose ps --status running --services 2>/dev/null || true)"
+  case $'\n'"$services"$'\n' in
+    *$'\nimtrex\n'*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
 
-  command -v psql >/dev/null 2>&1 || die "psql not found on this machine (install postgresql-client, or use -m docker)"
-
-  declare -a PSQL_ARGS=()
-  if [[ -n "$DSN" ]]; then
-    PSQL_ARGS=("$DSN")
-    target="$DSN"
-  else
-    [[ -n "$USER"   ]] || die "missing database user (-U) or a valid config.json/DSN"
-    [[ -n "$DBNAME" ]] || die "missing database name (-d) or a valid config.json/DSN"
-    HOST="${HOST:-127.0.0.1}"; PORT="${PORT:-5432}"; SSLMODE="${SSLMODE:-disable}"
-    PSQL_ARGS=(-h "$HOST" -p "$PORT" -U "$USER" -d "$DBNAME")
-    [[ -n "$SSLMODE" ]] && export PGSSLMODE="$SSLMODE"
-    [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
-    target="$USER@$HOST:$PORT/$DBNAME"
-  fi
-
-  info "Target database: $target"
-  if [[ "$ASSUME_YES" -ne 1 ]]; then
-    read -r -p "Reset the IMTREX password in this database? [y/N] " ans
-    [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelled"
-  fi
-
-  if ! printf '%s\n' "$SQL" | psql "${PSQL_ARGS[@]}" -v ON_ERROR_STOP=1 -q >/dev/null; then
-    die "write failed. If the error mentions pgcrypto permissions or a missing extension, use a role that may create extensions, or run CREATE EXTENSION pgcrypto manually first."
-  fi
-
+if [ "$MODE" = "local" ]; then
+  printf '%s' "$NEWPASS" | "$BIN" "${reset_args[@]}"
 else
-  # ---- docker ----
-  command -v docker >/dev/null 2>&1 || die "docker not found"
-  CONTAINER="${CONTAINER:-postgres}"
-
-  # Choose the exec method: prefer docker compose exec (service name), otherwise docker exec (container name)
-  if [[ -z "$EXEC_KIND" ]]; then
-    if docker compose version >/dev/null 2>&1 && [[ -f docker-compose.yml ]]; then
-      EXEC_KIND="compose"
-    else
-      EXEC_KIND="docker"
-    fi
-  fi
-
-  # psql credentials inside the container: command line first, then POSTGRES_* from .env, then the compose default (imtrex)
-  if [[ -f .env ]]; then
-    # shellcheck disable=SC1091
-    set -a; . ./.env; set +a
-  fi
-  DUSER="${USER:-${POSTGRES_USER:-imtrex}}"
-  DNAME="${DBNAME:-${POSTGRES_DB:-imtrex}}"
-  [[ -n "$DBPASS" ]] && export PGPASSWORD="$DBPASS"
-  [[ -z "${PGPASSWORD:-}" && -n "${POSTGRES_PASSWORD:-}" ]] && export PGPASSWORD="$POSTGRES_PASSWORD"
-
-  info "Target: psql -U $DUSER -d $DNAME inside container $CONTAINER (exec=$EXEC_KIND)"
-  if [[ "$ASSUME_YES" -ne 1 ]]; then
-    read -r -p "Reset the IMTREX password in this container's database? [y/N] " ans
-    [[ "$ans" == "y" || "$ans" == "Y" ]] || die "cancelled"
-  fi
-
-  # -e with a name and no value inherits from the current environment, so the password never appears in the docker argv.
-  declare -a EXEC_CMD
-  if [[ "$EXEC_KIND" == "compose" ]]; then
-    EXEC_CMD=(docker compose exec -T -e IMTREX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
-              psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
+  if imtrex_container_running; then
+    printf '%s' "$NEWPASS" | (cd "$ROOT" && docker compose exec -T imtrex /app/imtrex "${reset_args[@]}")
   else
-    EXEC_CMD=(docker exec -i -e IMTREX_RESET_NEWPASS -e PGPASSWORD "$CONTAINER"
-              psql -U "$DUSER" -d "$DNAME" -v ON_ERROR_STOP=1 -q)
-  fi
-
-  if ! printf '%s\n' "$SQL" | "${EXEC_CMD[@]}" >/dev/null; then
-    die "write failed. Check the container name (-c), the database credentials (POSTGRES_* in .env), and that the role has pgcrypto permissions."
+    printf '%s' "$NEWPASS" | (cd "$ROOT" && docker compose run --rm -T --entrypoint /app/imtrex imtrex "${reset_args[@]}")
   fi
 fi
 
-unset IMTREX_RESET_NEWPASS
-echo "OK: the IMTREX admin password has been reset. Log in with the username IMTREX and the new password (no service restart needed)."
+unset NEWPASS
+echo "OK: the password for $target has been reset (existing sessions were revoked; no restart needed)."

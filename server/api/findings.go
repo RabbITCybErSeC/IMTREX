@@ -33,7 +33,7 @@ type FindingFilter struct {
 	AssetScope         string
 	VerificationStatus string
 	ReportState        string
-	CompanyID          int64
+	CompanyID          string
 	CompanyInvalid     bool
 }
 
@@ -83,8 +83,8 @@ type TrafficEvidenceSnapshot struct {
 
 // FindingTrafficBinding associates a finding with a traffic evidence snapshot.
 type FindingTrafficBinding struct {
-	ID         int64                   `json:"id,string"`
-	FindingID  int64                   `json:"finding_id,string"`
+	ID         string                  `json:"id"`
+	FindingID  string                  `json:"finding_id"`
 	SnapshotID string                  `json:"snapshot_id"`
 	Role       string                  `json:"role"`
 	Note       string                  `json:"note"`
@@ -95,7 +95,7 @@ type FindingTrafficBinding struct {
 
 // FindingTraffic is the bounded traffic evidence summary for a finding.
 type FindingTraffic struct {
-	FindingID     int64                   `json:"finding_id,string"`
+	FindingID     string                  `json:"finding_id"`
 	Version       int64                   `json:"version"`
 	ReportVersion int64                   `json:"report_version"`
 	Bindings      []FindingTrafficBinding `json:"bindings"`
@@ -144,7 +144,7 @@ type FindingDTO struct {
 
 // FindingTaskOption is one task entry inside FindingStats.
 type FindingTaskOption struct {
-	ID          int64  `json:"id"`
+	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
 	Count       int    `json:"count"`
@@ -223,12 +223,12 @@ type PatchFindingRequest struct {
 
 // BulkFindingUpdateRequest is the payload for PATCH /api/findings/bulk.
 type BulkFindingUpdateRequest struct {
-	IDs         []int64
+	IDs         []string
 	Status      *string
 	ReportState *string
 }
 
-// UnmarshalJSON accepts finding ids as either JSON numbers or numeric strings.
+// UnmarshalJSON accepts finding ids as JSON strings.
 func (request *BulkFindingUpdateRequest) UnmarshalJSON(data []byte) error {
 	var raw struct {
 		IDs         json.RawMessage `json:"ids"`
@@ -253,7 +253,7 @@ func (request *BulkFindingUpdateRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func parseFindingIDList(raw json.RawMessage) ([]int64, error) {
+func parseFindingIDList(raw json.RawMessage) ([]string, error) {
 	if len(raw) == 0 || string(raw) == "null" {
 		return nil, nil
 	}
@@ -261,22 +261,17 @@ func parseFindingIDList(raw json.RawMessage) ([]int64, error) {
 	if err := json.Unmarshal(raw, &items); err != nil {
 		return nil, fmt.Errorf("ids must be an array of finding ids")
 	}
-	ids := make([]int64, 0, len(items))
+	ids := make([]string, 0, len(items))
 	for _, item := range items {
-		var number int64
-		if err := json.Unmarshal(item, &number); err == nil {
-			ids = append(ids, number)
-			continue
-		}
 		var text string
 		if err := json.Unmarshal(item, &text); err != nil {
-			return nil, fmt.Errorf("each finding id must be a number or numeric string")
+			return nil, fmt.Errorf("each finding id must be a string")
 		}
-		parsed, err := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
-		if err != nil {
+		id := strings.TrimSpace(text)
+		if id == "" {
 			return nil, fmt.Errorf("bad finding id: %s", text)
 		}
-		ids = append(ids, parsed)
+		ids = append(ids, id)
 	}
 	return ids, nil
 }
@@ -301,7 +296,7 @@ type FindingStatsFilterer interface {
 type CompanyQuery struct {
 	Provided bool
 	Valid    bool
-	ID       int64
+	ID       string
 }
 
 func parseCompanyQuery(ginCtx *gin.Context) CompanyQuery {
@@ -321,16 +316,15 @@ func parseCompanyQuery(ginCtx *gin.Context) CompanyQuery {
 	if !provided {
 		return CompanyQuery{}
 	}
-	parsed, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || parsed <= 0 {
+	if raw == "" {
 		return CompanyQuery{Provided: true}
 	}
-	return CompanyQuery{Provided: true, Valid: true, ID: parsed}
+	return CompanyQuery{Provided: true, Valid: true, ID: raw}
 }
 
 // FindingGroup represents one task bucket in GET /api/exploration/findings/groups.
 type FindingGroup struct {
-	TaskID          *int64    `json:"task_id"`
+	TaskID          *string   `json:"task_id"`
 	TaskName        string    `json:"task_name"`
 	TaskDescription string    `json:"task_description"`
 	TaskStatus      string    `json:"task_status"`
@@ -357,8 +351,8 @@ type FindingAssetNode struct {
 	Parent      string    `json:"parent,omitempty"`
 	Kind        string    `json:"kind"`
 	Label       string    `json:"label"`
-	AssetID     int64     `json:"asset_id,omitempty"`
-	CompanyID   int64     `json:"company_id,omitempty"`
+	AssetID     string    `json:"asset_id,omitempty"`
+	CompanyID   string    `json:"company_id,omitempty"`
 	Self        int       `json:"self"`
 	Total       int       `json:"total"`
 	Critical    int       `json:"critical"`
@@ -391,9 +385,9 @@ type DeepenFindingResult struct {
 
 // FindingRetest represents a finding retest record.
 type FindingRetest struct {
-	ID             int64      `json:"id"`
-	FindingID      int64      `json:"finding_id"`
-	ConversationID *int64     `json:"conversation_id"`
+	ID             string     `json:"id"`
+	FindingID      string     `json:"finding_id"`
+	ConversationID *string    `json:"conversation_id"`
 	Status         string     `json:"status"`
 	Verdict        string     `json:"verdict"`
 	Notes          string     `json:"notes"`
@@ -407,9 +401,9 @@ type FindingRetest struct {
 
 // ActiveFindingRetest represents a pending or running finding retest.
 type ActiveFindingRetest struct {
-	ID             int64  `json:"id"`
-	FindingID      int64  `json:"finding_id,string"`
-	ConversationID int64  `json:"conversation_id"`
+	ID             string `json:"id"`
+	FindingID      string `json:"finding_id"`
+	ConversationID string `json:"conversation_id"`
 	Status         string `json:"status"`
 }
 
@@ -473,26 +467,26 @@ type FindingService interface {
 	ListFindings(ctx context.Context, query FindingListQuery) (FindingListResult, error)
 	FindingStats(ctx context.Context) (*FindingStats, error)
 	ExportFindings(ctx context.Context, query FindingExportQuery) (FindingExportResult, error)
-	GetFinding(ctx context.Context, findingID int64, contextTaskID string) (FindingDTO, error)
-	FindingLineage(ctx context.Context, findingID int64) (FindingLineageResult, error)
-	PatchFinding(ctx context.Context, findingID int64, request PatchFindingRequest) (FindingDTO, error)
-	DeleteFinding(ctx context.Context, findingID int64) error
+	GetFinding(ctx context.Context, findingID string, contextTaskID string) (FindingDTO, error)
+	FindingLineage(ctx context.Context, findingID string) (FindingLineageResult, error)
+	PatchFinding(ctx context.Context, findingID string, request PatchFindingRequest) (FindingDTO, error)
+	DeleteFinding(ctx context.Context, findingID string) error
 
 	FindingGroups(ctx context.Context, filter FindingFilter, page, limit int) (FindingGroupsPage, error)
 	FindingAssetTree(ctx context.Context, filter FindingFilter) (*FindingAssetTree, error)
-	DeepenFinding(ctx context.Context, findingID int64, description string) (DeepenFindingResult, error)
+	DeepenFinding(ctx context.Context, findingID string, description string) (DeepenFindingResult, error)
 
 	ListActiveRetests(ctx context.Context) ([]ActiveFindingRetest, error)
-	ListFindingRetests(ctx context.Context, findingID int64) ([]FindingRetest, error)
-	StartFindingRetest(ctx context.Context, findingID int64, notes string) (StartFindingRetestResult, error)
+	ListFindingRetests(ctx context.Context, findingID string) ([]FindingRetest, error)
+	StartFindingRetest(ctx context.Context, findingID string, notes string) (StartFindingRetestResult, error)
 
-	GetFindingTraffic(ctx context.Context, findingID int64, contextTaskID string) (*FindingTraffic, error)
-	BindFindingTraffic(ctx context.Context, findingID int64, contextTaskID string, refs []TrafficRef) (*FindingTraffic, error)
-	UpdateFindingTrafficBinding(ctx context.Context, findingID, bindingID int64, contextTaskID string, version int64, role, note *string, remove bool) (*FindingTraffic, error)
-	ReorderFindingTraffic(ctx context.Context, findingID int64, contextTaskID string, version int64, order []int64) (*FindingTraffic, error)
-	GetFindingTrafficDetail(ctx context.Context, findingID, bindingID int64, contextTaskID string) (FindingTrafficDetail, error)
-	GetFindingTrafficBodyPreview(ctx context.Context, findingID, bindingID int64, contextTaskID, side string, offset, length int64) (EvidencePreview, error)
-	DownloadFindingTrafficBody(ctx context.Context, findingID, bindingID int64, contextTaskID, side string) (FindingTrafficBodyDownload, error)
+	GetFindingTraffic(ctx context.Context, findingID string, contextTaskID string) (*FindingTraffic, error)
+	BindFindingTraffic(ctx context.Context, findingID string, contextTaskID string, refs []TrafficRef) (*FindingTraffic, error)
+	UpdateFindingTrafficBinding(ctx context.Context, findingID, bindingID string, contextTaskID string, version int64, role, note *string, remove bool) (*FindingTraffic, error)
+	ReorderFindingTraffic(ctx context.Context, findingID string, contextTaskID string, version int64, order []string) (*FindingTraffic, error)
+	GetFindingTrafficDetail(ctx context.Context, findingID, bindingID string, contextTaskID string) (FindingTrafficDetail, error)
+	GetFindingTrafficBodyPreview(ctx context.Context, findingID, bindingID string, contextTaskID, side string, offset, length int64) (EvidencePreview, error)
+	DownloadFindingTrafficBody(ctx context.Context, findingID, bindingID string, contextTaskID, side string) (FindingTrafficBodyDownload, error)
 }
 
 // FindingHandler serves finding, group, retest, and traffic evidence HTTP routes.
@@ -598,7 +592,7 @@ func (handler *FindingHandler) findingStats(ginCtx *gin.Context) {
 		WriteJSON(ginCtx, http.StatusOK, emptyFindingStats())
 		return
 	}
-	if filter.CompanyID > 0 {
+	if filter.CompanyID != "" {
 		filterer, ok := handler.service.(FindingStatsFilterer)
 		if !ok {
 			WriteJSON(ginCtx, http.StatusOK, emptyFindingStats())
@@ -696,7 +690,7 @@ func (handler *FindingHandler) listActiveRetests(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) getFinding(ginCtx *gin.Context) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -709,7 +703,7 @@ func (handler *FindingHandler) getFinding(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) findingLineage(ginCtx *gin.Context) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -722,7 +716,7 @@ func (handler *FindingHandler) findingLineage(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) patchFinding(ginCtx *gin.Context) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -754,7 +748,7 @@ func (handler *FindingHandler) bulkUpdateFindings(ginCtx *gin.Context) {
 		return
 	}
 	for _, id := range request.IDs {
-		if id <= 0 {
+		if strings.TrimSpace(id) == "" {
 			WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "invalid finding id"})
 			return
 		}
@@ -785,7 +779,7 @@ func (handler *FindingHandler) bulkUpdateFindings(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) deleteFinding(ginCtx *gin.Context) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -797,7 +791,7 @@ func (handler *FindingHandler) deleteFinding(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) deepenFinding(ginCtx *gin.Context) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -815,7 +809,7 @@ func (handler *FindingHandler) deepenFinding(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) listFindingRetests(ginCtx *gin.Context) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -828,7 +822,7 @@ func (handler *FindingHandler) listFindingRetests(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) startFindingRetest(ginCtx *gin.Context) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "bad finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "bad finding id")
 	if !ok {
 		return
 	}
@@ -850,7 +844,7 @@ func (handler *FindingHandler) startFindingRetest(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) getFindingTraffic(ginCtx *gin.Context) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "invalid finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "invalid finding id")
 	if !ok {
 		return
 	}
@@ -863,7 +857,7 @@ func (handler *FindingHandler) getFindingTraffic(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) bindFindingTraffic(ginCtx *gin.Context) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "invalid finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "invalid finding id")
 	if !ok {
 		return
 	}
@@ -885,7 +879,7 @@ func (handler *FindingHandler) bindFindingTraffic(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) reorderFindingTraffic(ginCtx *gin.Context) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "invalid finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "invalid finding id")
 	if !ok {
 		return
 	}
@@ -902,14 +896,14 @@ func (handler *FindingHandler) reorderFindingTraffic(ginCtx *gin.Context) {
 		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "binding_ids is required"})
 		return
 	}
-	order := make([]int64, 0, len(request.Order))
+	order := make([]string, 0, len(request.Order))
 	for _, rawID := range request.Order {
-		parsedID, err := strconv.ParseInt(rawID, 10, 64)
-		if err != nil || parsedID <= 0 {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
 			WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "invalid binding id"})
 			return
 		}
-		order = append(order, parsedID)
+		order = append(order, id)
 	}
 	traffic, err := handler.service.ReorderFindingTraffic(
 		ginCtx.Request.Context(),
@@ -934,11 +928,11 @@ func (handler *FindingHandler) deleteFindingTraffic(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) mutateFindingTrafficBinding(ginCtx *gin.Context, remove bool) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "invalid finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "invalid finding id")
 	if !ok {
 		return
 	}
-	bindingID, ok := parsePositivePathInt64(ginCtx, "binding_id", "invalid binding id")
+	bindingID, ok := parsePathID(ginCtx, "binding_id", "invalid binding id")
 	if !ok {
 		return
 	}
@@ -969,11 +963,11 @@ func (handler *FindingHandler) mutateFindingTrafficBinding(ginCtx *gin.Context, 
 }
 
 func (handler *FindingHandler) getFindingTrafficDetail(ginCtx *gin.Context) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "invalid finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "invalid finding id")
 	if !ok {
 		return
 	}
-	bindingID, ok := parsePositivePathInt64(ginCtx, "binding_id", "invalid binding id")
+	bindingID, ok := parsePathID(ginCtx, "binding_id", "invalid binding id")
 	if !ok {
 		return
 	}
@@ -986,11 +980,11 @@ func (handler *FindingHandler) getFindingTrafficDetail(ginCtx *gin.Context) {
 }
 
 func (handler *FindingHandler) getFindingTrafficBody(ginCtx *gin.Context) {
-	findingID, ok := parsePositivePathInt64(ginCtx, "id", "invalid finding id")
+	findingID, ok := parsePathID(ginCtx, "id", "invalid finding id")
 	if !ok {
 		return
 	}
-	bindingID, ok := parsePositivePathInt64(ginCtx, "binding_id", "invalid binding id")
+	bindingID, ok := parsePathID(ginCtx, "binding_id", "invalid binding id")
 	if !ok {
 		return
 	}

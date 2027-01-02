@@ -63,15 +63,15 @@ func (sc *Scheduler) init() {
 		var maxID int64
 		if evs, err := sc.pg.NewFindingsSince(0); err == nil {
 			for _, e := range evs {
-				if e.NodeID > maxID {
-					maxID = e.NodeID
+				if e.Seq > maxID {
+					maxID = e.Seq
 				}
 			}
 		}
 		_ = sc.pg.SetSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10))
 	}
 	if sc.mustState(schedKeyFiredGoals) == "" {
-		set := map[int64]bool{}
+		set := map[string]bool{}
 		if evs, err := sc.pg.MetGoals(); err == nil {
 			for _, e := range evs {
 				set[e.NodeID] = true
@@ -83,8 +83,8 @@ func (sc *Scheduler) init() {
 		var maxID int64
 		if evs, err := sc.pg.TimedOutTasksSince(0); err == nil {
 			for _, e := range evs {
-				if e.NodeID > maxID {
-					maxID = e.NodeID
+				if e.Seq > maxID {
+					maxID = e.Seq
 				}
 			}
 		}
@@ -94,8 +94,8 @@ func (sc *Scheduler) init() {
 		var maxID int64
 		if evs, err := sc.pg.NewToolCallsSince(0); err == nil {
 			for _, e := range evs {
-				if e.NodeID > maxID {
-					maxID = e.NodeID
+				if e.Seq > maxID {
+					maxID = e.Seq
 				}
 			}
 		}
@@ -105,8 +105,8 @@ func (sc *Scheduler) init() {
 		var maxID int64
 		if evs, err := sc.pg.NewTasksSince(0); err == nil {
 			for _, e := range evs {
-				if e.NodeID > maxID {
-					maxID = e.NodeID
+				if e.Seq > maxID {
+					maxID = e.Seq
 				}
 			}
 		}
@@ -143,7 +143,7 @@ func (sc *Scheduler) fireIntervals(triggers []*db.AgentTrigger) {
 		}
 		_ = sc.pg.TouchTriggerFire(tr.ID)
 		ctx := "\n\n[This is a scheduled trigger]" + now.Format(" 2006-01-02 15:04:05 MST")
-		sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("scheduled trigger - %s", now.Format("15:04")), tr.IntervalMessage+ctx, 0, false, "", "")
+		sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("scheduled trigger - %s", now.Format("15:04")), tr.IntervalMessage+ctx, "", false, "", "")
 	}
 }
 
@@ -166,8 +166,8 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 	// trigger enabled later would replay the entire historical backlog at once.
 	maxID := last
 	for _, e := range events {
-		if e.NodeID > maxID {
-			maxID = e.NodeID
+		if e.Seq > maxID {
+			maxID = e.Seq
 		}
 		if len(want) == 0 {
 			continue
@@ -176,7 +176,7 @@ func (sc *Scheduler) fireFindings(triggers []*db.AgentTrigger) {
 			e.VulnClass, e.Severity, e.Summary)
 		for _, tr := range want {
 			msg := triggerMessage(tr.FindingMessage, "finding", payload)
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("finding trigger - task#%d", e.TaskID), msg, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("finding trigger - task#%s", e.TaskID), msg, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastFinding, strconv.FormatInt(maxID, 10))
@@ -210,7 +210,7 @@ func (sc *Scheduler) fireGoals(triggers []*db.AgentTrigger) {
 		payload := fmt.Sprintf("[This was triggered by a task achieving a goal]\nGoal achieved: %s", e.Summary)
 		for _, tr := range want {
 			msg := triggerMessage(tr.GoalMessage, "goal", payload)
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("goal trigger - task#%d", e.TaskID), msg, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("goal trigger - task#%s", e.TaskID), msg, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
 	if changed {
@@ -235,15 +235,15 @@ func (sc *Scheduler) fireTaskTimeouts(triggers []*db.AgentTrigger) {
 	// Advance the watermark even with no active trigger — see fireFindings.
 	maxID := last
 	for _, e := range events {
-		if e.NodeID > maxID {
-			maxID = e.NodeID
+		if e.Seq > maxID {
+			maxID = e.Seq
 		}
 		if len(want) == 0 {
 			continue
 		}
 		msgCtx := "\n\n[This was triggered by a task timing out]"
 		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("timeout trigger - task#%d", e.TaskID), tr.TaskTimeoutMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("timeout trigger - task#%s", e.TaskID), tr.TaskTimeoutMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastTimeout, strconv.FormatInt(maxID, 10))
@@ -266,15 +266,15 @@ func (sc *Scheduler) fireTaskCreates(triggers []*db.AgentTrigger) {
 	// Advance the watermark even with no active trigger — see fireFindings.
 	maxID := last
 	for _, e := range events {
-		if e.NodeID > maxID {
-			maxID = e.NodeID
+		if e.Seq > maxID {
+			maxID = e.Seq
 		}
 		if len(want) == 0 {
 			continue
 		}
 		msgCtx := "\n\n[This was triggered by a task being created]"
 		for _, tr := range want {
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("task creation trigger - task#%d", e.TaskID), tr.TaskCreateMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("task creation trigger - task#%s", e.TaskID), tr.TaskCreateMessage+msgCtx, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastTaskCreate, strconv.FormatInt(maxID, 10))
@@ -298,8 +298,8 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 	// Advance the watermark even with no active trigger — see fireFindings.
 	maxID := last
 	for _, e := range events {
-		if e.NodeID > maxID {
-			maxID = e.NodeID
+		if e.Seq > maxID {
+			maxID = e.Seq
 		}
 		if len(want) == 0 {
 			continue
@@ -320,7 +320,7 @@ func (sc *Scheduler) fireToolCalls(triggers []*db.AgentTrigger) {
 				continue
 			}
 			msg := triggerMessage(tr.ToolCallMessage, "tool-call", payload)
-			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("tool trigger - %s - task#%d", e.Tool, e.TaskID), msg, e.TaskID, true, e.TaskDesc, e.TaskGoal)
+			sc.s.StartTriggeredRun(tr.AgentKey, fmt.Sprintf("tool trigger - %s - task#%s", e.Tool, e.TaskID), msg, e.TaskID, true, e.TaskDesc, e.TaskGoal)
 		}
 	}
 	_ = sc.pg.SetSchedState(schedKeyLastToolCall, strconv.FormatInt(maxID, 10))
@@ -350,13 +350,13 @@ func (sc *Scheduler) mustState(key string) string {
 	return v
 }
 
-func (sc *Scheduler) firedGoalSet() map[int64]bool {
-	out := map[int64]bool{}
+func (sc *Scheduler) firedGoalSet() map[string]bool {
+	out := map[string]bool{}
 	raw := sc.mustState(schedKeyFiredGoals)
 	if raw == "" {
 		return out
 	}
-	var ids []int64
+	var ids []string
 	if json.Unmarshal([]byte(raw), &ids) == nil {
 		for _, id := range ids {
 			out[id] = true
@@ -365,8 +365,8 @@ func (sc *Scheduler) firedGoalSet() map[int64]bool {
 	return out
 }
 
-func (sc *Scheduler) saveFiredGoalSet(set map[int64]bool) {
-	ids := make([]int64, 0, len(set))
+func (sc *Scheduler) saveFiredGoalSet(set map[string]bool) {
+	ids := make([]string, 0, len(set))
 	for id := range set {
 		ids = append(ids, id)
 	}

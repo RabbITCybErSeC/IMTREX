@@ -2,9 +2,7 @@ package db
 
 import (
 	"context"
-	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -16,22 +14,16 @@ import (
 	"strings"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 const MaskedProxyAddress = "**masked**"
 
 const (
-	proxyPoolAddressAAD   = "proxy_pool.address"
-	proxyPoolSeedAAD      = "proxy_pool.address_hmac_seed"
-	proxyPoolSeedKey      = "proxy_pool_hmac_seed"
 	settingProxyCheckURL  = "proxy_check_url"
 	settingGlobalProxyKey = "global_proxy"
 )
-
-func init() {
-	secretSettingKeys[settingProxyCheckURL] = struct{}{}
-}
 
 var (
 	ErrProxyPoolNotFound  = errors.New("proxy pool entry not found")
@@ -50,19 +42,6 @@ var (
 	errProxyPoolPortInvalid       = errors.New("invalid proxy port")
 )
 
-type ProxyPoolEntry struct {
-	ID          int64      `json:"id"`
-	Label       string     `json:"label"`
-	Address     string     `json:"-"`
-	Enabled     bool       `json:"enabled"`
-	Active      bool       `json:"active"`
-	EgressIP    string     `json:"egress_ip,omitempty"`
-	LastCheckAt *time.Time `json:"last_check_at,omitempty"`
-	LastCheckOK *bool      `json:"last_check_ok,omitempty"`
-	CreatedAt   time.Time  `json:"created_at"`
-	UpdatedAt   time.Time  `json:"updated_at"`
-}
-
 func (entry ProxyPoolEntry) MarshalJSON() ([]byte, error) {
 	type entryAlias ProxyPoolEntry
 	address := ""
@@ -79,8 +58,6 @@ func (entry ProxyPoolEntry) MarshalJSON() ([]byte, error) {
 		AddressSet: entry.Address != "",
 	})
 }
-
-const proxyPoolColumns = `id, label, address_enc, enabled, active, COALESCE(egress_ip, ''), last_check_at, last_check_ok, created_at, updated_at`
 
 func defaultProxyPort(scheme string) string {
 	switch scheme {
@@ -132,84 +109,80 @@ func NormalizeProxyAddress(raw string) (string, error) {
 	return scheme + "://" + authority, nil
 }
 
-func proxyPoolUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
-}
+const proxyPoolColumns = `id, COALESCE(label, ''), COALESCE(address_enc, ''), enabled, active,
+	COALESCE(egress_ip, ''), COALESCE(last_check_at, ''), last_check_ok,
+	COALESCE(created, ''), COALESCE(updated, '')`
 
-func scanProxyPoolEntry(d *DB, row interface{ Scan(...any) error }) (*ProxyPoolEntry, error) {
-	var entry ProxyPoolEntry
-	var sealedAddress string
-	var lastCheckAt sql.NullTime
-	var lastCheckOK sql.NullBool
-	if err := row.Scan(
-		&entry.ID,
-		&entry.Label,
-		&sealedAddress,
-		&entry.Enabled,
-		&entry.Active,
-		&entry.EgressIP,
-		&lastCheckAt,
-		&lastCheckOK,
-		&entry.CreatedAt,
-		&entry.UpdatedAt,
-	); err != nil {
+func (store *Store) scanProxyPoolEntry(row interface{ Scan(...any) error }) (*ProxyPoolEntry, error) {
+	entry := ProxyPoolEntry{}
+	var sealedAddress, lastCheckAt, created, updated string
+	var enabled, active, lastCheckOK int
+	if err := row.Scan(&entry.ID, &entry.Label, &sealedAddress, &enabled, &active, &entry.EgressIP,
+		&lastCheckAt, &lastCheckOK, &created, &updated); err != nil {
 		return nil, err
 	}
-	address, err := d.openText(sealedAddress, proxyPoolAddressAAD)
+	entry.Enabled = enabled != 0
+	entry.Active = active != 0
+	address, err := store.openText(sealedAddress, proxyPoolAddressAAD)
 	if err != nil {
 		return nil, fmt.Errorf("open proxy pool address: %w", err)
 	}
 	entry.Address = address
-	if lastCheckAt.Valid {
-		checkedAt := lastCheckAt.Time
-		entry.LastCheckAt = &checkedAt
-	}
-	if lastCheckOK.Valid {
-		ok := lastCheckOK.Bool
+	if lastCheckAt != "" {
+		parsed := parsePBTime(lastCheckAt)
+		entry.LastCheckAt = &parsed
+		ok := lastCheckOK != 0
 		entry.LastCheckOK = &ok
 	}
+	entry.CreatedAt = parsePBTime(created)
+	entry.UpdatedAt = parsePBTime(updated)
 	return &entry, nil
 }
 
-func (d *DB) ListProxyPool(ctx context.Context) ([]ProxyPoolEntry, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+proxyPoolColumns+` FROM proxy_pool ORDER BY id`)
+func (store *Store) getProxyPoolEntry(id string) (*ProxyPoolEntry, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(
+		`SELECT ` + proxyPoolColumns + ` FROM proxy_pool WHERE id = {:id}`,
+	).Bind(dbx.Params{"id": id}).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		return nil, nil
+	}
+	return store.scanProxyPoolEntry(rows)
+}
+
+func (store *Store) ListProxyPool(ctx context.Context) ([]ProxyPoolEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := store.NonconcurrentDB().NewQuery(
+		`SELECT ` + proxyPoolColumns + ` FROM proxy_pool ORDER BY rowid`,
+	).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	entries := []ProxyPoolEntry{}
 	for rows.Next() {
-		entry, err := scanProxyPoolEntry(d, rows)
+		entry, err := store.scanProxyPoolEntry(rows)
 		if err != nil {
 			return nil, err
 		}
 		entries = append(entries, *entry)
 	}
-	if err := rows.Err(); err != nil {
+	return entries, rows.Err()
+}
+
+func (store *Store) GetProxyPoolEntry(ctx context.Context, id string) (*ProxyPoolEntry, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return entries, nil
-}
-
-func (d *DB) GetProxyPoolEntry(ctx context.Context, id int64) (*ProxyPoolEntry, error) {
-	entry, err := scanProxyPoolEntry(d, d.QueryRowContext(ctx, `SELECT `+proxyPoolColumns+` FROM proxy_pool WHERE id=$1`, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return entry, err
-}
-
-func deriveProxyPoolHMACKey(seed []byte) []byte {
-	mac := hmac.New(sha256.New, seed)
-	_, _ = mac.Write([]byte("imtrex/proxy_pool/address_hmac/v1"))
-	return mac.Sum(nil)
-}
-
-func computeProxyAddressHMAC(seed []byte, normalizedAddress string) string {
-	mac := hmac.New(sha256.New, deriveProxyPoolHMACKey(seed))
-	_, _ = mac.Write([]byte(normalizedAddress))
-	return hex.EncodeToString(mac.Sum(nil))
+	return store.getProxyPoolEntry(id)
 }
 
 func decodeProxyPoolSeed(box *SecretBox, sealed string) ([]byte, error) {
@@ -224,24 +197,24 @@ func decodeProxyPoolSeed(box *SecretBox, sealed string) ([]byte, error) {
 	return seed, nil
 }
 
-func loadProxyPoolSeed(ctx context.Context, tx *sql.Tx, box *SecretBox) ([]byte, bool, error) {
-	var sealed string
-	err := tx.QueryRowContext(ctx, `SELECT value FROM settings WHERE key=$1`, proxyPoolSeedKey).Scan(&sealed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, nil
-	}
-	if err != nil {
+func loadProxyPoolSeed(txApp core.App) ([]byte, bool, error) {
+	record, err := findByField(txApp, "settings", "key", proxyPoolSeedKey)
+	if err != nil || record == nil {
 		return nil, false, err
 	}
-	seed, err := decodeProxyPoolSeed(box, sealed)
+	box := boxForApp(txApp)
+	if box == nil {
+		return nil, false, errors.New("secret key is not configured")
+	}
+	seed, err := decodeProxyPoolSeed(box, record.GetString("value"))
 	if err != nil {
 		return nil, false, err
 	}
 	return seed, true, nil
 }
 
-func ensureProxyPoolSeed(ctx context.Context, tx *sql.Tx, box *SecretBox) ([]byte, error) {
-	seed, ok, err := loadProxyPoolSeed(ctx, tx, box)
+func ensureProxyPoolSeed(txApp core.App) ([]byte, error) {
+	seed, ok, err := loadProxyPoolSeed(txApp)
 	if err != nil || ok {
 		return seed, err
 	}
@@ -249,24 +222,10 @@ func ensureProxyPoolSeed(ctx context.Context, tx *sql.Tx, box *SecretBox) ([]byt
 	if _, err := rand.Read(seed); err != nil {
 		return nil, fmt.Errorf("generate proxy pool hmac seed: %w", err)
 	}
-	sealed, err := box.Seal(hex.EncodeToString(seed), proxyPoolSeedAAD)
-	if err != nil {
+	if err := writeSetting(txApp, proxyPoolSeedKey, hex.EncodeToString(seed)); err != nil {
 		return nil, err
 	}
-	result, err := tx.ExecContext(ctx,
-		`INSERT INTO settings(key, value) VALUES ($1, $2) ON CONFLICT (key) DO NOTHING`,
-		proxyPoolSeedKey, sealed)
-	if err != nil {
-		return nil, err
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return nil, err
-	}
-	if affected > 0 {
-		return seed, nil
-	}
-	seed, ok, err = loadProxyPoolSeed(ctx, tx, box)
+	seed, ok, err = loadProxyPoolSeed(txApp)
 	if err != nil {
 		return nil, err
 	}
@@ -276,7 +235,10 @@ func ensureProxyPoolSeed(ctx context.Context, tx *sql.Tx, box *SecretBox) ([]byt
 	return seed, nil
 }
 
-func (d *DB) CreateProxyPoolEntry(ctx context.Context, label, rawAddress string, enabled bool) (*ProxyPoolEntry, error) {
+func (store *Store) CreateProxyPoolEntry(ctx context.Context, label, rawAddress string, enabled bool) (*ProxyPoolEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	label = strings.TrimSpace(label)
 	if label == "" {
 		return nil, errProxyPoolLabelRequired
@@ -285,312 +247,303 @@ func (d *DB) CreateProxyPoolEntry(ctx context.Context, label, rawAddress string,
 	if err != nil {
 		return nil, err
 	}
-	box, err := d.secretBox()
-	if err != nil {
-		return nil, err
-	}
-	sealedAddress, err := box.Seal(address, proxyPoolAddressAAD)
-	if err != nil {
-		return nil, err
-	}
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	seed, err := ensureProxyPoolSeed(ctx, tx, box)
-	if err != nil {
-		return nil, err
-	}
-	addressHMAC := computeProxyAddressHMAC(seed, address)
-	var id int64
-	err = tx.QueryRowContext(ctx, `
-INSERT INTO proxy_pool(label, address_enc, address_hmac, enabled)
-VALUES ($1, $2, $3, $4)
-RETURNING id`, label, sealedAddress, addressHMAC, enabled).Scan(&id)
-	if err != nil {
-		if proxyPoolUniqueViolation(err) {
-			return nil, ErrProxyPoolDuplicate
-		}
-		return nil, err
-	}
-	entry, err := scanProxyPoolEntry(d, tx.QueryRowContext(ctx, `SELECT `+proxyPoolColumns+` FROM proxy_pool WHERE id=$1`, id))
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return entry, nil
-}
-
-func (d *DB) UpdateProxyPoolEntry(ctx context.Context, id int64, label *string, rawAddress *string, enabled *bool) (*ProxyPoolEntry, error) {
-	box, err := d.secretBox()
-	if err != nil {
-		return nil, err
-	}
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	existing, err := scanProxyPoolEntry(d, tx.QueryRowContext(ctx, `SELECT `+proxyPoolColumns+` FROM proxy_pool WHERE id=$1 FOR UPDATE`, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrProxyPoolNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	if enabled != nil && existing.Active && !*enabled {
-		return nil, ErrProxyPoolActive
-	}
-	newLabel := existing.Label
-	if label != nil {
-		trimmed := strings.TrimSpace(*label)
-		if trimmed == "" {
-			return nil, errProxyPoolLabelRequired
-		}
-		newLabel = trimmed
-	}
-	newAddress := existing.Address
-	addressChanged := false
-	if rawAddress != nil {
-		normalized, err := NormalizeProxyAddress(*rawAddress)
+	var id string
+	err = store.withTransaction("create proxy pool entry", func(txApp core.App) error {
+		seed, err := ensureProxyPoolSeed(txApp)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		newAddress = normalized
-		addressChanged = normalized != existing.Address
-	}
-	newEnabled := existing.Enabled
-	if enabled != nil {
-		newEnabled = *enabled
-	}
-	sealedAddress, err := box.Seal(newAddress, proxyPoolAddressAAD)
-	if err != nil {
-		return nil, err
-	}
-	seed, err := ensureProxyPoolSeed(ctx, tx, box)
-	if err != nil {
-		return nil, err
-	}
-	addressHMAC := computeProxyAddressHMAC(seed, newAddress)
-	row := tx.QueryRowContext(ctx, `
-UPDATE proxy_pool
-SET label=$2,
-    address_enc=$3,
-    address_hmac=$4,
-    enabled=$5,
-    egress_ip = CASE WHEN $6 THEN NULL ELSE egress_ip END,
-    last_check_at = CASE WHEN $6 THEN NULL ELSE last_check_at END,
-    last_check_ok = CASE WHEN $6 THEN NULL ELSE last_check_ok END,
-    updated_at = now()
-WHERE id=$1
-RETURNING `+proxyPoolColumns, id, newLabel, sealedAddress, addressHMAC, newEnabled, addressChanged)
-	updated, err := scanProxyPoolEntry(d, row)
-	if err != nil {
-		if proxyPoolUniqueViolation(err) {
-			return nil, ErrProxyPoolDuplicate
+		addressHMAC := computeProxyAddressHMAC(seed, address)
+		if existing, err := findByField(txApp, "proxy_pool", "address_hmac", addressHMAC); err != nil {
+			return err
+		} else if existing != nil {
+			return ErrProxyPoolDuplicate
 		}
+		record, err := createRecord(txApp, "proxy_pool", map[string]any{
+			"label": label, "address_enc": address, "address_hmac": addressHMAC, "enabled": enabled,
+		})
+		if err != nil {
+			return err
+		}
+		id = record.Id
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return updated, nil
+	return store.getProxyPoolEntry(id)
 }
 
-func (d *DB) DeleteProxyPoolEntry(ctx context.Context, id int64) error {
-	tx, err := d.BeginTx(ctx, nil)
+func (store *Store) UpdateProxyPoolEntry(ctx context.Context, id string, label *string, rawAddress *string, enabled *bool) (*ProxyPoolEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	err := store.withTransaction("update proxy pool entry", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("proxy_pool", id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrProxyPoolNotFound
+		}
+		if err != nil {
+			return err
+		}
+		existing, err := store.scanProxyPoolEntryRecord(record)
+		if err != nil {
+			return err
+		}
+		if enabled != nil && existing.Active && !*enabled {
+			return ErrProxyPoolActive
+		}
+		newLabel := existing.Label
+		if label != nil {
+			trimmed := strings.TrimSpace(*label)
+			if trimmed == "" {
+				return errProxyPoolLabelRequired
+			}
+			newLabel = trimmed
+		}
+		newAddress := existing.Address
+		addressChanged := false
+		if rawAddress != nil {
+			normalized, err := NormalizeProxyAddress(*rawAddress)
+			if err != nil {
+				return err
+			}
+			newAddress = normalized
+			addressChanged = normalized != existing.Address
+		}
+		newEnabled := existing.Enabled
+		if enabled != nil {
+			newEnabled = *enabled
+		}
+		seed, err := ensureProxyPoolSeed(txApp)
+		if err != nil {
+			return err
+		}
+		addressHMAC := computeProxyAddressHMAC(seed, newAddress)
+		duplicate, err := findByFilter(txApp, "proxy_pool", "address_hmac = {:hmac} && id != {:id}",
+			dbx.Params{"hmac": addressHMAC, "id": id})
+		if err != nil {
+			return err
+		}
+		if duplicate != nil {
+			return ErrProxyPoolDuplicate
+		}
+		record.Set("label", newLabel)
+		record.Set("address_enc", newAddress)
+		record.Set("address_hmac", addressHMAC)
+		record.Set("enabled", newEnabled)
+		if addressChanged {
+			record.Set("egress_ip", "")
+			record.Set("last_check_at", "")
+			record.Set("last_check_ok", false)
+		}
+		return txApp.Save(record)
+	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer tx.Rollback()
-	var active bool
-	err = tx.QueryRowContext(ctx, `SELECT active FROM proxy_pool WHERE id=$1 FOR UPDATE`, id).Scan(&active)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ErrProxyPoolNotFound
-	}
-	if err != nil {
-		return err
-	}
-	if active {
-		return ErrProxyPoolActive
-	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM proxy_pool WHERE id=$1`, id); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return store.getProxyPoolEntry(id)
 }
 
-func (d *DB) ActivateProxyPoolEntry(ctx context.Context, id int64) (*ProxyPoolEntry, error) {
-	tx, err := d.BeginTx(ctx, nil)
+func (store *Store) scanProxyPoolEntryRecord(record *core.Record) (*ProxyPoolEntry, error) {
+	entry := ProxyPoolEntry{
+		ID: record.Id, Label: record.GetString("label"), Enabled: record.GetBool("enabled"),
+		Active: record.GetBool("active"), EgressIP: record.GetString("egress_ip"),
+	}
+	address, err := store.openText(record.GetString("address_enc"), proxyPoolAddressAAD)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open proxy pool address: %w", err)
 	}
-	defer tx.Rollback()
-	entry, err := scanProxyPoolEntry(d, tx.QueryRowContext(ctx, `SELECT `+proxyPoolColumns+` FROM proxy_pool WHERE id=$1 FOR UPDATE`, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrProxyPoolNotFound
+	entry.Address = address
+	if lastCheckAt := record.GetString("last_check_at"); lastCheckAt != "" {
+		parsed := parsePBTime(lastCheckAt)
+		entry.LastCheckAt = &parsed
+		ok := record.GetBool("last_check_ok")
+		entry.LastCheckOK = &ok
 	}
-	if err != nil {
-		return nil, err
+	if created := record.GetString("created"); created != "" {
+		entry.CreatedAt = parsePBTime(created)
 	}
-	if !entry.Enabled {
-		return nil, ErrProxyPoolDisabled
+	if updated := record.GetString("updated"); updated != "" {
+		entry.UpdatedAt = parsePBTime(updated)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE proxy_pool SET active=false, updated_at=now() WHERE active=true AND id<>$1`, id); err != nil {
-		return nil, err
-	}
-	if err := tx.QueryRowContext(ctx, `UPDATE proxy_pool SET active=true, updated_at=now() WHERE id=$1 RETURNING updated_at`, id).Scan(&entry.UpdatedAt); err != nil {
-		return nil, err
-	}
-	entry.Active = true
-	sealedProxy, err := d.sealText(entry.Address, settingAAD(settingGlobalProxyKey))
-	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO settings(key, value) VALUES ($1, $2)
-ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,
-		settingGlobalProxyKey, sealedProxy); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return entry, nil
+	return &entry, nil
 }
 
-func (d *DB) SetGlobalProxySettingDeactivatingPool(ctx context.Context, raw string) error {
+func (store *Store) DeleteProxyPoolEntry(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return store.withTransaction("delete proxy pool entry", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("proxy_pool", id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrProxyPoolNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if record.GetBool("active") {
+			return ErrProxyPoolActive
+		}
+		return txApp.Delete(record)
+	})
+}
+
+func (store *Store) ActivateProxyPoolEntry(ctx context.Context, id string) (*ProxyPoolEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	err := store.withTransaction("activate proxy pool entry", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("proxy_pool", id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrProxyPoolNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if !record.GetBool("enabled") {
+			return ErrProxyPoolDisabled
+		}
+		rows, err := txApp.NonconcurrentDB().NewQuery(
+			`SELECT id FROM proxy_pool WHERE active = true AND id != {:id}`,
+		).Bind(dbx.Params{"id": id}).Rows()
+		if err != nil {
+			return err
+		}
+		var activeIDs []string
+		for rows.Next() {
+			var activeID string
+			if err := rows.Scan(&activeID); err != nil {
+				rows.Close()
+				return err
+			}
+			activeIDs = append(activeIDs, activeID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, activeID := range activeIDs {
+			other, err := txApp.FindRecordById("proxy_pool", activeID)
+			if err != nil {
+				return err
+			}
+			other.Set("active", false)
+			if err := txApp.Save(other); err != nil {
+				return err
+			}
+		}
+		record.Set("active", true)
+		if err := txApp.Save(record); err != nil {
+			return err
+		}
+		entry, err := store.scanProxyPoolEntryRecord(record)
+		if err != nil {
+			return err
+		}
+		return writeSetting(txApp, settingGlobalProxyKey, entry.Address)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return store.getProxyPoolEntry(id)
+}
+
+func (store *Store) SetGlobalProxySettingDeactivatingPool(ctx context.Context, raw string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	trimmed := strings.TrimSpace(raw)
-	sealedValue, err := d.sealText(trimmed, settingAAD(settingGlobalProxyKey))
-	if err != nil {
-		return err
-	}
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO settings(key, value) VALUES ($1, $2)
-ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,
-		settingGlobalProxyKey, sealedValue); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE proxy_pool SET active=false, updated_at=now() WHERE active=true`); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return store.withTransaction("set global proxy setting", func(txApp core.App) error {
+		if err := writeSetting(txApp, settingGlobalProxyKey, trimmed); err != nil {
+			return err
+		}
+		rows, err := txApp.NonconcurrentDB().NewQuery(
+			`SELECT id FROM proxy_pool WHERE active = true`,
+		).Rows()
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, id := range ids {
+			record, err := txApp.FindRecordById("proxy_pool", id)
+			if err != nil {
+				return err
+			}
+			record.Set("active", false)
+			if err := txApp.Save(record); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
-func (d *DB) RecordProxyPoolCheck(ctx context.Context, expected *ProxyPoolEntry, ok bool, egressIP string) (*ProxyPoolEntry, error) {
+func (store *Store) RecordProxyPoolCheck(ctx context.Context, expected *ProxyPoolEntry, ok bool, egressIP string) (*ProxyPoolEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if expected == nil {
 		return nil, ErrProxyPoolEdited
 	}
-	tx, err := d.BeginTx(ctx, nil)
+	err := store.withTransaction("record proxy pool check", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("proxy_pool", expected.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrProxyPoolEdited
+		}
+		if err != nil {
+			return err
+		}
+		current, err := store.scanProxyPoolEntryRecord(record)
+		if err != nil {
+			return err
+		}
+		if !current.UpdatedAt.Equal(expected.UpdatedAt) || current.Address != expected.Address ||
+			current.Label != expected.Label || current.Enabled != expected.Enabled || current.Active != expected.Active {
+			return ErrProxyPoolEdited
+		}
+		record.Set("last_check_at", pbNow())
+		record.Set("last_check_ok", ok)
+		record.Set("egress_ip", strings.TrimSpace(egressIP))
+		return txApp.Save(record)
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback()
-	current, err := scanProxyPoolEntry(d, tx.QueryRowContext(ctx, `SELECT `+proxyPoolColumns+` FROM proxy_pool WHERE id=$1 FOR UPDATE`, expected.ID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrProxyPoolEdited
-	}
-	if err != nil {
-		return nil, err
-	}
-	if !current.UpdatedAt.Equal(expected.UpdatedAt) ||
-		current.Address != expected.Address ||
-		current.Label != expected.Label ||
-		current.Enabled != expected.Enabled ||
-		current.Active != expected.Active {
-		return nil, ErrProxyPoolEdited
-	}
-	if _, err := tx.ExecContext(ctx, `
-UPDATE proxy_pool
-SET last_check_at=now(), last_check_ok=$2, egress_ip=NULLIF($3, ''), updated_at=now()
-WHERE id=$1`, expected.ID, ok, strings.TrimSpace(egressIP)); err != nil {
-		return nil, err
-	}
-	updated, err := scanProxyPoolEntry(d, tx.QueryRowContext(ctx, `SELECT `+proxyPoolColumns+` FROM proxy_pool WHERE id=$1`, expected.ID))
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return updated, nil
+	return store.getProxyPoolEntry(expected.ID)
 }
 
-func (d *DB) GetProxyCheckURL() (string, error) {
-	raw, ok, err := d.GetSetting(settingProxyCheckURL)
+func (store *Store) GetProxyCheckURL() (string, error) {
+	raw, ok, err := store.GetSetting(settingProxyCheckURL)
 	if err != nil || !ok {
 		return "", err
 	}
-	return d.openText(raw, settingAAD(settingProxyCheckURL))
+	return raw, nil
 }
 
-func (d *DB) SetProxyCheckURL(value string) error {
-	trimmed := strings.TrimSpace(value)
-	sealedValue, err := d.sealText(trimmed, settingAAD(settingProxyCheckURL))
-	if err != nil {
-		return err
-	}
-	_, err = d.Exec(`
-INSERT INTO settings(key, value) VALUES ($1, $2)
-ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,
-		settingProxyCheckURL, sealedValue)
-	return err
+func (store *Store) SetProxyCheckURL(value string) error {
+	return store.SetSetting(settingProxyCheckURL, strings.TrimSpace(value))
 }
 
-func rotateProxyPoolSecrets(ctx context.Context, tx *sql.Tx, newBox *SecretBox) error {
-	seed := make([]byte, 32)
-	if _, err := rand.Read(seed); err != nil {
-		return fmt.Errorf("proxy_pool hmac seed: %w", err)
-	}
-	sealedSeed, err := newBox.Seal(hex.EncodeToString(seed), proxyPoolSeedAAD)
-	if err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO settings(key, value) VALUES ($1, $2)
-ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`,
-		proxyPoolSeedKey, sealedSeed); err != nil {
-		return fmt.Errorf("proxy_pool hmac seed: %w", err)
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, address_enc FROM proxy_pool ORDER BY id`)
-	if err != nil {
-		return fmt.Errorf("read proxy_pool: %w", err)
-	}
-	type proxyRow struct {
-		id  int64
-		enc string
-	}
-	var proxyRows []proxyRow
-	for rows.Next() {
-		var row proxyRow
-		if err := rows.Scan(&row.id, &row.enc); err != nil {
-			rows.Close()
-			return fmt.Errorf("scan proxy_pool: %w", err)
-		}
-		proxyRows = append(proxyRows, row)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return fmt.Errorf("read proxy_pool: %w", err)
-	}
-	rows.Close()
-	for _, row := range proxyRows {
-		address, err := newBox.Open(row.enc, proxyPoolAddressAAD)
-		if err != nil {
-			return fmt.Errorf("rotate proxy_pool id=%d address: %w", row.id, err)
-		}
-		addressHMAC := computeProxyAddressHMAC(seed, address)
-		if _, err := tx.ExecContext(ctx, `UPDATE proxy_pool SET address_hmac=$2 WHERE id=$1`, row.id, addressHMAC); err != nil {
-			return fmt.Errorf("rotate proxy_pool id=%d hmac: %w", row.id, err)
-		}
+func boxForApp(app core.App) *SecretBox {
+	if store, ok := app.(*Store); ok {
+		return store.currentSecretBox()
 	}
 	return nil
 }
+
+var _ = time.Now

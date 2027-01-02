@@ -9,7 +9,6 @@ import (
 	"io"
 	"log"
 	"path/filepath"
-	"strconv"
 	"unicode/utf8"
 
 	"github.com/RabbITCybErSeC/IMTREX/agent"
@@ -63,8 +62,30 @@ func (s *Server) seedFindingTrafficTools() {
 		if len(properties[name]) == 0 {
 			return
 		}
-		_, err = s.m.pg.Exec(`UPDATE tools SET schema=jsonb_set(schema,ARRAY['properties',$2::text],$3::jsonb,true),updated_at=now()
-WHERE key=$1 AND system AND NOT(COALESCE(schema->'properties','{}'::jsonb) ? $2)`, key, name, string(properties[name]))
+		_, err = s.m.pg.MutateSystemTool(key, func(tool *db.Tool) (bool, error) {
+			var object map[string]json.RawMessage
+			if err := json.Unmarshal(tool.Schema, &object); err != nil {
+				return false, err
+			}
+			var existing map[string]json.RawMessage
+			if raw := object["properties"]; len(raw) > 0 {
+				_ = json.Unmarshal(raw, &existing)
+			}
+			if existing == nil {
+				existing = map[string]json.RawMessage{}
+			}
+			if len(existing[name]) > 0 {
+				return false, nil
+			}
+			existing[name] = properties[name]
+			encoded, err := json.Marshal(existing)
+			if err != nil {
+				return false, err
+			}
+			object["properties"] = encoded
+			tool.Schema, err = json.Marshal(object)
+			return err == nil, err
+		})
 		if err != nil {
 			log.Printf("[evidence] upgrade tool %s: %v", key, err)
 			return
@@ -178,7 +199,7 @@ func (s *Server) toolGetFindingTraffic() actool.CoreTool {
 				if a.Side == "response" {
 					head = b.Snapshot.RespHead
 				}
-				result = map[string]any{"binding_id": strconv.FormatInt(bid, 10), "head": head, "body": preview}
+				result = map[string]any{"binding_id": bid, "head": head, "body": preview}
 				return nil
 			})
 			if err != nil {

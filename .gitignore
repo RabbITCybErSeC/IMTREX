@@ -1,5 +1,7 @@
 # backend
 /data/
+/pb_data/
+/backups/
 *.db
 *.db-wal
 *.db-shm

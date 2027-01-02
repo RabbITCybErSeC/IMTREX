@@ -19,9 +19,6 @@ normalize_env(){
   fi
 }
 
-# Escape a value for safe interpolation into a JSON string.
-json_escape(){ printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'; }
-
 # Confirm the Docker engine is reachable and report buildx availability.
 check_engine(){
   command -v docker >/dev/null 2>&1 || die "docker not found"
@@ -60,67 +57,33 @@ install_docker(){
   ensure_docker
   if [ ! -f .env ]; then
     cp .env.example .env 2>/dev/null || true
-    local pw key
-    pw="$(ask 'Postgres password (Enter for a random one)' "$(rand)")"
+    local token key
+    token="$(ask 'Runner token (Enter for a random one)' "$(rand)")"
     key="$(ask 'ANTHROPIC_API_KEY (may be left empty and configured in the UI later)' '')"
-    sed -i.bak "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=${pw}|" .env
+    sed -i.bak "s|^IMTREX_RUNNER_TOKEN=.*|IMTREX_RUNNER_TOKEN=${token}|" .env
     sed -i.bak "s|^ANTHROPIC_API_KEY=.*|ANTHROPIC_API_KEY=${key}|" .env
     rm -f .env.bak
-    ok ".env generated (POSTGRES_PASSWORD is set)"
+    ok ".env generated (IMTREX_RUNNER_TOKEN is set)"
   else
     info "Reusing the existing .env"
   fi
   normalize_env
+  if ! grep -Eq '^IMTREX_RUNNER_TOKEN=.+' .env; then
+    printf '\nIMTREX_RUNNER_TOKEN=%s\n' "$(rand)" >> .env
+    ok "Generated IMTREX_RUNNER_TOKEN in .env"
+  fi
   info "Pulling images and starting..."
   docker compose pull || true
   docker compose up -d
   ok "Started -> http://localhost:8787"
-  info "View logs: docker compose logs -f imtrex"
+  info "PocketBase data: ./pb_data, keys: ./keys, logs: docker compose logs -f imtrex"
 }
 
 # -- (2) build and run locally --------------------------------------
 install_local(){
-  echo "Database setup:"
-  echo "  1) Connect to an existing PostgreSQL"
-  echo "  2) Start a PostgreSQL with Docker (requires docker)"
-  case "$(ask 'Choice' 1)" in
-    2)
-      ensure_docker
-      local pw; pw="$(ask 'Postgres password (Enter for a random one)' "$(rand)")"
-      docker run -d --name imtrex-pg -p 5432:5432 \
-        -e POSTGRES_USER=imtrex -e POSTGRES_PASSWORD="$pw" -e POSTGRES_DB=imtrex \
-        -v imtrex-pg:/var/lib/postgresql/data postgres:16-alpine
-      DB_HOST=127.0.0.1 DB_PORT=5432 DB_USER=imtrex DB_PASS="$pw" DB_NAME=imtrex DB_SSL=disable ;;
-    *)
-      DB_HOST="$(ask 'Database host' 127.0.0.1)"
-      DB_PORT="$(ask 'Port' 5432)"
-      DB_USER="$(ask 'User' imtrex)"
-      DB_PASS="$(ask 'Password' '')"
-      DB_NAME="$(ask 'Database name' imtrex)"
-      DB_SSL="$(ask 'sslmode (disable/require)' disable)" ;;
-  esac
-
-  # Generate config.json with escaped values and restrictive permissions.
-  case "$DB_PORT" in
-    ''|*[!0-9]*) die "invalid database port: $DB_PORT" ;;
-  esac
-  cat > config.json <<JSON
-{
-  "database": {
-    "host": "$(json_escape "$DB_HOST")",
-    "port": ${DB_PORT},
-    "user": "$(json_escape "$DB_USER")",
-    "password": "$(json_escape "$DB_PASS")",
-    "dbname": "$(json_escape "$DB_NAME")",
-    "sslmode": "$(json_escape "$DB_SSL")"
-  }
-}
-JSON
-  chmod 0600 config.json
-  ok "config.json generated (mode 0600)"
-
+  info "Embedded PocketBase stores data in ./pb_data (isolated from ./data); no database setup is required."
   # Check the Go toolchain
-  command -v go >/dev/null 2>&1 || die "Go not found; please install Go (>=1.26) first: https://go.dev/dl/"
+  command -v go >/dev/null 2>&1 || die "Go not found; please install Go (>=1.27) first: https://go.dev/dl/"
   ok "Go: $(go version)"
 
   # Embedding the frontend requires node to produce the static assets

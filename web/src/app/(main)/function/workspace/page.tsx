@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+
 import {
   DownloadIcon,
   FileIcon,
@@ -14,38 +15,19 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 
-import { WorkspaceFilePreview } from "@/components/workspace-file-preview";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Textarea } from "@/components/ui/textarea";
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from "@/components/ui/table";
-import {
-  Sheet,
-  SheetContent,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "@/components/ui/sheet";
+import { Sheet, SheetContent, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Dialog,
-  DialogContent,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Textarea } from "@/components/ui/textarea";
+import { WorkspaceFilePreview } from "@/components/workspace-file-preview";
 import { useNavigationHistory } from "@/hooks/use-navigation-history";
-import { cn } from "@/lib/utils";
 import { api } from "@/lib/api";
 import type { WorkspaceEntry, WorkspaceFile } from "@/lib/types";
+import { cn } from "@/lib/utils";
 
 function fmtSize(n: number): string {
   if (n < 1024) return `${n} B`;
@@ -72,7 +54,11 @@ type EditState = {
 
 export default function WorkspacePage() {
   const historyDefaults = React.useMemo(() => ({ path: "" }), []);
-  const { params: historyParams, hydrated: historyHydrated, update: updateHistory } = useNavigationHistory(historyDefaults);
+  const {
+    params: historyParams,
+    hydrated: historyHydrated,
+    update: updateHistory,
+  } = useNavigationHistory(historyDefaults);
   const path = historyParams.path ?? "";
   const [entries, setEntries] = React.useState<WorkspaceEntry[]>([]);
   const [loading, setLoading] = React.useState(true);
@@ -151,7 +137,12 @@ export default function WorkspacePage() {
   };
 
   const del = (e: WorkspaceEntry) => {
-    if (!window.confirm(`Delete the ${e.dir ? "directory" : "file"} "${e.name}"?${e.dir ? " (along with everything inside it)" : ""}`)) return;
+    if (
+      !window.confirm(
+        `Delete the ${e.dir ? "directory" : "file"} "${e.name}"?${e.dir ? " (along with everything inside it)" : ""}`,
+      )
+    )
+      return;
     api
       .workspaceDelete(e.path)
       .then(() => {
@@ -195,7 +186,7 @@ export default function WorkspacePage() {
       {/* The header: the breadcrumb plus the actions */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-1 text-sm">
-          <HardDriveIcon className="text-muted-foreground mr-1 size-4 shrink-0" />
+          <HardDriveIcon className="mr-1 size-4 shrink-0 text-muted-foreground" />
           {crumbs.map((c, i) => (
             <React.Fragment key={c.path}>
               {i > 0 && <span className="text-muted-foreground">/</span>}
@@ -204,7 +195,7 @@ export default function WorkspacePage() {
                 onClick={() => navigate(c.path)}
                 className={cn(
                   "max-w-[160px] truncate rounded px-1.5 py-0.5 hover:bg-accent",
-                  i === crumbs.length - 1 ? "text-foreground font-medium" : "text-muted-foreground",
+                  i === crumbs.length - 1 ? "font-medium text-foreground" : "text-muted-foreground",
                 )}
               >
                 {c.name}
@@ -222,13 +213,7 @@ export default function WorkspacePage() {
           <Button variant="ghost" size="icon" className="size-8" onClick={() => load(path)} title="Refresh">
             <RefreshCwIcon className={cn("size-4", loading && "animate-spin")} />
           </Button>
-          <input
-            ref={uploadRef}
-            type="file"
-            multiple
-            className="hidden"
-            onChange={(e) => doUpload(e.target.files)}
-          />
+          <input ref={uploadRef} type="file" multiple className="hidden" onChange={(e) => doUpload(e.target.files)} />
         </div>
       </div>
 
@@ -246,7 +231,7 @@ export default function WorkspacePage() {
             <TableBody>
               {entries.length === 0 && (
                 <TableRow>
-                  <TableCell colSpan={4} className="text-muted-foreground py-10 text-center text-sm">
+                  <TableCell colSpan={4} className="py-10 text-center text-muted-foreground text-sm">
                     {loading ? "Loading..." : "The directory is empty"}
                   </TableCell>
                 </TableRow>
@@ -262,12 +247,12 @@ export default function WorkspacePage() {
                       {e.dir ? (
                         <FolderIcon className="size-4 shrink-0 text-blue-500" />
                       ) : (
-                        <FileIcon className="text-muted-foreground size-4 shrink-0" />
+                        <FileIcon className="size-4 shrink-0 text-muted-foreground" />
                       )}
                       <span className="truncate font-mono text-sm">{e.name}</span>
                     </button>
                   </TableCell>
-                  <TableCell className="text-muted-foreground text-right font-mono text-xs">
+                  <TableCell className="text-right font-mono text-muted-foreground text-xs">
                     {e.dir ? "—" : fmtSize(e.size)}
                   </TableCell>
                   <TableCell className="text-muted-foreground text-xs">{fmtTime(e.mtime)}</TableCell>
@@ -279,7 +264,11 @@ export default function WorkspacePage() {
                           size="icon"
                           className="size-7"
                           title="Download"
-                          onClick={() => api.workspaceDownload(e.path).catch((err) => toast.error(`Download failed: ${(err as Error).message}`))}
+                          onClick={() =>
+                            api
+                              .workspaceDownload(e.path)
+                              .catch((err) => toast.error(`Download failed: ${(err as Error).message}`))
+                          }
                         >
                           <DownloadIcon className="size-3.5" />
                         </Button>
@@ -287,7 +276,7 @@ export default function WorkspacePage() {
                       <Button
                         variant="ghost"
                         size="icon"
-                        className="text-destructive size-7"
+                        className="size-7 text-destructive"
                         title="Delete"
                         onClick={() => del(e)}
                       >
@@ -355,7 +344,11 @@ export default function WorkspacePage() {
               </Tabs>
               <SheetFooter className="flex-row items-center justify-between border-t p-3">
                 <span className="text-muted-foreground text-xs">
-                  {edit.file.binary || edit.file.too_large ? "Read-only preview" : edit.dirty ? "Unsaved changes" : "In sync"}
+                  {edit.file.binary || edit.file.too_large
+                    ? "Read-only preview"
+                    : edit.dirty
+                      ? "Unsaved changes"
+                      : "In sync"}
                 </span>
                 <div className="flex gap-2">
                   <Button variant="outline" onClick={() => api.workspaceDownload(edit.file.path)}>

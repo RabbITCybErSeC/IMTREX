@@ -10,6 +10,7 @@ import (
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
+	"github.com/RabbITCybErSeC/IMTREX/internal/urlguard"
 )
 
 // Platform operation tools (for the builtin Auto agent): creating/editing skills, custom tools and MCP servers. They are all host tools,
@@ -246,7 +247,7 @@ func (s *Server) toolUpdateCustomTool() actool.CoreTool {
 // ---- MCP ----
 
 type mcpToolInput struct {
-	ID        int64           `json:"id"`
+	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Transport string          `json:"transport"`
 	Command   string          `json:"command"`
@@ -270,7 +271,7 @@ func mcpSchema(withID bool) map[string]any {
 	}
 	required := []string{"name", "transport"}
 	if withID {
-		props["id"] = map[string]any{"type": "integer", "description": "the id of the MCP server to modify"}
+		props["id"] = map[string]any{"type": "string", "description": "the id of the MCP server to modify"}
 		required = []string{"id", "name", "transport"}
 	}
 	return objSchema(props, required...)
@@ -297,19 +298,19 @@ func (s *Server) toolCreateMCP() actool.CoreTool {
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a mcpToolInput
 			_ = json.Unmarshal(in, &a)
-			a.ID = 0
+			a.ID = ""
 			if strings.TrimSpace(a.Name) == "" || strings.TrimSpace(a.Transport) == "" {
 				return actool.Errorf("name / transport are required"), nil
 			}
 			config := a.toDB()
-			if err := validatePanelMCPConfig(config); err != nil {
+			if err := urlguard.ValidatePanelMCPConfig(panelMCPConfig(config)); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			id, err := s.m.pg.SaveMCP(config)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			return actool.Text(fmt.Sprintf("mcp created: id=%d name=%s", id, a.Name)), nil
+			return actool.Text(fmt.Sprintf("mcp created: id=%s name=%s", id, a.Name)), nil
 		})
 }
 
@@ -319,16 +320,16 @@ func (s *Server) toolUpdateMCP() actool.CoreTool {
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a mcpToolInput
 			_ = json.Unmarshal(in, &a)
-			if a.ID == 0 {
+			if a.ID == "" {
 				return actool.Errorf("id is required"), nil
 			}
 			config := a.toDB()
-			if err := validatePanelMCPConfig(config); err != nil {
+			if err := urlguard.ValidatePanelMCPConfig(panelMCPConfig(config)); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			if _, err := s.m.pg.SaveMCP(config); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			return actool.Text(fmt.Sprintf("mcp updated: id=%d", a.ID)), nil
+			return actool.Text(fmt.Sprintf("mcp updated: id=%s", a.ID)), nil
 		})
 }

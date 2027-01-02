@@ -40,7 +40,7 @@ func NewRouter(config RouterConfig) *gin.Engine {
 	engine.Use(CSRFProtection())
 	engine.Use(apiPrefixMiddleware(config.IsAllowedOrigin, config.AuthVerifier))
 	engine.Use(RequestSizeLimit())
-	engine.NoRoute(noRouteHandler(config.WebUIHandler))
+	engine.NoRoute(noRouteHandler(config.WebUIHandler, config.PBHandler))
 	return engine
 }
 
@@ -62,9 +62,21 @@ func apiPrefixMiddleware(isAllowedOrigin func(string) bool, authVerifier AuthVer
 	}
 }
 
-func noRouteHandler(webUIHandler http.Handler) gin.HandlerFunc {
+func noRouteHandler(webUIHandler http.Handler, pbHandler gin.HandlerFunc) gin.HandlerFunc {
 	return func(ginCtx *gin.Context) {
-		if ginCtx.Request != nil && strings.HasPrefix(ginCtx.Request.URL.Path, "/api/") {
+		path := ""
+		if ginCtx.Request != nil && ginCtx.Request.URL != nil {
+			path = ginCtx.Request.URL.Path
+		}
+		if strings.HasPrefix(path, "/api/") {
+			ginCtx.String(http.StatusNotFound, "404 page not found\n")
+			return
+		}
+		if path == "/pb" || strings.HasPrefix(path, "/pb/") {
+			if pbHandler != nil {
+				pbHandler(ginCtx)
+				return
+			}
 			ginCtx.String(http.StatusNotFound, "404 page not found\n")
 			return
 		}

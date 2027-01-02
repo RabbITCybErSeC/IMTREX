@@ -9,7 +9,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -29,7 +28,7 @@ type archiveBatchItem struct {
 	OK      bool   `json:"ok"`
 	Queued  bool   `json:"queued"`
 	Error   string `json:"error,omitempty"`
-	Archive int64  `json:"archive_id,omitempty"`
+	Archive string `json:"archive_id,omitempty"`
 }
 
 func (s *Server) startTaskArchiveWorker() {
@@ -99,7 +98,7 @@ func reconcileInterruptedTaskArchiveObjects(pg *pgdb.DB, store archivestore.Stor
 		for _, archive := range archives.Items {
 			key := taskArchiveObjectKey(archive.ID, archive.TaskID)
 			if err := store.Delete(ctx, key); err != nil {
-				failures = append(failures, fmt.Errorf("archive %d: %w", archive.ID, err))
+				failures = append(failures, fmt.Errorf("archive %s: %w", archive.ID, err))
 			}
 		}
 		if page*100 >= archives.Total {
@@ -139,7 +138,7 @@ func (s *Server) runOneTaskArchiveJob() error {
 		if failErr := s.m.pg.FailTaskArchiveJob(job.ID, job.State, runErr); failErr != nil {
 			return errors.Join(runErr, failErr)
 		}
-		return fmt.Errorf("archive job %d (%s): %w", job.ID, job.State, runErr)
+		return fmt.Errorf("archive job %s (%s): %w", job.ID, job.State, runErr)
 	}
 	// Drain another queued item without waiting for the periodic poll.
 	s.notifyTaskArchiveWorker()
@@ -147,7 +146,7 @@ func (s *Server) runOneTaskArchiveJob() error {
 }
 
 func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
-	taskID := strconv.FormatInt(job.TaskID, 10)
+	taskID := job.TaskID
 	if !s.beginTaskDelete(taskID) {
 		return errors.New("the task is already being archived or deleted")
 	}
@@ -183,22 +182,9 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 			runErr = errors.Join(runErr, fileStage.rollback())
 		}
 	}()
-	streamPath := filepath.Join(fileStage.payload, filepath.FromSlash(pgdb.TaskArchiveLLMRecordsPath))
-	if err := os.MkdirAll(filepath.Dir(streamPath), archiveDirMode); err != nil {
-		return err
-	}
-	streamFile, err := os.OpenFile(streamPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, archiveFileMode)
-	if err != nil {
-		return err
-	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "snapshot_database", 20)
-	snapshot, snapshotErr := s.m.pg.SnapshotTaskArchiveWithLLMRecords(job.TaskID, streamFile)
-	var syncErr error
-	if snapshotErr == nil {
-		syncErr = streamFile.Sync()
-	}
-	closeErr := streamFile.Close()
-	if err := errors.Join(snapshotErr, syncErr, closeErr); err != nil {
+	snapshot, err := s.m.pg.SnapshotTaskArchiveToDirectory(job.TaskID, fileStage.payload)
+	if err != nil {
 		return err
 	}
 	if snapshot.ExplorationID != task.ExplorationID {
@@ -213,7 +199,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 		snapshot.DataCounts["traffic"] = trafficCount
 	}
 	archivePath := taskArchivePath(s.m.dir, job.ID, taskID)
-	evidenceSnapshots, err := pgdb.ArchiveEvidenceSnapshots(snapshot)
+	evidenceSnapshots, err := pgdb.ArchiveEvidenceSnapshotsFromDirectory(snapshot, fileStage.payload)
 	if err != nil {
 		return err
 	}
@@ -241,7 +227,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 			deleteCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			if err := store.Delete(deleteCtx, key); err != nil {
-				log.Printf("[task-archive] cleanup uploaded package for archive %d: %v", job.ID, err)
+				log.Printf("[task-archive] cleanup uploaded package for archive %s: %v", job.ID, err)
 			}
 		}()
 		file, err := os.Open(archivePath)
@@ -295,7 +281,7 @@ func (s *Server) archiveTask(job *pgdb.TaskArchive) (runErr error) {
 	s.taskAgentMu.Lock()
 	delete(s.taskAgents, taskID)
 	s.taskAgentMu.Unlock()
-	s.m.forgetTask(taskID, job.TaskID)
+	s.m.forgetTask(taskID)
 	return nil
 }
 
@@ -330,7 +316,7 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	if err := os.MkdirAll(restoreParent, archiveDirMode); err != nil {
 		return err
 	}
-	extracted, err := os.MkdirTemp(restoreParent, fmt.Sprintf("%d-", job.ID))
+	extracted, err := os.MkdirTemp(restoreParent, fmt.Sprintf("%s-", job.ID))
 	if err != nil {
 		return err
 	}
@@ -355,10 +341,10 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 	if err := json.Unmarshal(manifestRaw, &snapshot); err != nil {
 		return err
 	}
-	if snapshot.TaskID != job.TaskID || !pgdb.IsTaskArchiveFormatSupported(snapshot.FormatVersion) {
+	if snapshot.TaskID != job.TaskID || snapshot.FormatVersion != pgdb.TaskArchiveFormatVersion || !pgdb.IsTaskArchiveFormatSupported(snapshot.FormatVersion) {
 		return pgdb.ErrTaskArchiveFormatMismatch
 	}
-	evidenceSnapshots, err := pgdb.ArchiveEvidenceSnapshots(&snapshot)
+	evidenceSnapshots, err := pgdb.ArchiveEvidenceSnapshotsFromDirectory(&snapshot, extracted)
 	if err != nil {
 		return err
 	}
@@ -369,24 +355,6 @@ func (s *Server) restoreTaskArchive(job *pgdb.TaskArchive) (runErr error) {
 
 func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb.TaskArchiveSnapshot, extracted string) (runErr error) {
 	var err error
-	var llmRecordsFile *os.File
-	relative, hasStreamedLLMRecords := snapshot.StreamedTables["llm_records"]
-	if len(snapshot.StreamedTables) > 0 &&
-		(snapshot.FormatVersion < 2 || !hasStreamedLLMRecords || len(snapshot.StreamedTables) != 1 ||
-			relative != pgdb.TaskArchiveLLMRecordsPath) {
-		return pgdb.ErrTaskArchiveFormatMismatch
-	}
-	if hasStreamedLLMRecords {
-		llmRecordsFile, err = os.Open(filepath.Join(extracted, filepath.FromSlash(relative)))
-		if err != nil {
-			return err
-		}
-		defer func() {
-			if llmRecordsFile != nil {
-				_ = llmRecordsFile.Close()
-			}
-		}()
-	}
 	if s.m.traffic != nil {
 		_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "restore_traffic", 35)
 		if _, err := s.m.traffic.ImportArchive(filepath.Join(extracted, "traffic")); err != nil {
@@ -394,7 +362,7 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 		}
 	}
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "restore_files", 55)
-	files, err := installTaskArchiveFiles(s.m.dir, extracted, strconv.FormatInt(job.TaskID, 10), job.ID)
+	files, err := installTaskArchiveFiles(s.m.dir, extracted, job.TaskID, job.ID)
 	if err != nil {
 		return err
 	}
@@ -405,28 +373,18 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 		}
 	}()
 	_ = s.m.pg.UpdateTaskArchiveProgress(job.ID, "restore_database", 70)
-	var warnings []string
-	if llmRecordsFile != nil {
-		warnings, err = s.m.pg.RestoreTaskArchiveWithLLMRecords(
-			job.ID, snapshot, job.RemainingTimeoutSeconds, llmRecordsFile,
-		)
-		closeErr := llmRecordsFile.Close()
-		llmRecordsFile = nil
-		err = errors.Join(err, closeErr)
-	} else {
-		warnings, err = s.m.pg.RestoreTaskArchive(job.ID, snapshot, job.RemainingTimeoutSeconds)
-	}
+	warnings, err := s.m.pg.RestoreTaskArchiveFromDirectory(job.ID, snapshot, job.RemainingTimeoutSeconds, extracted)
 	if err != nil {
 		return err
 	}
 	for _, warning := range warnings {
-		log.Printf("[task-archive] restored task %d with warning: %s", job.TaskID, warning)
+		log.Printf("[task-archive] restored task %s with warning: %s", job.TaskID, warning)
 	}
 	if len(warnings) > 0 {
 		if _, err := s.m.pg.Exploration(snapshot.ExplorationID).AppendActivity(pgdb.Activity{
 			Worker: "system", Kind: "system", Summary: "the task was restored, but some links were degraded", Detail: strings.Join(warnings, "\n"),
 		}); err != nil {
-			log.Printf("[task-archive] persist restore warnings for task %d: %v", job.TaskID, err)
+			log.Printf("[task-archive] persist restore warnings for task %s: %v", job.TaskID, err)
 		}
 	}
 	databaseRestored = true
@@ -444,8 +402,8 @@ func (s *Server) restoreTaskArchivePayload(job *pgdb.TaskArchive, snapshot *pgdb
 	return nil
 }
 
-func (s *Server) loadRestoredTask(taskID int64) {
-	id := strconv.FormatInt(taskID, 10)
+func (s *Server) loadRestoredTask(taskID string) {
+	id := taskID
 	var restored *Task
 	for _, task := range s.m.LoadExisting() {
 		if task.ID == id {
@@ -503,14 +461,14 @@ func (s *Server) deleteTaskArchive(job *pgdb.TaskArchive) error {
 	}
 	if moved {
 		if err := os.Remove(staged); err != nil && !os.IsNotExist(err) {
-			log.Printf("[task-archive] archived task %d metadata deleted; stale package cleanup failed: %v", job.TaskID, err)
+			log.Printf("[task-archive] archived task %s metadata deleted; stale package cleanup failed: %v", job.TaskID, err)
 		}
 	}
 	return nil
 }
 
-func taskArchiveObjectKey(archiveID, taskID int64) string {
-	return fmt.Sprintf("task-%d-%d.tar.zst", taskID, archiveID)
+func taskArchiveObjectKey(archiveID, taskID string) string {
+	return fmt.Sprintf("task-%s-%s.tar.zst", taskID, archiveID)
 }
 
 func taskArchiveS3Reference(key string) string {
@@ -533,8 +491,8 @@ func parseTaskArchiveS3Reference(reference string) (key string, isS3 bool, err e
 	return key, true, nil
 }
 
-func downloadTaskArchiveFromStore(ctx context.Context, store archivestore.Store, key, restoreParent string, archiveID int64) (string, func(), error) {
-	directory, err := os.MkdirTemp(restoreParent, fmt.Sprintf("%d-package-", archiveID))
+func downloadTaskArchiveFromStore(ctx context.Context, store archivestore.Store, key, restoreParent string, archiveID string) (string, func(), error) {
+	directory, err := os.MkdirTemp(restoreParent, fmt.Sprintf("%s-package-", archiveID))
 	if err != nil {
 		return "", nil, err
 	}
@@ -600,18 +558,18 @@ func validateArchivePath(dataDir, candidate string) error {
 	return nil
 }
 
-func normalizeArchiveIDs(ids []int64) ([]int64, error) {
+func normalizeArchiveIDs(ids []string) ([]string, error) {
 	if len(ids) == 0 {
 		return nil, errors.New("archive_ids must not be empty")
 	}
 	if len(ids) > 100 {
 		return nil, errors.New("at most 100 archives can be processed at once")
 	}
-	seen := map[int64]bool{}
-	out := make([]int64, 0, len(ids))
+	seen := map[string]bool{}
+	out := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if id <= 0 {
-			return nil, fmt.Errorf("archive id %d is invalid", id)
+		if id == "" {
+			return nil, fmt.Errorf("archive id %s is invalid", id)
 		}
 		if !seen[id] {
 			seen[id] = true
@@ -626,15 +584,15 @@ func (s *Server) orderLiveTaskArchiveBatch(ids []string) []string {
 	for _, id := range ids {
 		if task, ok := s.m.Task(id); ok {
 			for _, sourceID := range task.lifecycleSnapshot().SourceTaskIDs {
-				sources[id] = append(sources[id], strconv.FormatInt(sourceID, 10))
+				sources[id] = append(sources[id], sourceID)
 			}
 		}
 	}
 	return topoTaskIDs(ids, sources, false)
 }
 
-func (s *Server) orderColdTaskArchiveBatch(ids []int64, restore bool) []int64 {
-	taskToArchive := map[string]int64{}
+func (s *Server) orderColdTaskArchiveBatch(ids []string, restore bool) []string {
+	taskToArchive := map[string]string{}
 	sources := map[string][]string{}
 	var taskIDs []string
 	for _, id := range ids {
@@ -642,16 +600,16 @@ func (s *Server) orderColdTaskArchiveBatch(ids []int64, restore bool) []int64 {
 		if err != nil || archive == nil {
 			continue
 		}
-		taskID := strconv.FormatInt(archive.TaskID, 10)
+		taskID := archive.TaskID
 		taskToArchive[taskID] = id
 		taskIDs = append(taskIDs, taskID)
 		for _, sourceID := range archive.SourceTaskIDs {
-			sources[taskID] = append(sources[taskID], strconv.FormatInt(sourceID, 10))
+			sources[taskID] = append(sources[taskID], sourceID)
 		}
 	}
 	orderedTasks := topoTaskIDs(taskIDs, sources, restore)
-	ordered := make([]int64, 0, len(ids))
-	seen := map[int64]bool{}
+	ordered := make([]string, 0, len(ids))
+	seen := map[string]bool{}
 	for _, taskID := range orderedTasks {
 		id := taskToArchive[taskID]
 		ordered = append(ordered, id)

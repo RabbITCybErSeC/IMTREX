@@ -474,7 +474,7 @@ func (proxy *Proxy) handleHTTPPlain(role proxyRole, writer http.ResponseWriter, 
 	defer transport.CloseIdleConnections()
 	if role == frontRole && proxy.captureUpstream != nil {
 		outbound.Header.Set(CaptureTokenHeader, proxy.config.CaptureToken)
-		outbound.Header.Set(CaptureTaskHeader, strconv.FormatInt(proxy.policy.TaskID, 10))
+		outbound.Header.Set(CaptureTaskHeader, proxy.policy.TaskID)
 		transport.Proxy = http.ProxyURL(proxy.captureUpstream)
 		transport.DialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
 	} else {
@@ -509,7 +509,7 @@ func (proxy *Proxy) connectCaptureUpstream(ctx context.Context, targetAddress st
 	}
 	requestText := "CONNECT " + targetAddress + " HTTP/1.1\r\nHost: " + targetAddress + "\r\n" +
 		CaptureTokenHeader + ": " + proxy.config.CaptureToken + "\r\n" +
-		CaptureTaskHeader + ": " + strconv.FormatInt(proxy.policy.TaskID, 10) + "\r\n\r\n"
+		CaptureTaskHeader + ": " + proxy.policy.TaskID + "\r\n\r\n"
 	if _, err := io.WriteString(connection, requestText); err != nil {
 		connection.Close()
 		return nil, err

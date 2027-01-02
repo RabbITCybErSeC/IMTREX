@@ -1,9 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"log"
+	"net/http"
 	"net/url"
 	"sort"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/server/api"
+	"github.com/RabbITCybErSeC/IMTREX/sharedbrowser"
 	"github.com/RabbITCybErSeC/IMTREX/traffic"
 )
 
@@ -53,7 +56,7 @@ func (service *explorationService) Intents(taskQuery string, limit int, before i
 		return taskNodeDTOs(intents), nil
 	}
 
-	items, hasMore, err := taskIntentHistoryPage(task.Store, before, cappedLimit, false, 0)
+	items, hasMore, err := taskIntentHistoryPage(task.Store, before, cappedLimit, false, "")
 	if err != nil {
 		log.Printf("[intents] task=%s before=%d limit=%d: %v", task.ID, before, cappedLimit, err)
 		return nil, &api.ServiceError{Cause: err}
@@ -70,7 +73,7 @@ func (service *explorationService) Intents(taskQuery string, limit int, before i
 		items = append(items, sourceItems...)
 		hasMore = hasMore || sourceMore
 	}
-	sort.Slice(items, func(i, j int) bool { return items[i].ID > items[j].ID })
+	sort.Slice(items, func(i, j int) bool { return items[i].Seq > items[j].Seq })
 	if len(items) > cappedLimit {
 		items = items[:cappedLimit]
 		hasMore = true
@@ -129,8 +132,8 @@ func (service *explorationService) Nodes(query api.ExplorationNodesQuery) (map[s
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
-	ids := make([]int64, 0, len(nodes))
-	onPage := make(map[int64]bool, len(nodes))
+	ids := make([]string, 0, len(nodes))
+	onPage := make(map[string]bool, len(nodes))
 	for _, node := range nodes {
 		ids = append(ids, node.ID)
 		onPage[node.ID] = true
@@ -139,7 +142,7 @@ func (service *explorationService) Nodes(query api.ExplorationNodesQuery) (map[s
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
-	neighbourSet := map[int64]bool{}
+	neighbourSet := map[string]bool{}
 	for _, edge := range edges {
 		if !onPage[edge.From] {
 			neighbourSet[edge.From] = true
@@ -148,7 +151,7 @@ func (service *explorationService) Nodes(query api.ExplorationNodesQuery) (map[s
 			neighbourSet[edge.To] = true
 		}
 	}
-	neighbourIDs := make([]int64, 0, len(neighbourSet))
+	neighbourIDs := make([]string, 0, len(neighbourSet))
 	for id := range neighbourSet {
 		neighbourIDs = append(neighbourIDs, id)
 	}
@@ -158,7 +161,7 @@ func (service *explorationService) Nodes(query api.ExplorationNodesQuery) (map[s
 	}
 	refs := make(map[string]TaskNodeDTO, len(neighbours))
 	for _, node := range neighbours {
-		refs[i64s(node.ID)] = taskNodeDTO(node)
+		refs[node.ID] = taskNodeDTO(node)
 	}
 	return map[string]any{
 		"items":  taskNodeDTOs(nodes),
@@ -171,7 +174,7 @@ func (service *explorationService) Nodes(query api.ExplorationNodesQuery) (map[s
 	}, nil
 }
 
-func (service *explorationService) Activity(taskQuery string, since int64, limit int, intentID *int64) (any, int64, error) {
+func (service *explorationService) Activity(taskQuery string, since int64, limit int, intentID *string) (any, int64, error) {
 	task := service.server.m.ResolveTask(taskQuery)
 	if task == nil {
 		return []any{}, 0, nil
@@ -225,7 +228,7 @@ func (service *explorationService) ActivityHistory(taskQuery string, session str
 	}
 	var items []db.Activity
 	var hasMore bool
-	if sourceTaskID > 0 {
+	if sourceTaskID != "" {
 		items, hasMore, err = store.ActivityPageForTerminalIntent(*filter.NodeID, before, cappedLimit)
 	} else {
 		items, hasMore, err = store.ActivityPage(filter, before, cappedLimit)
@@ -234,7 +237,7 @@ func (service *explorationService) ActivityHistory(taskQuery string, session str
 		log.Printf("[activity/history] task=%s session=%s before=%d limit=%d: %v", task.ID, session, before, cappedLimit, err)
 		return nil, &api.ServiceError{Cause: err}
 	}
-	if sourceTaskID > 0 {
+	if sourceTaskID != "" {
 		for index := range items {
 			items[index].SourceTaskID = sourceTaskID
 			items[index].Inherited = true
@@ -242,7 +245,7 @@ func (service *explorationService) ActivityHistory(taskQuery string, session str
 	}
 	earliest := before
 	if len(items) > 0 {
-		earliest = items[0].ID
+		earliest = items[0].Seq
 	}
 	return map[string]any{
 		"items":           activityDTOs(items),
@@ -287,7 +290,7 @@ func (service *explorationService) NewMainSession(taskQuery string) (map[string]
 	}, nil
 }
 
-func (service *explorationService) StreamActivity(taskQuery string, intentID *int64) (*api.ActivityStreamSession, error) {
+func (service *explorationService) StreamActivity(taskQuery string, intentID *string) (*api.ActivityStreamSession, error) {
 	task := service.server.m.ResolveTask(taskQuery)
 	if task == nil {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
@@ -304,7 +307,7 @@ func (service *explorationService) StreamActivity(taskQuery string, intentID *in
 			events := make([]api.ActivitySSEEvent, 0, len(items))
 			for _, item := range items {
 				payload, _ := json.Marshal(activityDTO(item))
-				events = append(events, api.ActivitySSEEvent{ID: item.ID, Data: payload})
+				events = append(events, api.ActivitySSEEvent{ID: item.Seq, Data: payload})
 			}
 			return events, cursor, nil
 		},
@@ -314,7 +317,7 @@ func (service *explorationService) StreamActivity(taskQuery string, intentID *in
 				return api.ActivitySSEEvent{}, false
 			}
 			payload, _ := json.Marshal(activityDTO(item))
-			return api.ActivitySSEEvent{ID: item.ID, Data: payload}, true
+			return api.ActivitySSEEvent{ID: item.Seq, Data: payload}, true
 		},
 		Unsubscribe: unsubscribe,
 	}, nil
@@ -446,6 +449,44 @@ func maskTrafficProxyPassword(raw string) string {
 	prefix := parsed.Scheme + "://"
 	protected := ":" + maskedTrafficProxyPassword + "@"
 	return prefix + url.User(username).String() + protected + strings.TrimPrefix(parsed.String(), prefix)
+}
+
+func (service *explorationService) IngestTrafficCapture(ctx context.Context, batch sharedbrowser.CaptureBatch) (int, error) {
+	if service == nil || service.server == nil || service.server.m == nil {
+		return 0, &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic capture is unavailable"}
+	}
+	store := service.server.m.Traffic()
+	if store == nil {
+		return 0, &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic capture is unavailable"}
+	}
+	imported := 0
+	for _, exchange := range batch.Exchanges {
+		rec := traffic.ExternalExchange{
+			TS: exchange.Timestamp, TaskID: batch.TaskID, Method: exchange.Method, URL: exchange.URL,
+			Status: exchange.Status, ContentType: exchange.ContentType,
+			ReqBody: []byte(exchange.RequestBody), RespBody: []byte(exchange.ResponseBody),
+			ReqHeaders: headerMapToHTTP(exchange.RequestHeaders), RespHeaders: headerMapToHTTP(exchange.ResponseHeaders),
+		}
+		if rec.TS == 0 {
+			rec.TS = batch.CapturedAt
+		}
+		if err := store.RecordExternal(rec); err != nil {
+			return imported, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
+		}
+		imported++
+	}
+	return imported, nil
+}
+
+func headerMapToHTTP(values map[string]string) http.Header {
+	if len(values) == 0 {
+		return nil
+	}
+	header := make(http.Header, len(values))
+	for key, value := range values {
+		header.Set(key, value)
+	}
+	return header
 }
 
 func (service *explorationService) GetTrafficStream(query api.TrafficStreamQuery) (map[string]any, error) {

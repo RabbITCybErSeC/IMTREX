@@ -30,11 +30,11 @@ type TrafficRewriteToggleRequest struct {
 // traffic listing enhancement.
 type TrafficRewriteService interface {
 	ListTrafficRewriteRules(ctx context.Context) (any, error)
-	GetTrafficRewriteRule(ctx context.Context, id int64) (any, error)
+	GetTrafficRewriteRule(ctx context.Context, id string) (any, error)
 	CreateTrafficRewriteRule(ctx context.Context, request TrafficRewriteRuleRequest) (any, error)
-	UpdateTrafficRewriteRule(ctx context.Context, id int64, request TrafficRewriteRuleRequest) (any, error)
-	DeleteTrafficRewriteRule(ctx context.Context, id int64) error
-	ToggleTrafficRewriteRule(ctx context.Context, id int64, enabled *bool) (any, error)
+	UpdateTrafficRewriteRule(ctx context.Context, id string, request TrafficRewriteRuleRequest) (any, error)
+	DeleteTrafficRewriteRule(ctx context.Context, id string) error
+	ToggleTrafficRewriteRule(ctx context.Context, id string, enabled *bool) (any, error)
 	GetTrafficWithRewrite(ctx context.Context, query TrafficPageQuery, rewritten string) (map[string]any, error)
 }
 
@@ -52,14 +52,7 @@ func NewTrafficRewriteHandler(service TrafficRewriteService) *TrafficRewriteHand
 // middleware wraps the traffic route.
 func (handler *TrafficRewriteHandler) RegisterRoutes(engine *gin.Engine) {
 	engine.Use(handler.rewrittenTrafficMiddleware())
-	engine.GET("/api/traffic/rewrite-rules", handler.listRules)
-	engine.POST("/api/traffic/rewrite-rules", handler.createRule)
-	engine.GET("/api/traffic/rewrite-rules/:id", handler.getRule)
-	engine.PUT("/api/traffic/rewrite-rules/:id", handler.updateRule)
-	engine.PATCH("/api/traffic/rewrite-rules/:id", handler.updateRule)
-	engine.DELETE("/api/traffic/rewrite-rules/:id", handler.deleteRule)
-	engine.POST("/api/traffic/rewrite-rules/:id/toggle", handler.toggleRule)
-	engine.PATCH("/api/traffic/rewrite-rules/:id/toggle", handler.toggleRule)
+	// Rewrite rules are managed directly through PocketBase; the middleware remains for GET /api/traffic.
 }
 
 func (handler *TrafficRewriteHandler) rewrittenTrafficMiddleware() gin.HandlerFunc {
@@ -106,7 +99,7 @@ func (handler *TrafficRewriteHandler) listRules(ginCtx *gin.Context) {
 }
 
 func (handler *TrafficRewriteHandler) getRule(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid traffic rewrite rule id")
+	id, ok := parsePathID(ginCtx, "id", "invalid traffic rewrite rule id")
 	if !ok {
 		return
 	}
@@ -133,7 +126,7 @@ func (handler *TrafficRewriteHandler) createRule(ginCtx *gin.Context) {
 }
 
 func (handler *TrafficRewriteHandler) updateRule(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid traffic rewrite rule id")
+	id, ok := parsePathID(ginCtx, "id", "invalid traffic rewrite rule id")
 	if !ok {
 		return
 	}
@@ -151,7 +144,7 @@ func (handler *TrafficRewriteHandler) updateRule(ginCtx *gin.Context) {
 }
 
 func (handler *TrafficRewriteHandler) deleteRule(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid traffic rewrite rule id")
+	id, ok := parsePathID(ginCtx, "id", "invalid traffic rewrite rule id")
 	if !ok {
 		return
 	}
@@ -163,7 +156,7 @@ func (handler *TrafficRewriteHandler) deleteRule(ginCtx *gin.Context) {
 }
 
 func (handler *TrafficRewriteHandler) toggleRule(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid traffic rewrite rule id")
+	id, ok := parsePathID(ginCtx, "id", "invalid traffic rewrite rule id")
 	if !ok {
 		return
 	}

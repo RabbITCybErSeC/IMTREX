@@ -24,8 +24,8 @@ func TestMCPProtocolAndToolsAgainstMockAPI(t *testing.T) {
 		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_task_coverage","arguments":{"task_id":"7"}}}`,
 		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"get_task_egress","arguments":{"task_id":"7"}}}`,
 		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"list_findings","arguments":{"task_id":"7","severity":"high","query":"sql injection","page":2,"limit":50}}}`,
-		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"get_finding","arguments":{"finding_id":42,"context_task":"7"}}}`,
-		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"start_finding_retest","arguments":{"finding_id":42,"notes":"confirm fix"}}}`,
+		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"get_finding","arguments":{"finding_id":"f00000000000042","context_task":"7"}}}`,
+		`{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"start_finding_retest","arguments":{"finding_id":"f00000000000042","notes":"confirm fix"}}}`,
 		`{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"get_task_report","arguments":{"task_id":"7"}}}`,
 		`{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"get_task","arguments":{"task_id":"404"}}}`,
 		`{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"get_task","arguments":{"task_id":"500"}}}`,
@@ -100,7 +100,7 @@ func TestMCPProtocolAndToolsAgainstMockAPI(t *testing.T) {
 		{7, "8", `{"enabled":true,"by_type":[]}`},
 		{8, "9", `{"task_id":"7","domains":["example.com"]}`},
 		{9, "10", `{"items":[{"id":"42","severity":"high"}],"total":1,"page":2,"page_size":50}`},
-		{10, "11", `{"id":"42","finding_id":"42"}`},
+		{10, "11", `{"id":"f00000000000042","finding_id":"f00000000000042"}`},
 		{11, "12", `{"retest":{"id":1},"created":true}`},
 		{12, "13", "# IMTREX report\n"},
 		{15, "16", `{"id":"7","status":"running"}`},
@@ -163,7 +163,7 @@ func TestProtocolAndArgumentErrorsReturnStructuredResponses(t *testing.T) {
 		`{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_task","arguments":{}}}`,
 		`{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"get_task","arguments":{"task_id":"7","extra":true}}}`,
 		`{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_task","arguments":{"task_id":"bad/id"}}}`,
-		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_finding","arguments":{"finding_id":0}}}`,
+		`{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"get_finding","arguments":{"finding_id":""}}}`,
 		`{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"list_findings","arguments":{"limit":500}}}`,
 		`{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"start_task","arguments":{"goal":"   "}}}`,
 		`{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"start_task","arguments":{"goal":"test","timeout_seconds":-1}}}`,
@@ -380,12 +380,12 @@ func newMockIMTREX(t *testing.T, token string, requestCount *atomic.Int32) *http
 				t.Errorf("unexpected list_findings query: %s", request.URL.RawQuery)
 			}
 			writeMockJSON(writer, http.StatusOK, `{"items":[{"id":"42","severity":"high"}],"total":1,"page":2,"page_size":50}`)
-		case "/api/exploration/findings/42":
+		case "/api/exploration/findings/f00000000000042":
 			if request.URL.Query().Get("context_task") != "7" {
 				t.Errorf("unexpected context_task: %s", request.URL.RawQuery)
 			}
-			writeMockJSON(writer, http.StatusOK, `{"id":"42","finding_id":"42"}`)
-		case "/api/exploration/findings/42/retests":
+			writeMockJSON(writer, http.StatusOK, `{"id":"f00000000000042","finding_id":"f00000000000042"}`)
+		case "/api/exploration/findings/f00000000000042/retests":
 			var payload struct {
 				Notes string `json:"notes"`
 			}

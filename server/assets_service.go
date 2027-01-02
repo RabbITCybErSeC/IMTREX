@@ -27,10 +27,10 @@ func newAssetService(server *Server) *assetService {
 // resolveAssetCompanyFilter reports whether the requested company filter is
 // invalid or refers to a company that does not exist.
 func (service *assetService) resolveAssetCompanyFilter(pg *db.DB, query api.AssetListQuery) (bool, error) {
-	if query.CompanyInvalid || query.CompanyID < 0 {
+	if query.CompanyInvalid {
 		return true, nil
 	}
-	if query.CompanyID == 0 {
+	if query.CompanyID == "" {
 		return false, nil
 	}
 	company, err := pg.Companies().GetCompany(query.CompanyID)
@@ -40,8 +40,8 @@ func (service *assetService) resolveAssetCompanyFilter(pg *db.DB, query api.Asse
 	return company == nil, nil
 }
 
-func combineCompanyDSL(dsl string, companyID int64) string {
-	companyClause := fmt.Sprintf("company_id==%d", companyID)
+func combineCompanyDSL(dsl string, companyID string) string {
+	companyClause := fmt.Sprintf("company_id==%q", companyID)
 	trimmed := strings.TrimSpace(dsl)
 	if trimmed == "" {
 		return companyClause
@@ -75,7 +75,7 @@ func (service *assetService) ListAssets(_ context.Context, query api.AssetListQu
 	var rows []*db.Asset
 	// Count first so offsets past the tail return an empty page without scanning rows.
 	total := 0
-	useDSL := query.DSL != "" || (query.CompanyID > 0 && query.TaskID > 0)
+	useDSL := query.DSL != "" || (query.CompanyID != "" && query.TaskID != "")
 
 	if useDSL {
 		dsl := query.DSL
@@ -84,7 +84,7 @@ func (service *assetService) ListAssets(_ context.Context, query api.AssetListQu
 				return api.AssetListResult{}, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error()}
 			}
 		}
-		if query.CompanyID > 0 {
+		if query.CompanyID != "" {
 			dsl = combineCompanyDSL(dsl, query.CompanyID)
 		}
 		if err := db.ValidateDSL(dsl); err != nil {
@@ -96,12 +96,12 @@ func (service *assetService) ListAssets(_ context.Context, query api.AssetListQu
 		}
 	} else {
 		switch {
-		case query.CompanyID > 0:
+		case query.CompanyID != "":
 			total, err = store.CountByCompany(query.CompanyID, assetType)
 			if err == nil && offset < total {
 				rows, err = store.QueryByCompany(query.CompanyID, assetType, limit, offset)
 			}
-		case query.TaskID > 0:
+		case query.TaskID != "":
 			total, err = store.CountByTask(query.TaskID, assetType)
 			if err == nil && offset < total {
 				rows, err = store.QueryByTask(query.TaskID, assetType, limit, offset)
@@ -128,14 +128,14 @@ func (service *assetService) ListAssets(_ context.Context, query api.AssetListQu
 	}, nil
 }
 
-func (service *assetService) AssetCounts(_ context.Context, taskID int64) (map[string]int, error) {
+func (service *assetService) AssetCounts(_ context.Context, taskID string) (map[string]int, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
 	store := pg.Assets()
 	var counts map[string]int
-	if taskID > 0 {
+	if taskID != "" {
 		counts, err = store.CountsByTypeForTask(taskID)
 	} else {
 		counts, err = store.CountsByType()
@@ -146,7 +146,7 @@ func (service *assetService) AssetCounts(_ context.Context, taskID int64) (map[s
 	return counts, nil
 }
 
-func (service *assetService) AssetCountsForCompany(_ context.Context, companyID, taskID int64) (map[string]int, error) {
+func (service *assetService) AssetCountsForCompany(_ context.Context, companyID, taskID string) (map[string]int, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -167,7 +167,7 @@ func (service *assetService) AssetCountsForCompany(_ context.Context, companyID,
 		if asset == nil {
 			continue
 		}
-		if taskID > 0 && !slices.Contains(asset.TaskIDs, taskID) {
+		if taskID != "" && !slices.Contains(asset.TaskIDs, taskID) {
 			continue
 		}
 		counts[asset.Type]++
@@ -191,7 +191,7 @@ func (service *assetService) InsertAssets(_ context.Context, request api.InsertA
 			errs = append(errs, api.InsertAssetError{Index: index, Error: err.Error()})
 			continue
 		}
-		if request.TaskID > 0 {
+		if request.TaskID != "" {
 			_ = store.SetTaskAssetSource(request.TaskID, id, "api", "registered through the asset API", nil)
 		}
 		results = append(results, api.InsertAssetResult{Index: index, ID: id, Type: item.Type})
@@ -202,7 +202,7 @@ func (service *assetService) InsertAssets(_ context.Context, request api.InsertA
 	}, nil
 }
 
-func (service *assetService) DeleteAssets(_ context.Context, ids []int64) (int64, error) {
+func (service *assetService) DeleteAssets(_ context.Context, ids []string) (int64, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return 0, err
@@ -283,7 +283,7 @@ func (service *assetService) CreateCompany(_ context.Context, request api.Create
 	}, nil
 }
 
-func (service *assetService) GetCompany(_ context.Context, companyID int64) (api.CompanyDetail, error) {
+func (service *assetService) GetCompany(_ context.Context, companyID string) (api.CompanyDetail, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return api.CompanyDetail{}, err
@@ -307,7 +307,7 @@ func (service *assetService) GetCompany(_ context.Context, companyID int64) (api
 	}, nil
 }
 
-func (service *assetService) DeleteCompany(_ context.Context, companyID int64, deleteAssets bool) (api.DeleteCompanyResult, error) {
+func (service *assetService) DeleteCompany(_ context.Context, companyID string, deleteAssets bool) (api.DeleteCompanyResult, error) {
 	if _, err := service.server.requirePG(); err != nil {
 		return api.DeleteCompanyResult{}, err
 	}
@@ -324,7 +324,7 @@ func (service *assetService) DeleteCompany(_ context.Context, companyID int64, d
 	}, nil
 }
 
-func (service *assetService) UpdateCompanyScope(_ context.Context, companyID int64, request api.UpdateCompanyScopeRequest) (api.UpdateCompanyScopeResult, error) {
+func (service *assetService) UpdateCompanyScope(_ context.Context, companyID string, request api.UpdateCompanyScopeRequest) (api.UpdateCompanyScopeResult, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return api.UpdateCompanyScopeResult{}, err
@@ -656,7 +656,7 @@ func (service *assetService) ScopeSentrySync(ctx context.Context, request api.Sc
 	}, nil
 }
 
-func upsertAssetItem(store *db.AssetStore, taskID int64, item api.InsertAssetItem) (int64, error) {
+func upsertAssetItem(store *db.AssetStore, taskID string, item api.InsertAssetItem) (string, error) {
 	switch item.Type {
 	case "root_domain":
 		return store.UpsertRootDomain(db.UpsertRootDomainReq{Domain: item.Domain, ICP: item.ICP, TaskID: taskID})
@@ -722,7 +722,7 @@ func upsertAssetItem(store *db.AssetStore, taskID int64, item api.InsertAssetIte
 			TaskID: taskID,
 		})
 	default:
-		return 0, fmt.Errorf("unknown type: %s", item.Type)
+		return "", fmt.Errorf("unknown type: %s", item.Type)
 	}
 }
 

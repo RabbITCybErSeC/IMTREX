@@ -13,24 +13,21 @@ import (
 	"github.com/RabbITCybErSeC/IMTREX/report"
 )
 
-func setupAgentCoverageTask(t *testing.T) (*db.DB, *ToolSet, *db.Task, int64, func()) {
+func setupAgentCoverageTask(t *testing.T) (*db.DB, *ToolSet, *db.Task, string, func()) {
 	t.Helper()
 	d := testDB(t)
 	task, err := d.CreateTask("agent coverage", "verify record_coverage and coverage mode frontier gating", nil, 0, 0)
 	if err != nil {
-		_ = d.Close()
 		t.Fatal(err)
 	}
 	domain := fmt.Sprintf("agent-coverage-%d.example.test", time.Now().UnixNano())
 	if _, err := d.Assets().RegisterTaskAssetScopes(task.ID, []db.ScopeInput{{Kind: "domain", Value: domain}}); err != nil {
 		_ = d.DeleteTask(task.ID)
-		_ = d.Close()
 		t.Fatal(err)
 	}
 	assets, err := d.Assets().QueryByTask(task.ID, "root_domain", 10, 0)
 	if err != nil || len(assets) == 0 {
 		_ = d.DeleteTask(task.ID)
-		_ = d.Close()
 		t.Fatalf("task asset lookup: assets=%+v err=%v", assets, err)
 	}
 	assetID := assets[0].ID
@@ -38,9 +35,8 @@ func setupAgentCoverageTask(t *testing.T) (*db.DB, *ToolSet, *db.Task, int64, fu
 	toolSet.SetTaskID(task.ID)
 	toolSet.SetAssetStore(d.Assets(), d.Companies())
 	cleanup := func() {
-		_, _ = d.Assets().DeleteByIDs([]int64{assetID})
+		_, _ = d.Assets().DeleteByIDs([]string{assetID})
 		_ = d.DeleteTask(task.ID)
-		_ = d.Close()
 	}
 	return d, toolSet, task, assetID, cleanup
 }
@@ -72,11 +68,11 @@ func TestToolSchemaRecordCoverageAnchored(t *testing.T) {
 		t.Fatalf("tool name = %q, want record_coverage", tool.Name())
 	}
 	schema := tool.InputSchema()
-	single := json.RawMessage(`{"asset_id":7,"surface":"api.example.test","risk_class":"injection","status":"examined","notes":"tested"}`)
+	single := json.RawMessage(`{"asset_id":"a00000000000007","surface":"api.example.test","risk_class":"injection","status":"examined","notes":"tested"}`)
 	if err := actool.ValidateInput(schema, single); err != nil {
 		t.Fatalf("record_coverage schema rejects valid single input: %v", err)
 	}
-	batch := json.RawMessage(`{"entries":[{"surface":"api.example.test","risk_class":"ssrf","status":"open","notes":"untested"},{"asset_id":7,"surface":"web","risk_class":"authentication","status":"ruled_out"}]}`)
+	batch := json.RawMessage(`{"entries":[{"surface":"api.example.test","risk_class":"ssrf","status":"open","notes":"untested"},{"asset_id":"a00000000000007","surface":"web","risk_class":"authentication","status":"ruled_out"}]}`)
 	if err := actool.ValidateInput(schema, batch); err != nil {
 		t.Fatalf("record_coverage schema rejects valid batch input: %v", err)
 	}
@@ -123,7 +119,7 @@ func TestCoverageToolRecordsLedgerAndOverview(t *testing.T) {
 		"asset_id": assetID, "surface": "api.example.test", "risk_class": "injection",
 		"status": "examined", "notes": "harmless input reflected safely",
 	})
-	if int64(single["id"].(float64)) <= 0 || single["updated_by"] != "worker-1" {
+	if id, _ := single["id"].(string); id == "" || single["updated_by"] != "worker-1" {
 		t.Fatalf("single record result = %+v", single)
 	}
 	_, batch := callCoverageTool(t, tool, map[string]any{
@@ -182,11 +178,11 @@ func TestCoverageModeRefusesProveGoalUntilFrontierComplete(t *testing.T) {
 	}
 	findingID, err := store.AddNode(db.KindFinding, map[string]any{
 		"vulnclass": "idor", "severity": "high", "summary": "confirmed access-control gap",
-	}, 5, "confirmed", "worker-1", []int64{assetID})
+	}, 5, "confirmed", "worker-1", []string{assetID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(`UPDATE tasks SET task_mode='coverage' WHERE id=$1`, task.ID); err != nil {
+	if err := d.SetTaskMode(task.ID, db.TaskModeCoverage); err != nil {
 		t.Fatal(err)
 	}
 	toolSet.ensureCoverageFrontier()
@@ -196,7 +192,7 @@ func TestCoverageModeRefusesProveGoalUntilFrontierComplete(t *testing.T) {
 	}
 	prove := toolSet.proveGoal()
 	refused, err := prove.Call(context.Background(), json.RawMessage(fmt.Sprintf(
-		`{"goal_id":%d,"evidence_id":%d,"reason":"confirmed"}`, goalID, findingID)), nil)
+		`{"goal_id":%q,"evidence_id":%q,"reason":"confirmed"}`, goalID, findingID)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +231,7 @@ func TestCoverageModeRefusesProveGoalUntilFrontierComplete(t *testing.T) {
 		t.Fatalf("completed frontier should not block: blocked=%v err=%v", blocked, err)
 	}
 	accepted, err := prove.Call(context.Background(), json.RawMessage(fmt.Sprintf(
-		`{"goal_id":%d,"evidence_id":%d,"reason":"confirmed"}`, goalID, findingID)), nil)
+		`{"goal_id":%q,"evidence_id":%q,"reason":"confirmed"}`, goalID, findingID)), nil)
 	if err != nil || accepted.IsError {
 		t.Fatalf("prove_goal should succeed after all cells complete: err=%v result=%s", err, accepted.Flatten())
 	}
@@ -288,7 +284,7 @@ func TestCoverageModeRefusesGoalMetUntilFrontierComplete(t *testing.T) {
 }
 
 func TestCoverageReportMarkdownSection(t *testing.T) {
-	assetID := int64(7)
+	assetID := "a00000000000007"
 	summary := &db.CoverageSummary{
 		TaskMode:          db.TaskModeCoverage,
 		Total:             2,

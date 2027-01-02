@@ -1,6 +1,7 @@
 package db
 
 import (
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/netip"
@@ -8,35 +9,27 @@ import (
 	"strings"
 	"unicode"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"golang.org/x/net/idna"
 	"golang.org/x/net/publicsuffix"
 )
 
-// ParsedScope is one parsed asset-scope entry. Its kind selects Domain, Net, or Value.
-// Used internally by the company scope parsers and CompanyStore.
-type ParsedScope struct {
-	Kind   string // "domain" | "ip" | "cidr" | "icp" | "keyword"
-	Domain string // normalized registrable/root domain (kind=domain)
-	Net    string // normalized CIDR, single IP as /32 or /128 (kind=ip|cidr)
-	Value  string // normalized text (kind=icp|keyword)
-	Raw    string // original input line
-}
+const (
+	ipFamilyNone = 0
+	ipFamily4    = 4
+	ipFamily6    = 6
 
-// ScopeInput is the structured API form for a company scope rule. Empty Kind
-// uses the same automatic classification as the single-textarea UI.
-type ScopeInput struct {
-	Kind  string `json:"kind,omitempty"`
-	Value string `json:"value"`
-}
+	icpFilingMarker = "\u5907\u6848"
+	fullWidthDot    = "\uFF0E"
+	ideographicDot  = "\u3002"
+)
 
-// NormalizeICP removes every Unicode whitespace character and folds case. ICP
-// matching intentionally performs no fuzzy or punctuation normalization.
 func NormalizeICP(value string) string {
-	return strings.ToLower(strings.Map(func(r rune) rune {
-		if unicode.IsSpace(r) {
+	return strings.ToLower(strings.Map(func(character rune) rune {
+		if unicode.IsSpace(character) {
 			return -1
 		}
-		return r
+		return character
 	}, strings.TrimSpace(value)))
 }
 
@@ -50,8 +43,6 @@ func looksLikeIPAddress(value string) bool {
 		return false
 	}
 	if strings.Count(value, ":") >= 2 {
-		// Require an IPv6-looking prefix. This still catches malformed values such
-		// as 2001:db8::zz without treating ordinary colon-delimited keywords as IPs.
 		parts := strings.Split(value, ":")
 		validSegments := 0
 		for _, part := range parts {
@@ -64,8 +55,8 @@ func looksLikeIPAddress(value string) bool {
 			if len(part) > 4 {
 				return false
 			}
-			for _, r := range part {
-				if !((r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F')) {
+			for _, character := range part {
+				if !((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f') || (character >= 'A' && character <= 'F')) {
 					return false
 				}
 			}
@@ -79,16 +70,14 @@ func looksLikeIPAddress(value string) bool {
 	if !strings.Contains(value, ".") {
 		return false
 	}
-	for _, r := range value {
-		if r != '.' && (r < '0' || r > '9') {
+	for _, character := range value {
+		if character != '.' && (character < '0' || character > '9') {
 			return false
 		}
 	}
 	return true
 }
 
-// ParseScopeInput validates an explicitly typed rule. Legacy callers can omit
-// Kind and use the same automatic classification as the single-textarea UI.
 func ParseScopeInput(input ScopeInput) (ParsedScope, error) {
 	kind := strings.ToLower(strings.TrimSpace(input.Kind))
 	raw := strings.TrimSpace(input.Value)
@@ -128,9 +117,6 @@ func ParseScopeInput(input ScopeInput) (ParsedScope, error) {
 	}
 }
 
-// ParseAutoScopeLine classifies one untyped textarea line. Network-looking and
-// domain-looking values remain strict so malformed ranges do not silently become
-// Agent keywords; all other non-empty text is a keyword.
 func ParseAutoScopeLine(line string) (ParsedScope, error) {
 	raw := strings.TrimSpace(line)
 	if raw == "" {
@@ -159,18 +145,9 @@ func ParseAutoScopeLine(line string) (ParsedScope, error) {
 	if looksLikeDomain {
 		return ParseScopeLine(raw)
 	}
-	// An ICP filing number itself contains no dot (e.g. 京ICP备12345678号-1). Text with a dot almost
-	// always has a domain or a version number mixed in, and storing it as an ICP would only produce a
-	// dead rule that never matches any asset -- ICP attribution uses an exact equality comparison (see
-	// the kind='icp' attribution query in companies.go) -- so such text is classified as a keyword.
-	//
-	// The Chinese literals below are DATA, not UI text: an ICP filing number is a Chinese regulatory
-	// identifier, so the detection must match the full-width dot/ideographic full stop a user may type
-	// and the characters 备案 ("filing") that appear in the number itself. Translating them would stop
-	// ICP scopes being recognized at all.
 	lower := strings.ToLower(raw)
-	if !strings.ContainsAny(raw, ".．。") &&
-		(strings.Contains(lower, "icp") || strings.Contains(raw, "备案")) {
+	if !strings.ContainsAny(raw, "."+fullWidthDot+ideographicDot) &&
+		(strings.Contains(lower, "icp") || strings.Contains(raw, icpFilingMarker)) {
 		return ParseScopeInput(ScopeInput{Kind: "icp", Value: raw})
 	}
 	return ParseScopeInput(ScopeInput{Kind: "keyword", Value: raw})
@@ -216,8 +193,8 @@ func scopeHostname(raw string) (string, error) {
 		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
 			return "", fmt.Errorf("invalid domain label")
 		}
-		for _, r := range label {
-			if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-') {
+		for _, character := range label {
+			if !((character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') || character == '-') {
 				return "", fmt.Errorf("the domain contains invalid characters")
 			}
 		}
@@ -225,10 +202,6 @@ func scopeHostname(raw string) (string, error) {
 	return host, nil
 }
 
-// canonicalScopeNetwork classifies and normalizes one IP or CIDR scope value.
-// Single-host prefixes (/32 for IPv4 and /128 for IPv6) become bare "ip" rules;
-// wider prefixes stay "cidr" in canonical network form. The IPv4-mapped range
-// ::ffff:0:0/96 is a network, not a host prefix, and is preserved as a cidr.
 func canonicalScopeNetwork(value string) (kind string, network string, err error) {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
@@ -264,109 +237,165 @@ func canonicalScopeNetwork(value string) (kind string, network string, err error
 	return "ip", address.String() + "/128", nil
 }
 
-// ParseScopeLine classifies and validates one scope line (root domain / IP /
-// CIDR). Guardrails reject bare TLDs and over-broad networks so a rule can never
-// swallow the internet. IP ranges must be expressed as CIDR.
 func ParseScopeLine(line string) (ParsedScope, error) {
 	raw := strings.TrimSpace(line)
-	r := ParsedScope{Raw: raw}
+	result := ParsedScope{Raw: raw}
 	if raw == "" {
-		return r, fmt.Errorf("empty line")
+		return result, fmt.Errorf("empty line")
 	}
-	// CIDR first because URL parsing treats its slash as a path separator.
 	if _, ipnet, err := net.ParseCIDR(raw); err == nil {
 		ones, bits := ipnet.Mask.Size()
 		if bits == 32 && ones < 16 {
-			return r, fmt.Errorf("the range is too wide (IPv4 needs >= /16): %s", raw)
+			return result, fmt.Errorf("the range is too wide (IPv4 needs >= /16): %s", raw)
 		}
 		if bits == 128 && ones < 32 {
-			return r, fmt.Errorf("the range is too wide (IPv6 needs >= /32): %s", raw)
+			return result, fmt.Errorf("the range is too wide (IPv6 needs >= /32): %s", raw)
 		}
 		kind, network, canonErr := canonicalScopeNetwork(raw)
 		if canonErr != nil {
-			return r, canonErr
+			return result, canonErr
 		}
-		r.Kind, r.Net = kind, network
-		return r, nil
+		result.Kind, result.Net = kind, network
+		return result, nil
 	}
 	if slash := strings.LastIndexByte(raw, '/'); slash > 0 && !strings.Contains(raw, "://") {
 		address := strings.TrimSpace(raw[:slash])
 		if net.ParseIP(address) != nil {
 			if _, _, canonicalErr := canonicalScopeNetwork(raw); canonicalErr != nil {
-				return r, fmt.Errorf("invalid CIDR: %s", raw)
+				return result, fmt.Errorf("invalid CIDR: %s", raw)
 			}
 		}
 	}
-	// Single IP.
 	if ip := net.ParseIP(raw); ip != nil {
-		r.Kind = "ip"
+		result.Kind = "ip"
 		if ip.To4() != nil {
-			r.Net = ip.String() + "/32"
+			result.Net = ip.String() + "/32"
 		} else {
-			r.Net = ip.String() + "/128"
+			result.Net = ip.String() + "/128"
 		}
-		return r, nil
+		return result, nil
 	}
 	host, err := scopeHostname(raw)
 	if err != nil {
-		return r, fmt.Errorf("not recognizable as a valid domain/IP/CIDR: %s", raw)
+		return result, fmt.Errorf("not recognizable as a valid domain/IP/CIDR: %s", raw)
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		r.Kind = "ip"
+		result.Kind = "ip"
 		if ip.To4() != nil {
-			r.Net = ip.String() + "/32"
+			result.Net = ip.String() + "/32"
 		} else {
-			r.Net = ip.String() + "/128"
+			result.Net = ip.String() + "/128"
 		}
-		return r, nil
+		return result, nil
 	}
 	if looksLikeIPAddress(host) {
-		return r, fmt.Errorf("invalid IP: %s", raw)
+		return result, fmt.Errorf("invalid IP: %s", raw)
 	}
 	if strings.Contains(raw, "-") && strings.Count(raw, ".") >= 6 {
-		return r, fmt.Errorf("express an IP range as a CIDR (e.g. 1.2.3.0/24): %s", raw)
+		return result, fmt.Errorf("express an IP range as a CIDR (e.g. 1.2.3.0/24): %s", raw)
 	}
-	// Domain (registrable). Reject bare TLDs / public suffixes.
-	d := DomainKey(host)
-	if suf, icann := publicsuffix.PublicSuffix(d); icann && suf == d {
-		return r, fmt.Errorf("a bare TLD cannot be used as a scope: %s", raw)
+	domain := DomainKey(host)
+	if suffix, icann := publicsuffix.PublicSuffix(domain); icann && suffix == domain {
+		return result, fmt.Errorf("a bare TLD cannot be used as a scope: %s", raw)
 	}
-	r.Kind, r.Domain = "domain", d
-	return r, nil
+	result.Kind, result.Domain = "domain", domain
+	return result, nil
 }
 
-// ApproveCompanyScopeInputs marks the stored rules matching an operator's
-// submitted scope entries as operator-approved. Invalid lines were never stored.
-func (s *CompanyStore) ApproveCompanyScopeInputs(companyID int64, inputs []ScopeInput) error {
+func (companies *CompanyStore) ApproveCompanyScopeInputs(companyID string, inputs []ScopeInput) error {
+	builder := companies.store.NonconcurrentDB()
 	for _, input := range inputs {
 		rule, err := ParseScopeInput(input)
 		if err != nil {
 			continue
 		}
+		var query *dbx.Query
 		switch rule.Kind {
 		case "domain":
-			if _, err := s.db.Exec(`UPDATE company_scope SET approved_by_operator = true
-WHERE company_id = $1 AND kind = 'domain' AND domain = $2`, companyID, rule.Domain); err != nil {
-				return err
-			}
+			query = builder.NewQuery(`UPDATE company_scope SET approved_by_operator = 1
+WHERE company_id = {:company} AND kind = 'domain' AND domain = {:domain}`).Bind(dbx.Params{
+				"company": companyID, "domain": rule.Domain,
+			})
 		case "ip", "cidr":
-			if _, err := s.db.Exec(`UPDATE company_scope SET approved_by_operator = true
-WHERE company_id = $1 AND kind IN ('ip','cidr') AND net = $2::cidr`, companyID, rule.Net); err != nil {
-				return err
-			}
+			query = builder.NewQuery(`UPDATE company_scope SET approved_by_operator = 1
+WHERE company_id = {:company} AND kind IN ('ip', 'cidr') AND net = {:net}`).Bind(dbx.Params{
+				"company": companyID, "net": rule.Net,
+			})
 		case "icp", "keyword":
-			if _, err := s.db.Exec(`UPDATE company_scope SET approved_by_operator = true
-WHERE company_id = $1 AND kind = $2 AND value = $3`, companyID, rule.Kind, rule.Value); err != nil {
-				return err
-			}
+			query = builder.NewQuery(`UPDATE company_scope SET approved_by_operator = 1
+WHERE company_id = {:company} AND kind = {:kind} AND value = {:value}`).Bind(dbx.Params{
+				"company": companyID, "kind": rule.Kind, "value": rule.Value,
+			})
+		default:
+			continue
+		}
+		if _, err := query.Execute(); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-// ApproveAllCompanyScope marks every scope rule of a company as operator-approved.
-// Used when an operator replaces the whole rule set.
-func (s *CompanyStore) ApproveAllCompanyScope(companyID int64) error {
-	_, err := s.db.Exec(`UPDATE company_scope SET approved_by_operator = true WHERE company_id = $1`, companyID)
+func (companies *CompanyStore) ApproveAllCompanyScope(companyID string) error {
+	_, err := companies.store.NonconcurrentDB().NewQuery(
+		`UPDATE company_scope SET approved_by_operator = 1 WHERE company_id = {:company}`,
+	).Bind(dbx.Params{"company": companyID}).Execute()
 	return err
+}
+
+func prefixNetworkBounds(prefix netip.Prefix) (family int, start string, end string, ok bool) {
+	if !prefix.IsValid() {
+		return ipFamilyNone, "", "", false
+	}
+	masked := prefix.Masked()
+	address := masked.Addr()
+	var startBytes [16]byte
+	offset := 0
+	totalBits := 128
+	if address.Is4() {
+		family = ipFamily4
+		offset = 12
+		totalBits = 32
+		encoded := address.As4()
+		copy(startBytes[offset:], encoded[:])
+	} else {
+		family = ipFamily6
+		startBytes = address.As16()
+	}
+	endBytes := startBytes
+	for bit := prefix.Bits(); bit < totalBits; bit++ {
+		index := offset + bit/8
+		endBytes[index] |= 1 << (7 - uint(bit%8))
+	}
+	return family, hex.EncodeToString(startBytes[:]), hex.EncodeToString(endBytes[:]), true
+}
+
+func addressNetworkBounds(address netip.Addr) (family int, start string, end string, ok bool) {
+	if !address.IsValid() {
+		return ipFamilyNone, "", "", false
+	}
+	if address.Is4In6() {
+		address = address.Unmap()
+	}
+	bits := address.BitLen()
+	prefix := netip.PrefixFrom(address, bits)
+	return prefixNetworkBounds(prefix)
+}
+
+func assetNetworkBounds(ip, domain string) (family int, start string, end string) {
+	if ip != "" {
+		address, err := netip.ParseAddr(ip)
+		if err != nil {
+			return ipFamilyNone, "", ""
+		}
+		family, start, end, _ = addressNetworkBounds(address)
+		return family, start, end
+	}
+	if domain != "" {
+		if address, err := netip.ParseAddr(domain); err == nil {
+			family, start, end, _ = addressNetworkBounds(address)
+			return family, start, end
+		}
+	}
+	return ipFamilyNone, "", ""
 }

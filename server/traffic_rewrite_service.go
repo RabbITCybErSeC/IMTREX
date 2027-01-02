@@ -183,7 +183,7 @@ func (service *trafficRewriteService) ListTrafficRewriteRules(ctx context.Contex
 	}, nil
 }
 
-func (service *trafficRewriteService) GetTrafficRewriteRule(ctx context.Context, id int64) (any, error) {
+func (service *trafficRewriteService) GetTrafficRewriteRule(ctx context.Context, id string) (any, error) {
 	if service == nil || service.server == nil {
 		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic rewrite rules are unavailable"}
 	}
@@ -237,7 +237,7 @@ func (service *trafficRewriteService) CreateTrafficRewriteRule(ctx context.Conte
 	return traffic.MaskRewriteRule(savedRule), nil
 }
 
-func (service *trafficRewriteService) UpdateTrafficRewriteRule(ctx context.Context, id int64, request api.TrafficRewriteRuleRequest) (any, error) {
+func (service *trafficRewriteService) UpdateTrafficRewriteRule(ctx context.Context, id string, request api.TrafficRewriteRuleRequest) (any, error) {
 	if service == nil || service.server == nil {
 		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic rewrite rules are unavailable"}
 	}
@@ -290,7 +290,7 @@ func (service *trafficRewriteService) UpdateTrafficRewriteRule(ctx context.Conte
 	return traffic.MaskRewriteRule(savedRule), nil
 }
 
-func (service *trafficRewriteService) DeleteTrafficRewriteRule(ctx context.Context, id int64) error {
+func (service *trafficRewriteService) DeleteTrafficRewriteRule(ctx context.Context, id string) error {
 	if service == nil || service.server == nil {
 		return &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic rewrite rules are unavailable"}
 	}
@@ -307,7 +307,7 @@ func (service *trafficRewriteService) DeleteTrafficRewriteRule(ctx context.Conte
 	return nil
 }
 
-func (service *trafficRewriteService) ToggleTrafficRewriteRule(ctx context.Context, id int64, enabled *bool) (any, error) {
+func (service *trafficRewriteService) ToggleTrafficRewriteRule(ctx context.Context, id string, enabled *bool) (any, error) {
 	if service == nil || service.server == nil {
 		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: "traffic rewrite rules are unavailable"}
 	}
@@ -343,16 +343,16 @@ func (service *trafficRewriteService) ToggleTrafficRewriteRule(ctx context.Conte
 }
 
 type trafficRewriteExchangeDTO struct {
-	ID             string  `json:"id"`
-	TS             string  `json:"ts"`
-	Host           string  `json:"host"`
-	Method         string  `json:"method"`
-	URL            string  `json:"url"`
-	Status         int     `json:"status"`
-	ContentType    string  `json:"content_type"`
-	RespLen        int     `json:"resp_len"`
-	Rewritten      bool    `json:"rewritten"`
-	RewriteRuleIDs []int64 `json:"rewrite_rule_ids,omitempty"`
+	ID             string   `json:"id"`
+	TS             string   `json:"ts"`
+	Host           string   `json:"host"`
+	Method         string   `json:"method"`
+	URL            string   `json:"url"`
+	Status         int      `json:"status"`
+	ContentType    string   `json:"content_type"`
+	RespLen        int      `json:"resp_len"`
+	Rewritten      bool     `json:"rewritten"`
+	RewriteRuleIDs []string `json:"rewrite_rule_ids,omitempty"`
 }
 
 func (service *trafficRewriteService) GetTrafficWithRewrite(_ context.Context, query api.TrafficPageQuery, rewritten string) (map[string]any, error) {

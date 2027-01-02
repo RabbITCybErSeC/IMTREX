@@ -17,26 +17,14 @@ import (
 // Real PostgreSQL + SDK hooks: Worker reviews receive the current call only.
 // Intent summaries, inherited background and prior execution are excluded.
 func TestWorkerReviewContextAcrossToolCalls(t *testing.T) {
-	dsn, _, err := db.DSN()
-	if err != nil {
-		t.Skip("no test database configured")
-	}
 	isolateSecretKey(t)
-	d, err := db.Open(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = d.Close() })
+	d := db.OpenTest(t)
 	expID, err := d.CreateExploration("only operate on the isolated test directory", "verify creation and cleanup")
 	if err != nil {
 		t.Fatal(err)
 	}
 	ts := d.Exploration(expID)
-	taskID := fmt.Sprint(expID)
-	t.Cleanup(func() {
-		_, _ = d.Exec(`DELETE FROM intercept_pending WHERE task_id=$1`, taskID)
-		_, _ = d.Exec(`DELETE FROM explorations WHERE id=$1`, expID)
-	})
+	taskID := expID
 	ic := intercept.New(d)
 	priorTools, err := ic.GetEnabledTools()
 	if err != nil {
@@ -52,7 +40,7 @@ func TestWorkerReviewContextAcrossToolCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	var inputs []intercept.ReviewInput
-	ic.SetReviewer(func(_ context.Context, _ int64, _ string, in intercept.ReviewInput) (intercept.Decision, error) {
+	ic.SetReviewer(func(_ context.Context, _ string, _ string, in intercept.ReviewInput) (intercept.Decision, error) {
 		inputs = append(inputs, in)
 		action := "allow"
 		if string(in.Arguments) == `{"step":2}` {

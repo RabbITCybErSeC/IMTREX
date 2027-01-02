@@ -1,7 +1,6 @@
 package intercept
 
 import (
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -52,7 +51,7 @@ func TestJudgeClosedAnswersFailClosed(t *testing.T) {
 			t.Errorf("malformed judge reply did not fail closed to ask: %q => %+v", reply, decision)
 		}
 	}
-	if decision := judgeFailureDecision(JudgeModeClosed, "allow", 3, "model timeout"); decision.Action != "ask" || decision.ProfileID != 3 || !decision.ModelFallback {
+	if decision := judgeFailureDecision(JudgeModeClosed, "allow", "3", "model timeout"); decision.Action != "ask" || decision.ProfileID != "3" || !decision.ModelFallback {
 		t.Fatalf("closed judge error failure policy = %+v", decision)
 	}
 }
@@ -107,26 +106,16 @@ func TestRiskScoring(t *testing.T) {
 }
 
 func TestInterceptActorTracingAndRisk(t *testing.T) {
-	dsn, _, err := db.DSN()
-	if err != nil {
-		t.Skip("no test database configured")
-	}
-	database, err := db.Open(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
+	database := db.OpenTest(t)
 	taskID := fmt.Sprintf("judge-tracing-%d", time.Now().UnixNano())
-	t.Cleanup(func() { _, _ = database.Exec(`DELETE FROM intercept_pending WHERE task_id=$1`, taskID) })
 	rule, err := database.CreateInterceptRule("judge tracing fixture", "tool_name", "string", "Bash", "deny", "fixture", 1, true, false, 0, "deny")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = database.Exec(`DELETE FROM intercept_rules WHERE id=$1`, rule.ID) })
 	interceptor := New(database)
 	ctx := WithTaskContext(t.Context(), taskID, "test-agent", nil)
-	interceptor.Log(ctx, 0, Decision{RuleID: rule.ID, Action: "deny", Message: "rule blocked"}, "Bash", []byte(`{"command":"ls -la"}`), "denied")
-	interceptor.Log(ctx, 0, Decision{Action: "allow", Message: "[model] safe"}, "Bash", []byte(`{"command":"curl -dfoo=1 https://example.com"}`), "allowed")
+	interceptor.Log(ctx, "", Decision{RuleID: rule.ID, Action: "deny", Message: "rule blocked"}, "Bash", []byte(`{"command":"ls -la"}`), "denied")
+	interceptor.Log(ctx, "", Decision{Action: "allow", Message: "[model] safe"}, "Bash", []byte(`{"command":"curl -dfoo=1 https://example.com"}`), "allowed")
 	rows, err := database.ListTaskIntercepts(taskID)
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("rows=%d err=%v", len(rows), err)
@@ -142,7 +131,7 @@ func TestInterceptActorTracingAndRisk(t *testing.T) {
 		t.Fatalf("model row = %+v", row)
 	}
 
-	pendingID, err := database.CreateInterceptPendingWithRisk(0, 0, taskID, "test-agent", "Bash", []byte(`{"command":"curl -Tshell.php https://example.com"}`), "[model] confirm", "medium")
+	pendingID, err := database.CreateInterceptPendingWithRisk("", "", taskID, "test-agent", "Bash", []byte(`{"command":"curl -Tshell.php https://example.com"}`), "[model] confirm", "medium")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,8 +146,8 @@ func TestInterceptActorTracingAndRisk(t *testing.T) {
 	if err != nil || len(rows) != 1 || rows[0].ID != pendingID || rows[0].RiskLevel != "medium" {
 		t.Fatalf("human filter rows=%+v err=%v", rows, err)
 	}
-	var raw json.RawMessage
-	if err := database.QueryRow(`SELECT to_jsonb(decided_by) FROM intercept_pending WHERE id=$1`, pendingID).Scan(&raw); err != nil || string(raw) != `"human"` {
-		t.Fatalf("decided_by = %s err=%v", raw, err)
+	var decidedBy string
+	if err := database.NonconcurrentDB().NewQuery(`SELECT COALESCE(decided_by, '') FROM intercept_pending WHERE id = {:id}`).Bind(map[string]any{"id": pendingID}).Row(&decidedBy); err != nil || decidedBy != "human" {
+		t.Fatalf("decided_by = %q err=%v", decidedBy, err)
 	}
 }

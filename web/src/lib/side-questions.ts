@@ -4,7 +4,7 @@ export interface SideModel {
   model: string;
   name: string;
   format: string;
-  profile_id: number;
+  profile_id: string;
 }
 export interface SideExchange {
   id: string;

@@ -19,7 +19,7 @@ type CommandsSettingsService interface {
 	DeleteLLMRecords(task string) (int64, error)
 	LLMTasks() (any, error)
 	TokenByModel(task string) (any, error)
-	GetLLMRecord(id int64) (any, error)
+	GetLLMRecord(id string) (any, error)
 	UsageStats(days int) (any, any, error)
 	GetSettings() map[string]any
 	UpdateSettings(req UpdateSettingsRequest) (map[string]any, error)
@@ -157,12 +157,7 @@ func (handler *CommandsSettingsHandler) tokenByModel(ginCtx *gin.Context) {
 }
 
 func (handler *CommandsSettingsHandler) getLLMRecord(ginCtx *gin.Context) {
-	id, err := strconv.ParseInt(ginCtx.Param("id"), 10, 64)
-	if err != nil {
-		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "invalid id"})
-		return
-	}
-	record, err := handler.service.GetLLMRecord(id)
+	record, err := handler.service.GetLLMRecord(ginCtx.Param("id"))
 	if err != nil {
 		WriteError(ginCtx, err)
 		return

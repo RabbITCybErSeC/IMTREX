@@ -23,24 +23,24 @@ type ArchiveSnapshot struct {
 }
 
 type ArchiveExchange struct {
-	ID             string  `json:"id"`
-	TS             int64   `json:"ts"`
-	Host           string  `json:"host"`
-	Method         string  `json:"method"`
-	URLTemplate    string  `json:"url_template"`
-	URL            string  `json:"url"`
-	Status         int     `json:"status"`
-	ContentType    string  `json:"content_type"`
-	ReqLen         int     `json:"req_len"`
-	RespLen        int     `json:"resp_len"`
-	ReqHead        string  `json:"req_head"`
-	ReqBody        []byte  `json:"req_body,omitempty"`
-	ReqBlob        string  `json:"req_blob,omitempty"`
-	RespHead       string  `json:"resp_head"`
-	RespBody       []byte  `json:"resp_body,omitempty"`
-	RespBlob       string  `json:"resp_blob,omitempty"`
-	Rewritten      bool    `json:"rewritten"`
-	RewriteRuleIDs []int64 `json:"rewrite_rule_ids,omitempty"`
+	ID             string   `json:"id"`
+	TS             int64    `json:"ts"`
+	Host           string   `json:"host"`
+	Method         string   `json:"method"`
+	URLTemplate    string   `json:"url_template"`
+	URL            string   `json:"url"`
+	Status         int      `json:"status"`
+	ContentType    string   `json:"content_type"`
+	ReqLen         int      `json:"req_len"`
+	RespLen        int      `json:"resp_len"`
+	ReqHead        string   `json:"req_head"`
+	ReqBody        []byte   `json:"req_body,omitempty"`
+	ReqBlob        string   `json:"req_blob,omitempty"`
+	RespHead       string   `json:"resp_head"`
+	RespBody       []byte   `json:"resp_body,omitempty"`
+	RespBlob       string   `json:"resp_blob,omitempty"`
+	Rewritten      bool     `json:"rewritten"`
+	RewriteRuleIDs []string `json:"rewrite_rule_ids,omitempty"`
 }
 
 // ExportHosts writes an exact-host snapshot to dir. It holds the traffic writer
@@ -214,7 +214,7 @@ VALUES(?,?,?,?,?,?,?)`, item.ID, item.ReqHead, item.ReqBody, nullIfEmpty(item.Re
 			}
 		}
 		if t.fts && !item.Rewritten && len(item.RewriteRuleIDs) == 0 {
-			var rowID int64
+			var rowID string
 			if err := tx.QueryRow(`SELECT rowid FROM exchanges WHERE id=?`, item.ID).Scan(&rowID); err != nil {
 				return imported, err
 			}

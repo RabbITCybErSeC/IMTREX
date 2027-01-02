@@ -55,19 +55,42 @@ IMTREX_TARGETS=linux/amd64,darwin/arm64 ./build.sh --release
 
 ## Configuration
 
-### Database
+### Embedded PocketBase & Storage
 
-Configure PostgreSQL in `config.json` (or override with the `IMTREX_PG_DSN` environment variable):
+IMTREX embeds PocketBase (pure-Go SQLite) in the single binary; no external database is required.
 
-```json
-{
-  "database": {
-    "host": "127.0.0.1", "port": 5432,
-    "user": "imtrex", "password": "yourpass",
-    "dbname": "imtrex", "sslmode": "disable"
-  }
-}
+- **Data directory**: `pb_data/` next to the executable by default. Override with `IMTREX_PB_DATA_DIR`
+  or `-pb-data DIR` (Docker Compose mounts `./pb_data:/app/pb_data`). Keep `pb_data` outside
+  `./data` and never mount it into `imtrex-runner`.
+- **Workspace data**: `-data DIR` defaults to `data/` and holds workspaces,
+  transcripts, the FTS5 traffic index, evidence blobs, and task archives.
+- **Migrations & seeds**: compiled PocketBase migrations and built-in seeds run automatically on
+  every start; `data.db` and `auxiliary.db` are owner-only (`0600`).
+- **Secrets**: `keys/secret.key` (or `IMTREX_JWT_KEY_DIR`) holds the AES-256-GCM key for sealed
+  fields. `IMTREX_SECRET_KEY` may supply the key from the environment but is scrubbed after startup;
+  archive the old `keys/secret.key` before rotating.
+- **Config file**: `config.json` is optional and only covers `skill_dir` and `archive_s3` (see
+  [`config.example.json`](../config.example.json)).
+- **PocketBase Admin UI (opt-in, loopback only)**: set `IMTREX_PB_ADMIN_UI=true` to serve `/_/` on
+  `IMTREX_PB_ADMIN_ADDR` (default `127.0.0.1:8090`). Non-loopback binds are refused unless
+  `IMTREX_PB_ADMIN_ALLOW_NON_LOOPBACK=true`, and every request is checked for a loopback `Host`
+  header. Production Compose keeps the UI disabled and port `8090` unpublished; create the Admin
+  account with `./imtrex superuser upsert --email admin@example.com`.
+
+### CLI Maintenance Commands
+
+```bash
+./imtrex backup --out -                 # stream a verified .zip backup to stdout (or --out file)
+./imtrex reset-password                 # reset break-glass user (password via stdin or IMTREX_NEW_PASSWORD)
+./imtrex reset-password --username NAME # reset a specific user
+./imtrex superuser upsert --email admin@example.com   # Admin UI superuser (IMTREX_PB_SUPERUSER_PASSWORD or stdin)
+./imtrex user create|disable|enable --username NAME   # manage secondary users
+./imtrex -rotate-secrets                # offline secret rotation (stop imtrex first)
 ```
+
+Passwords are read from stdin or the named environment variable, never from argv. Live operations
+delegate over the local admin socket when `imtrex` is running; otherwise they run offline under the
+exclusive `.imtrex.lock`. Use `-pb-data DIR` to target a non-default data directory.
 
 ### LLM & Concurrency
 
@@ -81,8 +104,9 @@ Configure PostgreSQL in `config.json` (or override with the `IMTREX_PG_DSN` envi
   Legacy SSE services typically open the event stream with `GET /sse` and receive JSON-RPC requests
   on `/message?sessionId=...`; set the URL to `/sse` and add `Authorization=Bearer <token>`. See
   [MCP Server](MCP_SERVER.md) for details.
-- **Common flags**: `./start.sh -addr :8787 -proxy :8788` (`-addr` serves the frontend + API,
-  `-proxy` is the traffic recording proxy). `start.sh` passes flags through to `imtrex` verbatim.
+- **Common flags**: `./start.sh -addr :8787 -data ./data -pb-data ./pb_data -proxy :8788`
+  (`-addr` serves the frontend, `/pb/api/*`, and `/api/*`; `-proxy` is the traffic recording proxy).
+  `start.sh` passes flags through to `imtrex` verbatim.
 
 ### Deploying Behind a Reverse Proxy (HTTPS / Port 443)
 
@@ -123,11 +147,17 @@ server {
 
 ## Upgrading
 
-> An upgrade replaces the program only and leaves data alone: the Postgres volume `pgdata`, `./data`
-> (`jwt.key` / SQLite traffic index, etc.) and `./skills` are all preserved. **Database migrations
-> need no manual step** — every time `imtrex` starts it idempotently re-runs `schema.sql`
-> (`ADD COLUMN` / `CREATE INDEX IF NOT EXISTS`). Backing up `./data` and PostgreSQL before
-> upgrading is still recommended (`./scripts/backup.sh`).
+> **v3.0.0 clean-slate cutover:** Embedded PocketBase replaces PostgreSQL. There is no
+> PostgreSQL-to-PocketBase data migrator and legacy v1–v3 task archives fail closed with a format
+> error. Operators needing historical data should export reports before upgrading or stay on the
+> prior release tag.
+>
+> An upgrade replaces the program only and preserves `./pb_data`, `./data`, `./keys`, and `./skills`.
+> **Migrations need no manual step** — PocketBase migrations run automatically on startup.
+> `./update.sh` always creates a verified pre-upgrade `.zip` backup in `$BACKUP_DIR` (default
+> `./backups`) via [`scripts/backup.sh`](../scripts/backup.sh) before pulling or rebuilding. To roll
+> back after a schema change, stop `imtrex`, restore the pre-upgrade `.zip` into `<pbDataDir>` with
+> the matching `keys/secret.key`, and start the previous binary/image.
 
 ### Option 1: One-Click Update From the UI (Recommended)
 
@@ -158,9 +188,11 @@ cd IMTREX
 ./update.sh
 ```
 
-Optionally runs `git pull`, then lets you choose **(1) Docker update** (pulls `IMTREX_TAG`,
-defaulting to `latest`, and recreates containers) or **(2) Local rebuild** (rebuilds static frontend
-and `./imtrex`).
+Runs a mandatory pre-upgrade streaming backup first (live via `exec -T` or stopped via
+`run --rm -T`), optionally runs `git pull`, then lets you choose **(1) Docker update** (pulls
+`IMTREX_TAG`, defaulting to `latest`, and recreates `imtrex`) or **(2) Local rebuild** (rebuilds
+static frontend and `./imtrex`). Use `./update.sh --local` or `./update.sh --docker` to skip the
+menu.
 
 ### Option 3: Docker Compose (Manual)
 
@@ -169,15 +201,15 @@ cd IMTREX
 git pull                       # update compose / scripts (optional)
 # To pin a version: set IMTREX_TAG=v0.3.15 in .env; otherwise latest is used
 docker compose pull imtrex
-docker compose up -d imtrex    # restart on the new image -> schema migrates automatically
+docker compose up -d imtrex    # restart on the new image -> PocketBase migrations run automatically
 docker image prune -f          # clean up old images (optional)
 ```
 
 ### Option 4: Prebuilt Binary (Releases)
 
 Download the new zip from [Releases](https://github.com/RabbITCybErSeC/IMTREX/releases), stop the
-old process, overwrite `imtrex` and `skills/` (keeping your `config.json` and `data/`), then
-restart:
+old process, overwrite `imtrex` and `skills/` (keeping your `config.json`, `pb_data/`, `data/`, and
+`keys/`), then restart:
 
 ```bash
 cp -r <unpacked dir>/skills ./ && cp <unpacked dir>/imtrex ./
@@ -204,6 +236,11 @@ CGO_ENABLED=0 go build -tags embedui -o imtrex ./cmd/imtrex
   (`docker-compose.selinux.yml`).
 - **Interception Hardening Preset**: See [`hardening/README.md`](../hardening/README.md) to apply
   stricter shell-aware `argv` deny rules and cloud metadata IP blocks.
-- **Backups & Secret Rotation**: Use [`scripts/backup.sh`](../scripts/backup.sh) for PostgreSQL and
-  `./data` backups, and [`scripts/rotate-secrets.sh`](../scripts/rotate-secrets.sh) for rotating
-  JWT and encryption keys.
+- **Backups, Password Reset & Secret Rotation**: Use
+  [`scripts/backup.sh`](../scripts/backup.sh) (`--local` or `--docker`, streams `imtrex backup --out -`
+  from running or stopped `imtrex`, verifies the `.zip`, and prunes with `--keep N`),
+  `./reset-password.sh` (`imtrex reset-password` via stdin/env, never argv), and
+  [`scripts/rotate-secrets.sh`](../scripts/rotate-secrets.sh) (requires `imtrex` stopped, warns you
+  to archive the old `keys/secret.key`, rotates encrypted values and sessions offline, then creates
+  a post-rotation backup). Back up `pb_data` and `data/evidence` together; pre-rotation backups
+  require the archived old `keys/secret.key`.

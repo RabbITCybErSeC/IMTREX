@@ -29,18 +29,18 @@ func (s *Server) chatGuard() *guard.Guard {
 // resolves the configured judge profile (0 → active/default), builds a provider,
 // runs a one-shot JSON classification with an explanation for every verdict.
 func (s *Server) wireInterceptReviewer() {
-	s.m.interceptor.SetReviewer(func(ctx context.Context, profileID int64, prompt string, input intercept.ReviewInput) (intercept.Decision, error) {
-		if profileID == 0 {
+	s.m.interceptor.SetReviewer(func(ctx context.Context, profileID string, prompt string, input intercept.ReviewInput) (intercept.Decision, error) {
+		if profileID == "" {
 			if p, err := s.m.pg.ActiveProfile(); err == nil && p != nil {
 				profileID = p.ID
 			}
 		}
-		if profileID == 0 {
+		if profileID == "" {
 			return intercept.Decision{}, fmt.Errorf("no usable judge model is configured")
 		}
 		prov, _, ok := s.providerForProfile(profileID)
 		if !ok {
-			return intercept.Decision{ProfileID: profileID}, fmt.Errorf("judge model profile %d is unavailable", profileID)
+			return intercept.Decision{ProfileID: profileID}, fmt.Errorf("judge model profile %s is unavailable", profileID)
 		}
 		// Tag this call's usage as the "judge" lane so the config page can report
 		// how much the fallback approval has spent, separate from model profiles.

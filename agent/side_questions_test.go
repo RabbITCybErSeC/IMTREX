@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
-	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/sidequestion"
 )
 
@@ -79,7 +79,7 @@ func TestSideActualChatCheckpointToolResultAndTranscriptIsolation(t *testing.T) 
 			}
 			last := snapshots[len(snapshots)-1]
 			raw, _ := json.Marshal(last)
-			if last.Parent.ConversationID != 987654 || !strings.Contains(string(raw), "controlled-homepage-result") || !strings.Contains(string(raw), "main finished") {
+			if last.Parent.ConversationID != "987654" || !strings.Contains(string(raw), "controlled-homepage-result") || !strings.Contains(string(raw), "main finished") {
 				t.Fatalf("missing real tool result/final reply: %s", raw)
 			}
 			before, err := os.ReadFile(store.MainPath("conv-987654"))

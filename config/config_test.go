@@ -102,6 +102,55 @@ func TestRedact(t *testing.T) {
 	}
 }
 
+func TestPBDataDir(t *testing.T) {
+	t.Setenv("IMTREX_PB_DATA_DIR", " /tmp/imtrex-pb-data ")
+	if got := PBDataDir(); got != "/tmp/imtrex-pb-data" {
+		t.Fatalf("PBDataDir env override = %q", got)
+	}
+	t.Setenv("IMTREX_PB_DATA_DIR", "")
+	want := filepath.Join(BaseDir(), "pb_data")
+	if got := PBDataDir(); got != want {
+		t.Fatalf("PBDataDir default = %q, want %q", got, want)
+	}
+}
+
+func TestPBAdminConfig(t *testing.T) {
+	t.Setenv("IMTREX_PB_ADMIN_UI", "")
+	t.Setenv("IMTREX_PB_ADMIN_ADDR", "")
+	t.Setenv("IMTREX_PB_ADMIN_ALLOW_NON_LOOPBACK", "")
+	if PBAdminUIEnabled() {
+		t.Fatal("PBAdminUIEnabled default = true, want false")
+	}
+	if got := PBAdminAddr(); got != "127.0.0.1:8090" {
+		t.Fatalf("PBAdminAddr default = %q, want 127.0.0.1:8090", got)
+	}
+	if PBAdminAllowNonLoopback() {
+		t.Fatal("PBAdminAllowNonLoopback default = true, want false")
+	}
+
+	t.Setenv("IMTREX_PB_ADMIN_UI", "true")
+	t.Setenv("IMTREX_PB_ADMIN_ADDR", " 0.0.0.0:8091 ")
+	t.Setenv("IMTREX_PB_ADMIN_ALLOW_NON_LOOPBACK", "1")
+	if !PBAdminUIEnabled() {
+		t.Fatal("PBAdminUIEnabled = false, want true")
+	}
+	if got := PBAdminAddr(); got != "0.0.0.0:8091" {
+		t.Fatalf("PBAdminAddr override = %q, want 0.0.0.0:8091", got)
+	}
+	if !PBAdminAllowNonLoopback() {
+		t.Fatal("PBAdminAllowNonLoopback = false, want true")
+	}
+
+	t.Setenv("IMTREX_PB_ADMIN_UI", "not-a-bool")
+	t.Setenv("IMTREX_PB_ADMIN_ALLOW_NON_LOOPBACK", "not-a-bool")
+	if PBAdminUIEnabled() {
+		t.Fatal("PBAdminUIEnabled invalid value = true, want false")
+	}
+	if PBAdminAllowNonLoopback() {
+		t.Fatal("PBAdminAllowNonLoopback invalid value = true, want false")
+	}
+}
+
 func TestKeyDir(t *testing.T) {
 	t.Setenv("IMTREX_JWT_KEY_DIR", " /tmp/imtrex-custom-keys ")
 	if got := KeyDir(); got != "/tmp/imtrex-custom-keys" {

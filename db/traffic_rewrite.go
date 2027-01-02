@@ -5,17 +5,14 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 const (
 	MaxTrafficRewriteRules        = 100
 	MaxEnabledTrafficRewriteRules = 50
-)
-
-const (
-	trafficRewriteMatchersAAD = "traffic_rewrite_rules.matchers"
-	trafficRewriteActionsAAD  = "traffic_rewrite_rules.actions"
 )
 
 var (
@@ -24,219 +21,187 @@ var (
 	ErrTrafficRewriteRuleEnabledLimit = errors.New("the maximum of 50 enabled traffic rewrite rules has been reached")
 )
 
-// TrafficRewriteRule is one stored rewrite rule with its matchers and actions
-// already decrypted. The service layer converts the JSON blobs into the
-// traffic package's declarative types.
-type TrafficRewriteRule struct {
-	ID        int64
-	Name      string
-	Enabled   bool
-	Priority  int
-	Phase     string
-	Matchers  []byte
-	Actions   []byte
-	CreatedAt time.Time
-	UpdatedAt time.Time
-}
+const trafficRewriteRuleColumns = `id, COALESCE(name, ''), enabled, priority, COALESCE(phase, ''),
+	COALESCE(matchers_enc, ''), COALESCE(actions_enc, ''), COALESCE(created, ''), COALESCE(updated, '')`
 
-const trafficRewriteRuleColumns = `id, name, enabled, priority, phase, matchers_enc, actions_enc, created_at, updated_at`
-
-func (d *DB) scanTrafficRewriteRule(row interface{ Scan(...any) error }) (*TrafficRewriteRule, error) {
-	var rule TrafficRewriteRule
-	var matchersCipher, actionsCipher string
-	if err := row.Scan(&rule.ID, &rule.Name, &rule.Enabled, &rule.Priority, &rule.Phase,
-		&matchersCipher, &actionsCipher, &rule.CreatedAt, &rule.UpdatedAt); err != nil {
+func (store *Store) scanTrafficRewriteRule(row interface{ Scan(...any) error }) (*TrafficRewriteRule, error) {
+	rule := TrafficRewriteRule{}
+	var matchersCipher, actionsCipher, created, updated string
+	var enabled int
+	if err := row.Scan(&rule.ID, &rule.Name, &enabled, &rule.Priority, &rule.Phase,
+		&matchersCipher, &actionsCipher, &created, &updated); err != nil {
 		return nil, err
 	}
-	matchers, err := d.openText(matchersCipher, trafficRewriteMatchersAAD)
+	rule.Enabled = enabled != 0
+	matchers, err := store.openText(matchersCipher, trafficRewriteMatchersAAD)
 	if err != nil {
-		return nil, fmt.Errorf("open rewrite rule %d matchers: %w", rule.ID, err)
+		return nil, fmt.Errorf("open rewrite rule %s matchers: %w", rule.ID, err)
 	}
-	actions, err := d.openText(actionsCipher, trafficRewriteActionsAAD)
+	actions, err := store.openText(actionsCipher, trafficRewriteActionsAAD)
 	if err != nil {
-		return nil, fmt.Errorf("open rewrite rule %d actions: %w", rule.ID, err)
+		return nil, fmt.Errorf("open rewrite rule %s actions: %w", rule.ID, err)
 	}
 	rule.Matchers = []byte(matchers)
 	rule.Actions = []byte(actions)
+	rule.CreatedAt = parsePBTime(created)
+	rule.UpdatedAt = parsePBTime(updated)
 	return &rule, nil
 }
 
-func (d *DB) ListTrafficRewriteRules(ctx context.Context) ([]TrafficRewriteRule, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+trafficRewriteRuleColumns+` FROM traffic_rewrite_rules ORDER BY priority DESC, id ASC`)
+func (store *Store) ListTrafficRewriteRules(ctx context.Context) ([]TrafficRewriteRule, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := store.NonconcurrentDB().NewQuery(
+		`SELECT ` + trafficRewriteRuleColumns + ` FROM traffic_rewrite_rules ORDER BY priority DESC, rowid ASC`,
+	).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	rules := []TrafficRewriteRule{}
 	for rows.Next() {
-		rule, err := d.scanTrafficRewriteRule(rows)
+		rule, err := store.scanTrafficRewriteRule(rows)
 		if err != nil {
 			return nil, err
 		}
 		rules = append(rules, *rule)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return rules, nil
+	return rules, rows.Err()
 }
 
-func (d *DB) GetTrafficRewriteRule(ctx context.Context, id int64) (*TrafficRewriteRule, error) {
-	rule, err := d.scanTrafficRewriteRule(d.QueryRowContext(ctx,
-		`SELECT `+trafficRewriteRuleColumns+` FROM traffic_rewrite_rules WHERE id=$1`, id))
-	if errors.Is(err, sql.ErrNoRows) {
+func (store *Store) GetTrafficRewriteRule(ctx context.Context, id string) (*TrafficRewriteRule, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := store.NonconcurrentDB().NewQuery(
+		`SELECT ` + trafficRewriteRuleColumns + ` FROM traffic_rewrite_rules WHERE id = {:id}`,
+	).Bind(dbx.Params{"id": id}).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 		return nil, nil
 	}
-	return rule, err
+	return store.scanTrafficRewriteRule(rows)
 }
 
-func (d *DB) CreateTrafficRewriteRule(ctx context.Context, rule TrafficRewriteRule) (*TrafficRewriteRule, error) {
-	tx, err := d.BeginTx(ctx, nil)
+func (store *Store) CreateTrafficRewriteRule(ctx context.Context, rule TrafficRewriteRule) (*TrafficRewriteRule, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var id string
+	err := store.withTransaction("create traffic rewrite rule", func(txApp core.App) error {
+		var total int
+		if err := txApp.NonconcurrentDB().NewQuery(
+			`SELECT COUNT(*) FROM traffic_rewrite_rules`,
+		).Row(&total); err != nil {
+			return err
+		}
+		if total >= MaxTrafficRewriteRules {
+			return ErrTrafficRewriteRuleLimit
+		}
+		record, err := createRecord(txApp, "traffic_rewrite_rules", map[string]any{
+			"name": rule.Name, "enabled": false, "priority": rule.Priority, "phase": rule.Phase,
+			"matchers_enc": string(rule.Matchers), "actions_enc": string(rule.Actions),
+		})
+		if err != nil {
+			return err
+		}
+		id = record.Id
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	var total int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM traffic_rewrite_rules`).Scan(&total); err != nil {
-		return nil, err
-	}
-	if total >= MaxTrafficRewriteRules {
-		return nil, ErrTrafficRewriteRuleLimit
-	}
-	matchersCipher, err := d.sealRewriteText(rule.Matchers, trafficRewriteMatchersAAD)
-	if err != nil {
-		return nil, err
-	}
-	actionsCipher, err := d.sealRewriteText(rule.Actions, trafficRewriteActionsAAD)
-	if err != nil {
-		return nil, err
-	}
-	// Newly created rules always start disabled regardless of the caller input.
-	var id int64
-	var createdAt, updatedAt time.Time
-	if err := tx.QueryRowContext(ctx, `
-INSERT INTO traffic_rewrite_rules(name, enabled, priority, phase, matchers_enc, actions_enc)
-VALUES ($1, false, $2, $3, $4, $5)
-RETURNING id, created_at, updated_at`,
-		rule.Name, rule.Priority, rule.Phase, matchersCipher, actionsCipher).Scan(&id, &createdAt, &updatedAt); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	rule.ID = id
-	rule.Enabled = false
-	rule.CreatedAt = createdAt
-	rule.UpdatedAt = updatedAt
-	return &rule, nil
+	return store.GetTrafficRewriteRule(ctx, id)
 }
 
-func (d *DB) UpdateTrafficRewriteRule(ctx context.Context, rule TrafficRewriteRule) (*TrafficRewriteRule, error) {
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
+func (store *Store) UpdateTrafficRewriteRule(ctx context.Context, rule TrafficRewriteRule) (*TrafficRewriteRule, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	var currentlyEnabled bool
-	var createdAt time.Time
-	if err := tx.QueryRowContext(ctx,
-		`SELECT enabled, created_at FROM traffic_rewrite_rules WHERE id=$1 FOR UPDATE`, rule.ID).
-		Scan(&currentlyEnabled, &createdAt); err != nil {
+	err := store.withTransaction("update traffic rewrite rule", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("traffic_rewrite_rules", rule.ID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrTrafficRewriteRuleNotFound
+			return ErrTrafficRewriteRuleNotFound
 		}
-		return nil, err
-	}
-	if rule.Enabled && !currentlyEnabled {
-		var enabled int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM traffic_rewrite_rules WHERE enabled AND id<>$1`, rule.ID).Scan(&enabled); err != nil {
-			return nil, err
+		if err != nil {
+			return err
 		}
-		if enabled >= MaxEnabledTrafficRewriteRules {
-			return nil, ErrTrafficRewriteRuleEnabledLimit
+		if rule.Enabled && !record.GetBool("enabled") {
+			var enabledCount int
+			if err := txApp.NonconcurrentDB().NewQuery(
+				`SELECT COUNT(*) FROM traffic_rewrite_rules WHERE enabled = true AND id != {:id}`,
+			).Bind(dbx.Params{"id": rule.ID}).Row(&enabledCount); err != nil {
+				return err
+			}
+			if enabledCount >= MaxEnabledTrafficRewriteRules {
+				return ErrTrafficRewriteRuleEnabledLimit
+			}
 		}
-	}
-	matchersCipher, err := d.sealRewriteText(rule.Matchers, trafficRewriteMatchersAAD)
+		record.Set("name", rule.Name)
+		record.Set("enabled", rule.Enabled)
+		record.Set("priority", rule.Priority)
+		record.Set("phase", rule.Phase)
+		record.Set("matchers_enc", string(rule.Matchers))
+		record.Set("actions_enc", string(rule.Actions))
+		return txApp.Save(record)
+	})
 	if err != nil {
 		return nil, err
 	}
-	actionsCipher, err := d.sealRewriteText(rule.Actions, trafficRewriteActionsAAD)
-	if err != nil {
-		return nil, err
-	}
-	var updatedAt time.Time
-	if err := tx.QueryRowContext(ctx, `
-UPDATE traffic_rewrite_rules
-SET name=$2, enabled=$3, priority=$4, phase=$5, matchers_enc=$6, actions_enc=$7
-WHERE id=$1
-RETURNING updated_at`,
-		rule.ID, rule.Name, rule.Enabled, rule.Priority, rule.Phase, matchersCipher, actionsCipher).Scan(&updatedAt); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	rule.CreatedAt = createdAt
-	rule.UpdatedAt = updatedAt
-	return &rule, nil
+	return store.GetTrafficRewriteRule(ctx, rule.ID)
 }
 
-func (d *DB) SetTrafficRewriteRuleEnabled(ctx context.Context, id int64, enabled bool) (*TrafficRewriteRule, error) {
-	tx, err := d.BeginTx(ctx, nil)
+func (store *Store) SetTrafficRewriteRuleEnabled(ctx context.Context, id string, enabled bool) (*TrafficRewriteRule, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	err := store.withTransaction("toggle traffic rewrite rule", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("traffic_rewrite_rules", id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTrafficRewriteRuleNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if enabled && !record.GetBool("enabled") {
+			var active int
+			if err := txApp.NonconcurrentDB().NewQuery(
+				`SELECT COUNT(*) FROM traffic_rewrite_rules WHERE enabled = true AND id != {:id}`,
+			).Bind(dbx.Params{"id": id}).Row(&active); err != nil {
+				return err
+			}
+			if active >= MaxEnabledTrafficRewriteRules {
+				return ErrTrafficRewriteRuleEnabledLimit
+			}
+		}
+		record.Set("enabled", enabled)
+		return txApp.Save(record)
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	rule, err := d.scanTrafficRewriteRule(tx.QueryRowContext(ctx,
-		`SELECT `+trafficRewriteRuleColumns+` FROM traffic_rewrite_rules WHERE id=$1 FOR UPDATE`, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrTrafficRewriteRuleNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	if enabled && !rule.Enabled {
-		var active int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM traffic_rewrite_rules WHERE enabled AND id<>$1`, id).Scan(&active); err != nil {
-			return nil, err
-		}
-		if active >= MaxEnabledTrafficRewriteRules {
-			return nil, ErrTrafficRewriteRuleEnabledLimit
-		}
-	}
-	if err := tx.QueryRowContext(ctx,
-		`UPDATE traffic_rewrite_rules SET enabled=$2 WHERE id=$1 RETURNING updated_at`, id, enabled).
-		Scan(&rule.UpdatedAt); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	rule.Enabled = enabled
-	return rule, nil
+	return store.GetTrafficRewriteRule(ctx, id)
 }
 
-func (d *DB) DeleteTrafficRewriteRule(ctx context.Context, id int64) error {
-	result, err := d.ExecContext(ctx, `DELETE FROM traffic_rewrite_rules WHERE id=$1`, id)
-	if err != nil {
+func (store *Store) DeleteTrafficRewriteRule(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
-		return ErrTrafficRewriteRuleNotFound
-	}
-	return nil
-}
-
-func (d *DB) sealRewriteText(raw []byte, aad string) (string, error) {
-	box, err := d.secretBox()
-	if err != nil {
-		return "", err
-	}
-	return box.Seal(string(raw), aad)
+	return store.withTransaction("delete traffic rewrite rule", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("traffic_rewrite_rules", id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTrafficRewriteRuleNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return txApp.Delete(record)
+	})
 }

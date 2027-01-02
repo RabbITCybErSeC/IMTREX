@@ -21,8 +21,6 @@ import { usePreferencesStore } from "@/stores/preferences/preferences-provider";
 
 import { NavMain } from "./nav-main";
 import { NavUser } from "./nav-user";
-import { SidebarSupportCard } from "./sidebar-support-card";
-
 
 export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
   const currentUser = useCurrentUser();
@@ -49,7 +47,7 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
                   alt=""
                   width={28}
                   height={28}
-                  className="shrink-0 motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-hover/brand:rotate-12 motion-safe:group-focus-visible/brand:rotate-12"
+                  className="shrink-0 motion-safe:transition-transform motion-safe:duration-300 motion-safe:group-focus-visible/brand:rotate-12 motion-safe:group-hover/brand:rotate-12"
                 />
                 <span className="font-semibold text-base">{APP_CONFIG.name}</span>
               </Link>

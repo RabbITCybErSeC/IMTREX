@@ -42,7 +42,7 @@ func writeFindingsZipEntries(zw *zip.Writer, findings []*db.DBFinding, stage str
 			return err
 		}
 		for _, b := range f.TrafficBindings {
-			prefix := fmt.Sprintf("evidence/%d/%d/", f.ID, b.ID)
+			prefix := fmt.Sprintf("evidence/%s/%s/", f.ID, b.ID)
 			w, err := zw.Create(prefix + "manifest.json")
 			if err != nil {
 				return err

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -63,19 +62,19 @@ func (transport *recordingTransport) answeredCallbacks() []answeredCallback {
 
 type fakeBridgeLoader struct {
 	mu        sync.Mutex
-	configs   map[int64]BridgeConfig
+	configs   map[string]BridgeConfig
 	loadCount int
 }
 
 func newFakeBridgeLoader(configs ...BridgeConfig) *fakeBridgeLoader {
-	loader := &fakeBridgeLoader{configs: map[int64]BridgeConfig{}}
+	loader := &fakeBridgeLoader{configs: map[string]BridgeConfig{}}
 	for _, config := range configs {
 		loader.configs[config.ID] = config
 	}
 	return loader
 }
 
-func (loader *fakeBridgeLoader) LoadBridgeConfig(_ context.Context, bridgeID int64) (*BridgeConfig, error) {
+func (loader *fakeBridgeLoader) LoadBridgeConfig(_ context.Context, bridgeID string) (*BridgeConfig, error) {
 	loader.mu.Lock()
 	defer loader.mu.Unlock()
 	loader.loadCount++
@@ -142,17 +141,17 @@ func (executor *fakeCommandExecutor) ChatWithMainAgent(_ context.Context, messag
 	return "chat reply: " + message, nil
 }
 
-func (executor *fakeCommandExecutor) DecideApproval(_ context.Context, approvalID int64, allowed bool) (string, error) {
+func (executor *fakeCommandExecutor) DecideApproval(_ context.Context, approvalID string, allowed bool) (string, error) {
 	verdict := "denied"
 	if allowed {
 		verdict = "allowed"
 	}
-	result := fmt.Sprintf("approval %d %s", approvalID, verdict)
+	result := fmt.Sprintf("approval %s %s", approvalID, verdict)
 	if executor.decideResult != "" {
 		result = executor.decideResult
 	}
 	executor.mu.Lock()
-	executor.decideCalls = append(executor.decideCalls, executorCall{name: "DecideApproval", argument: strconv.FormatInt(approvalID, 10)})
+	executor.decideCalls = append(executor.decideCalls, executorCall{name: "DecideApproval", argument: approvalID})
 	hook := executor.onDecide
 	executor.mu.Unlock()
 	if hook != nil {
@@ -196,18 +195,18 @@ func (store *fakeApprovalStore) SaveApproval(_ context.Context, record ApprovalR
 	return nil
 }
 
-func (store *fakeApprovalStore) ConsumeApproval(_ context.Context, bridgeID int64, nonceSHA256 string, configVersion int64) (int64, bool, error) {
+func (store *fakeApprovalStore) ConsumeApproval(_ context.Context, bridgeID string, nonceSHA256 string, configVersion int64) (string, bool, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	record, exists := store.records[nonceSHA256]
 	if !exists || store.consumed[nonceSHA256] {
-		return 0, false, nil
+		return "", false, nil
 	}
 	if record.BridgeID != bridgeID || record.ConfigVersion != configVersion {
-		return 0, false, nil
+		return "", false, nil
 	}
 	if !time.Now().Before(record.ExpiresAt) {
-		return 0, false, nil
+		return "", false, nil
 	}
 	store.consumed[nonceSHA256] = true
 	return record.ApprovalID, true, nil
@@ -221,7 +220,7 @@ func (store *fakeApprovalStore) recordCount() int {
 
 func testBridgeConfig() BridgeConfig {
 	return BridgeConfig{
-		ID:             1,
+		ID:             "1",
 		Kind:           "telegram",
 		Name:           "Ops",
 		Enabled:        true,
@@ -356,7 +355,7 @@ func TestChatBridgeCommandsAndRouting(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			router, _, transport, executor, _ := newTestRouter(testBridgeConfig())
 			message := InboundMessage{ChatID: "100", UserID: "7", Text: testCase.text}
-			if err := router.Handle(context.Background(), 1, message); err != nil {
+			if err := router.Handle(context.Background(), "1", message); err != nil {
 				t.Fatalf("Handle: %v", err)
 			}
 			calls := executor.recordedCalls()
@@ -372,7 +371,7 @@ func TestChatBridgeCommandsAndRouting(t *testing.T) {
 
 	t.Run("missing task id", func(t *testing.T) {
 		router, _, transport, executor, _ := newTestRouter(testBridgeConfig())
-		if err := router.Handle(context.Background(), 1, InboundMessage{ChatID: "100", UserID: "7", Text: "/task"}); err != nil {
+		if err := router.Handle(context.Background(), "1", InboundMessage{ChatID: "100", UserID: "7", Text: "/task"}); err != nil {
 			t.Fatal(err)
 		}
 		if calls := executor.recordedCalls(); len(calls) != 0 {
@@ -386,7 +385,7 @@ func TestChatBridgeCommandsAndRouting(t *testing.T) {
 
 	t.Run("unknown command", func(t *testing.T) {
 		router, _, transport, executor, _ := newTestRouter(testBridgeConfig())
-		if err := router.Handle(context.Background(), 1, InboundMessage{ChatID: "100", UserID: "7", Text: "/nope"}); err != nil {
+		if err := router.Handle(context.Background(), "1", InboundMessage{ChatID: "100", UserID: "7", Text: "/nope"}); err != nil {
 			t.Fatal(err)
 		}
 		if calls := executor.recordedCalls(); len(calls) != 0 {
@@ -423,7 +422,7 @@ func TestChatBridgeAccessControl(t *testing.T) {
 		},
 		{
 			name:    "empty allowlists deny",
-			config:  BridgeConfig{ID: 1, Enabled: true, ConfigVersion: 1},
+			config:  BridgeConfig{ID: "1", Enabled: true, ConfigVersion: 1},
 			message: InboundMessage{ChatID: "100", UserID: "7", Text: "/tasks"},
 		},
 		{
@@ -435,7 +434,7 @@ func TestChatBridgeAccessControl(t *testing.T) {
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
 			router, _, transport, executor, _ := newTestRouter(testCase.config)
-			if err := router.Handle(context.Background(), 1, testCase.message); err != nil {
+			if err := router.Handle(context.Background(), "1", testCase.message); err != nil {
 				t.Fatalf("Handle: %v", err)
 			}
 			if calls := executor.recordedCalls(); len(calls) != 0 {
@@ -458,7 +457,7 @@ func TestChatBridgeApprovalButtonsAreOneTime(t *testing.T) {
 	store := newFakeApprovalStore()
 	config := testBridgeConfig()
 	config.ConfigVersion = 5
-	buttons, err := CreateApprovalButtons(context.Background(), store, config, 42, time.Now().Add(time.Minute))
+	buttons, err := CreateApprovalButtons(context.Background(), store, config, "42", time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatalf("CreateApprovalButtons: %v", err)
 	}
@@ -486,33 +485,33 @@ func TestChatBridgeApprovalButtonsAreOneTime(t *testing.T) {
 	if record.NonceSHA256 == nonce || strings.Contains(record.NonceSHA256, nonce) {
 		t.Fatal("the raw nonce must not be stored")
 	}
-	if len(record.NonceSHA256) != 64 || record.BridgeID != config.ID || record.ConfigVersion != 5 || record.ApprovalID != 42 {
+	if len(record.NonceSHA256) != 64 || record.BridgeID != config.ID || record.ConfigVersion != 5 || record.ApprovalID != "42" {
 		t.Fatalf("stored record = %+v", record)
 	}
 
 	approvalID, decision, consumed, err := ConsumeApproval(context.Background(), store, config.ID, 5, buttons[0].CallbackData)
-	if err != nil || !consumed || approvalID != 42 || decision != "allow" {
-		t.Fatalf("first consume = %d, %q, %v, %v", approvalID, decision, consumed, err)
+	if err != nil || !consumed || approvalID != "42" || decision != "allow" {
+		t.Fatalf("first consume = %s, %q, %v, %v", approvalID, decision, consumed, err)
 	}
 	if _, _, consumed, err := ConsumeApproval(context.Background(), store, config.ID, 5, buttons[1].CallbackData); err != nil || consumed {
 		t.Fatalf("second consume with the same nonce = consumed=%v err=%v", consumed, err)
 	}
 
-	versionButtons, err := CreateApprovalButtons(context.Background(), store, config, 43, time.Now().Add(time.Minute))
+	versionButtons, err := CreateApprovalButtons(context.Background(), store, config, "43", time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, _, consumed, _ := ConsumeApproval(context.Background(), store, config.ID, 6, versionButtons[0].CallbackData); consumed {
 		t.Fatal("config_version mismatch consumed an approval")
 	}
-	if _, _, consumed, _ := ConsumeApproval(context.Background(), store, config.ID+1, 5, versionButtons[0].CallbackData); consumed {
+	if _, _, consumed, _ := ConsumeApproval(context.Background(), store, config.ID+"x", 5, versionButtons[0].CallbackData); consumed {
 		t.Fatal("wrong bridge consumed an approval")
 	}
 	if _, _, consumed, _ := ConsumeApproval(context.Background(), store, config.ID, 5, "ab:not-a-valid-callback"); consumed {
 		t.Fatal("invalid callback data consumed an approval")
 	}
 
-	expiredButtons, err := CreateApprovalButtons(context.Background(), store, config, 44, time.Now().Add(-time.Second))
+	expiredButtons, err := CreateApprovalButtons(context.Background(), store, config, "44", time.Now().Add(-time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -520,7 +519,7 @@ func TestChatBridgeApprovalButtonsAreOneTime(t *testing.T) {
 		t.Fatal("expired approval was consumed")
 	}
 
-	raceButtons, err := CreateApprovalButtons(context.Background(), store, config, 45, time.Now().Add(time.Minute))
+	raceButtons, err := CreateApprovalButtons(context.Background(), store, config, "45", time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -555,7 +554,7 @@ func TestChatBridgeCallbackFlowAndRevocation(t *testing.T) {
 	config := testBridgeConfig()
 	config.ConfigVersion = 5
 	router, loader, transport, executor, store := newTestRouter(config)
-	buttons, err := CreateApprovalButtons(context.Background(), store, config, 42, time.Now().Add(time.Minute))
+	buttons, err := CreateApprovalButtons(context.Background(), store, config, "42", time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -566,7 +565,7 @@ func TestChatBridgeCallbackFlowAndRevocation(t *testing.T) {
 		UserID:          "7",
 		CallbackData:    buttons[0].CallbackData,
 	}
-	if err := router.Handle(context.Background(), 1, callback); err != nil {
+	if err := router.Handle(context.Background(), "1", callback); err != nil {
 		t.Fatalf("Handle callback: %v", err)
 	}
 	decisions := executor.recordedDecisions()
@@ -582,7 +581,7 @@ func TestChatBridgeCallbackFlowAndRevocation(t *testing.T) {
 		t.Fatalf("sent = %+v", sent)
 	}
 
-	if err := router.Handle(context.Background(), 1, callback); err != nil {
+	if err := router.Handle(context.Background(), "1", callback); err != nil {
 		t.Fatalf("replay callback: %v", err)
 	}
 	if decisions := executor.recordedDecisions(); len(decisions) != 1 {
@@ -593,7 +592,7 @@ func TestChatBridgeCallbackFlowAndRevocation(t *testing.T) {
 		t.Fatalf("replay answer = %+v", answers)
 	}
 
-	queuedButtons, err := CreateApprovalButtons(context.Background(), store, config, 43, time.Now().Add(time.Minute))
+	queuedButtons, err := CreateApprovalButtons(context.Background(), store, config, "43", time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -608,7 +607,7 @@ func TestChatBridgeCallbackFlowAndRevocation(t *testing.T) {
 	disabled.Enabled = false
 	disabled.ConfigVersion = 6
 	loader.set(disabled)
-	if err := router.Handle(context.Background(), 1, queuedCallback); err != nil {
+	if err := router.Handle(context.Background(), "1", queuedCallback); err != nil {
 		t.Fatalf("disabled callback: %v", err)
 	}
 	if decisions := executor.recordedDecisions(); len(decisions) != 1 {
@@ -619,7 +618,7 @@ func TestChatBridgeCallbackFlowAndRevocation(t *testing.T) {
 	removedUser.Enabled = true
 	removedUser.AllowedUserIDs = []string{"999"}
 	loader.set(removedUser)
-	if err := router.Handle(context.Background(), 1, queuedCallback); err != nil {
+	if err := router.Handle(context.Background(), "1", queuedCallback); err != nil {
 		t.Fatalf("removed user callback: %v", err)
 	}
 	if decisions := executor.recordedDecisions(); len(decisions) != 1 {
@@ -629,7 +628,7 @@ func TestChatBridgeCallbackFlowAndRevocation(t *testing.T) {
 	bumpedVersion := config
 	bumpedVersion.ConfigVersion = 6
 	loader.set(bumpedVersion)
-	if err := router.Handle(context.Background(), 1, queuedCallback); err != nil {
+	if err := router.Handle(context.Background(), "1", queuedCallback); err != nil {
 		t.Fatalf("stale config_version callback: %v", err)
 	}
 	if decisions := executor.recordedDecisions(); len(decisions) != 1 {
@@ -641,7 +640,7 @@ func TestChatBridgeCallbackFlowAndRevocation(t *testing.T) {
 	}
 
 	loader.set(config)
-	replyButtons, err := CreateApprovalButtons(context.Background(), store, config, 44, time.Now().Add(time.Minute))
+	replyButtons, err := CreateApprovalButtons(context.Background(), store, config, "44", time.Now().Add(time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -658,7 +657,7 @@ func TestChatBridgeCallbackFlowAndRevocation(t *testing.T) {
 		UserID:          "7",
 		CallbackData:    replyButtons[0].CallbackData,
 	}
-	if err := router.Handle(context.Background(), 1, replyCallback); err != nil {
+	if err := router.Handle(context.Background(), "1", replyCallback); err != nil {
 		t.Fatalf("reply revocation callback: %v", err)
 	}
 	if got := len(transport.sentMessages()); got != sentBefore {

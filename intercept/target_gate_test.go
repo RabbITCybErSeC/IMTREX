@@ -2,6 +2,7 @@ package intercept_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -24,7 +25,7 @@ type fakeTargetStore struct {
 	allowRules []db.AssetInterceptRule
 	grants     []db.TargetScopeGrant
 	saved      []intercept.TargetPin
-	nextID     int64
+	nextID     int
 }
 
 func newFakeTargetStore() *fakeTargetStore {
@@ -69,7 +70,7 @@ func (s *fakeTargetStore) SavePin(_ context.Context, pin intercept.TargetPin) (*
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.nextID++
-	pin.ID = s.nextID
+	pin.ID = fmt.Sprintf("pin%012d", s.nextID)
 	if pin.PinnedIPs == nil {
 		pin.PinnedIPs = []string{}
 	}
@@ -89,7 +90,7 @@ func (s *fakeTargetStore) SavePin(_ context.Context, pin intercept.TargetPin) (*
 	return &pin, nil
 }
 
-func (s *fakeTargetStore) AssetRules(_ context.Context, _ int64) (block, allow []db.AssetInterceptRule, err error) {
+func (s *fakeTargetStore) AssetRules(_ context.Context, _ string) (block, allow []db.AssetInterceptRule, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return append([]db.AssetInterceptRule(nil), s.blockRules...), append([]db.AssetInterceptRule(nil), s.allowRules...), nil
@@ -162,8 +163,8 @@ type fakeApprover struct {
 	requestCh   chan intercept.TargetApprovalRequest
 	decisionCh  chan bool
 	approve     bool
-	approvalID  int64
-	rejectedIDs []int64
+	approvalID  string
+	rejectedIDs []string
 	rejections  []string
 }
 
@@ -195,7 +196,7 @@ func (a *fakeApprover) RequestTargetApproval(ctx context.Context, request interc
 	return intercept.TargetApprovalResult{Approved: false, ApprovalID: approvalID, Reason: "denied by operator", ErrorCode: intercept.TargetErrorDenied}, nil
 }
 
-func (a *fakeApprover) RejectTargetApproval(_ context.Context, approvalID int64, reason string) error {
+func (a *fakeApprover) RejectTargetApproval(_ context.Context, approvalID string, reason string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.rejectedIDs = append(a.rejectedIDs, approvalID)
@@ -266,9 +267,9 @@ func TestTargetExtraction(t *testing.T) {
 func TestTargetZeroDNSForUnapprovedHostname(t *testing.T) {
 	store := newFakeTargetStore()
 	resolver := newFakeResolver()
-	approver := &fakeApprover{approve: false, approvalID: 9}
+	approver := &fakeApprover{approve: false, approvalID: "9"}
 	gate := &intercept.TargetGate{Store: store, Resolver: resolver, Approver: approver}
-	scope := intercept.TargetScope{TaskID: 1}
+	scope := intercept.TargetScope{TaskID: "1"}
 	target := intercept.Target{Key: intercept.TargetKey{Host: "unapproved.example.com", Port: 443}}
 
 	decisions, err := gate.CheckTargets(context.Background(), scope, []intercept.Target{target})
@@ -304,9 +305,9 @@ func TestTargetApprovalBlockedResolvedIP(t *testing.T) {
 	resolver.set("approved.example.com", "10.1.2.3")
 	requestCh := make(chan intercept.TargetApprovalRequest, 1)
 	decisionCh := make(chan bool, 1)
-	approver := &fakeApprover{approvalID: 42, requestCh: requestCh, decisionCh: decisionCh}
+	approver := &fakeApprover{approvalID: "42", requestCh: requestCh, decisionCh: decisionCh}
 	gate := &intercept.TargetGate{Store: store, Resolver: resolver, Approver: approver}
-	scope := intercept.TargetScope{TaskID: 7}
+	scope := intercept.TargetScope{TaskID: "7"}
 	target := intercept.Target{Key: intercept.TargetKey{Host: "approved.example.com", Port: 443}}
 
 	type outcome struct {
@@ -361,7 +362,7 @@ func TestTargetApprovalCapFiveBeforeLookup(t *testing.T) {
 	resolver := newFakeResolver()
 	approver := &fakeApprover{approve: false}
 	gate := &intercept.TargetGate{Store: store, Resolver: resolver, Approver: approver}
-	scope := intercept.TargetScope{TaskID: 8}
+	scope := intercept.TargetScope{TaskID: "8"}
 	targets := make([]intercept.Target, 0, 7)
 	for _, host := range []string{
 		"one.example.com", "two.example.com", "three.example.com", "four.example.com",
@@ -391,9 +392,9 @@ func TestTargetBlockRulesRunBeforeDNS(t *testing.T) {
 	store := newFakeTargetStore()
 	store.blockRules = []db.AssetInterceptRule{{Enabled: true, Kind: "fuzzy_url", Pattern: "/admin", Note: "blocked admin"}}
 	resolver := newFakeResolver()
-	approver := &fakeApprover{approve: true, approvalID: 1}
+	approver := &fakeApprover{approve: true, approvalID: "1"}
 	gate := &intercept.TargetGate{Store: store, Resolver: resolver, Approver: approver}
-	scope := intercept.TargetScope{TaskID: 9}
+	scope := intercept.TargetScope{TaskID: "9"}
 	target, err := intercept.ParseURLTarget("https://blocked.example.com/admin/panel")
 	if err != nil {
 		t.Fatal(err)
@@ -418,7 +419,7 @@ func TestTargetScopeGrantAndExemptionCoverWithoutApproval(t *testing.T) {
 	resolver.set("exempt.test", "203.0.113.6")
 	approver := &fakeApprover{approve: false}
 	gate := &intercept.TargetGate{Store: store, Resolver: resolver, Approver: approver}
-	scope := intercept.TargetScope{TaskID: 10}
+	scope := intercept.TargetScope{TaskID: "10"}
 
 	grantDecisions, err := gate.CheckTargets(context.Background(), scope, []intercept.Target{
 		{Key: intercept.TargetKey{Host: "scope.example.com", Port: 443}},
@@ -458,10 +459,10 @@ func TestTargetScopeGrantAndExemptionCoverWithoutApproval(t *testing.T) {
 type gateDisabledApprover struct{}
 
 func (gateDisabledApprover) RequestTargetApproval(_ context.Context, _ intercept.TargetApprovalRequest) (intercept.TargetApprovalResult, error) {
-	return intercept.TargetApprovalResult{Approved: true, ApprovalID: 77, GateDisabled: true, Reason: "target gate switched off"}, nil
+	return intercept.TargetApprovalResult{Approved: true, ApprovalID: "77", GateDisabled: true, Reason: "target gate switched off"}, nil
 }
 
-func (gateDisabledApprover) RejectTargetApproval(_ context.Context, _ int64, _ string) error {
+func (gateDisabledApprover) RejectTargetApproval(_ context.Context, _ string, _ string) error {
 	return nil
 }
 
@@ -470,7 +471,7 @@ func TestTargetGateGateDisabledAllowsWaiterWithoutPin(t *testing.T) {
 	resolver := newFakeResolver()
 	resolver.set("waiter.example.com", "203.0.113.20")
 	gate := &intercept.TargetGate{Store: store, Resolver: resolver, Approver: gateDisabledApprover{}}
-	scope := intercept.TargetScope{TaskID: 15}
+	scope := intercept.TargetScope{TaskID: "15"}
 	target := intercept.Target{Key: intercept.TargetKey{Host: "waiter.example.com", Port: 443}}
 
 	decisions, err := gate.CheckTargets(context.Background(), scope, []intercept.Target{target})
@@ -491,10 +492,10 @@ type switchOffApprover struct {
 
 func (a switchOffApprover) RequestTargetApproval(_ context.Context, _ intercept.TargetApprovalRequest) (intercept.TargetApprovalResult, error) {
 	a.store.setEnabled(false)
-	return intercept.TargetApprovalResult{Approved: true, ApprovalID: 88}, nil
+	return intercept.TargetApprovalResult{Approved: true, ApprovalID: "88"}, nil
 }
 
-func (switchOffApprover) RejectTargetApproval(_ context.Context, _ int64, _ string) error {
+func (switchOffApprover) RejectTargetApproval(_ context.Context, _ string, _ string) error {
 	return nil
 }
 
@@ -509,7 +510,7 @@ func TestTargetGateSwitchOffRaceNeverPins(t *testing.T) {
 	resolver := newFakeResolver()
 	resolver.set("race.example.com", "203.0.113.21")
 	gate := &intercept.TargetGate{Store: store, Resolver: resolver, Approver: switchOffApprover{store: store}}
-	scope := intercept.TargetScope{TaskID: 16}
+	scope := intercept.TargetScope{TaskID: "16"}
 	target := intercept.Target{Key: intercept.TargetKey{Host: "race.example.com", Port: 443}}
 
 	decisions, err := gate.CheckTargets(context.Background(), scope, []intercept.Target{target})
@@ -528,9 +529,9 @@ func TestTargetPinnedDialerBlocksDNSRebinding(t *testing.T) {
 	store := newFakeTargetStore()
 	resolver := newFakeResolver()
 	resolver.set("pinned.example.com", "203.0.113.10")
-	approver := &fakeApprover{approve: true, approvalID: 3}
+	approver := &fakeApprover{approve: true, approvalID: "3"}
 	gate := &intercept.TargetGate{Store: store, Resolver: resolver, Approver: approver}
-	scope := intercept.TargetScope{TaskID: 11}
+	scope := intercept.TargetScope{TaskID: "11"}
 	target := intercept.Target{Key: intercept.TargetKey{Host: "pinned.example.com", Port: 443}}
 	decisions, err := gate.CheckTargets(context.Background(), scope, []intercept.Target{target})
 	if err != nil || len(decisions) != 1 || !decisions[0].Allowed {
@@ -584,7 +585,7 @@ func TestTargetPinnedDialerBlocksDNSRebinding(t *testing.T) {
 
 func TestTargetPinnedDialerRejectsNameOnlyPin(t *testing.T) {
 	store := newFakeTargetStore()
-	scope := intercept.TargetScope{TaskID: 12}
+	scope := intercept.TargetScope{TaskID: "12"}
 	store.addPin(intercept.TargetPin{
 		ScopeType: "task", ScopeID: "12", TargetKey: "nameonly.example.com:443",
 		Host: "nameonly.example.com", Port: 443, NameOnlyEffective: true, CreatedBy: "operator",
@@ -610,7 +611,7 @@ func TestTargetPinnedDialerRejectsNameOnlyPin(t *testing.T) {
 
 func TestTargetRedirectHopsAreRechecked(t *testing.T) {
 	store := newFakeTargetStore()
-	scope := intercept.TargetScope{TaskID: 13}
+	scope := intercept.TargetScope{TaskID: "13"}
 	store.addResolverPin(scope, "first.example.com", "first.example.com:443", []string{"203.0.113.1"})
 	gate := &intercept.TargetGate{Store: store, Resolver: newFakeResolver()}
 	firstRequest, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, "https://first.example.com/", nil)
@@ -628,7 +629,7 @@ func TestTargetRedirectHopsAreRechecked(t *testing.T) {
 func TestEnrichRefusesUnapprovedScopeTargets(t *testing.T) {
 	store := newFakeTargetStore()
 	gate := &intercept.TargetGate{Store: store, Resolver: newFakeResolver()}
-	scope := intercept.TargetScope{TaskID: 14}
+	scope := intercept.TargetScope{TaskID: "14"}
 	engine := enrich.New(nil, nil, 1)
 	defer engine.Close()
 	engine.SetTargetGate(gate, scope)
@@ -640,13 +641,13 @@ func TestEnrichRefusesUnapprovedScopeTargets(t *testing.T) {
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("ok"))}, nil
 	})})
 
-	if err := engine.ResolveDomainNow(context.Background(), 77, "unapproved.example.com"); err == nil {
+	if err := engine.ResolveDomainNow(context.Background(), "77", "unapproved.example.com"); err == nil {
 		t.Fatal("enrichment resolved an unapproved domain")
 	}
 	if resolver.calls != 0 {
 		t.Fatalf("enrichment DNS resolver calls = %d, want 0", resolver.calls)
 	}
-	if err := engine.ProbeSiteNow(context.Background(), 78, "https://unapproved.example.com/"); err == nil {
+	if err := engine.ProbeSiteNow(context.Background(), "78", "https://unapproved.example.com/"); err == nil {
 		t.Fatal("enrichment probed an unapproved site")
 	}
 	if probeCalls != 0 {
@@ -654,13 +655,13 @@ func TestEnrichRefusesUnapprovedScopeTargets(t *testing.T) {
 	}
 
 	store.addResolverPin(scope, "allowed.example.com", "allowed.example.com:443", []string{"203.0.113.7"})
-	if err := engine.ResolveDomainNow(context.Background(), 79, "allowed.example.com"); err != nil {
+	if err := engine.ResolveDomainNow(context.Background(), "79", "allowed.example.com"); err != nil {
 		t.Fatalf("covered enrichment refused: %v", err)
 	}
 	if resolver.calls != 1 {
 		t.Fatalf("covered enrichment resolver calls = %d, want 1", resolver.calls)
 	}
-	if err := engine.ProbeSiteNow(context.Background(), 80, "https://allowed.example.com/"); err != nil {
+	if err := engine.ProbeSiteNow(context.Background(), "80", "https://allowed.example.com/"); err != nil {
 		t.Fatalf("covered probe refused: %v", err)
 	}
 	if probeCalls != 1 {

@@ -19,13 +19,13 @@ import (
 func singleMsg() Message {
 	return Message{
 		Items: []Item{{
-			FindingID: 42,
+			FindingID: "f00000000000042",
 			Name:      `Login endpoint "SQL injection" risk`,
 			VulnClass: "SQL injection",
 			Severity:  "high",
 			Summary:   "parameter id\nis unfiltered, causing injection",
 			Assets:    []string{"a.example.com", "b.example.com"},
-			DetailURL: "https://imtrex.local/function/findings/detail?id=42",
+			DetailURL: "https://imtrex.local/function/findings/detail?id=f00000000000042",
 		}},
 	}
 }
@@ -35,7 +35,7 @@ func batchMsg(n int) Message {
 	m := Message{Batch: true, WindowMinutes: 30, HomeURL: "https://imtrex.local/function/findings"}
 	for i := 0; i < n; i++ {
 		m.Items = append(m.Items, Item{
-			FindingID: int64(i + 1),
+			FindingID: "f" + itoa(i+1),
 			Name:      "Finding" + itoa(i+1),
 			VulnClass: "XSS",
 			Severity:  "medium",
@@ -73,7 +73,7 @@ func TestDingTalkSendsActionCardWhenLinkPresent(t *testing.T) {
 			t.Fatalf("an actionCard should be sent when there is a back-link, got %v", body["msgtype"])
 		}
 		card, _ := body["actionCard"].(map[string]any)
-		if card["singleURL"] != "https://imtrex.local/function/findings/detail?id=42" {
+		if card["singleURL"] != "https://imtrex.local/function/findings/detail?id=f00000000000042" {
 			t.Errorf("the back-link was lost: %v", card["singleURL"])
 		}
 	})
@@ -176,7 +176,7 @@ func TestFeishuCardStructureAndSign(t *testing.T) {
 			actions, _ := em["actions"].([]any)
 			for _, a := range actions {
 				am, _ := a.(map[string]any)
-				if am["url"] == "https://imtrex.local/function/findings/detail?id=42" {
+				if am["url"] == "https://imtrex.local/function/findings/detail?id=f00000000000042" {
 					foundButton = true
 				}
 			}
@@ -262,9 +262,8 @@ func TestWebhookDefaultTemplateProducesValidJSON(t *testing.T) {
 		if it["summary"] != "parameter id\nis unfiltered, causing injection" {
 			t.Errorf("the summary was not reproduced correctly: %v", it["summary"])
 		}
-		// A number must be a JSON number rather than a string (a json:"...,string" tag would trip over this).
-		if _, ok := it["finding_id"].(float64); !ok {
-			t.Errorf("finding_id should be a number, got %T", it["finding_id"])
+		if it["finding_id"] != "f00000000000042" {
+			t.Errorf("finding_id should be the record id string, got %T %v", it["finding_id"], it["finding_id"])
 		}
 	})
 	if _, err := (webhookChannel{}).Send(context.Background(), map[string]any{"url": srv.URL}, singleMsg()); err != nil {

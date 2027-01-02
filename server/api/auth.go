@@ -88,7 +88,7 @@ func (handler *AuthHandler) status(ginCtx *gin.Context) {
 }
 
 func (handler *AuthHandler) init(ginCtx *gin.Context) {
-	if err := handler.service.CheckRateLimit(remoteClientIP(ginCtx.Request)); err != nil {
+	if err := handler.service.CheckRateLimit(RemoteClientIP(ginCtx.Request)); err != nil {
 		WriteError(ginCtx, err)
 		return
 	}
@@ -120,7 +120,7 @@ func (handler *AuthHandler) init(ginCtx *gin.Context) {
 }
 
 func (handler *AuthHandler) login(ginCtx *gin.Context) {
-	if err := handler.service.CheckRateLimit(remoteClientIP(ginCtx.Request)); err != nil {
+	if err := handler.service.CheckRateLimit(RemoteClientIP(ginCtx.Request)); err != nil {
 		WriteError(ginCtx, err)
 		return
 	}
@@ -139,7 +139,7 @@ func (handler *AuthHandler) login(ginCtx *gin.Context) {
 }
 
 func (handler *AuthHandler) changePassword(ginCtx *gin.Context) {
-	clientIP := remoteClientIP(ginCtx.Request)
+	clientIP := RemoteClientIP(ginCtx.Request)
 	if rateLimiter, ok := handler.service.(ChangePasswordRateLimiter); ok {
 		if err := rateLimiter.CheckChangePasswordRateLimit(clientIP, ExtractToken(ginCtx.Request)); err != nil {
 			WriteError(ginCtx, err)
@@ -194,11 +194,11 @@ func (handler *AuthHandler) me(ginCtx *gin.Context) {
 	WriteJSON(ginCtx, http.StatusOK, principal)
 }
 
-// remoteClientIP resolves the client address. Direct peers are taken from
+// RemoteClientIP resolves the client address. Direct peers are taken from
 // RemoteAddr; X-Forwarded-For is only consulted when that peer is inside one of
 // the IMTREX_TRUSTED_PROXIES CIDRs, walking right-to-left and skipping our own
 // trusted proxies. Otherwise the header is ignored.
-func remoteClientIP(request *http.Request) string {
+func RemoteClientIP(request *http.Request) string {
 	if request == nil {
 		return ""
 	}

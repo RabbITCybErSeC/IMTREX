@@ -44,7 +44,7 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
       key: "secret",
       label: "Signing secret",
       kind: "password",
-      help: "Fill it in when the bot's security setting is \"signed\"; leave it empty for \"custom keywords\" or with no security setting enabled",
+      help: 'Fill it in when the bot\'s security setting is "signed"; leave it empty for "custom keywords" or with no security setting enabled',
     },
   ],
   feishu: [
@@ -54,7 +54,12 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
       kind: "text",
       placeholder: "https://open.feishu.cn/open-apis/bot/v2/hook/...",
     },
-    { key: "secret", label: "Signature verification key", kind: "password", help: "Fill it in when the bot has \"signature verification\" enabled, otherwise leave it empty" },
+    {
+      key: "secret",
+      label: "Signature verification key",
+      kind: "password",
+      help: 'Fill it in when the bot has "signature verification" enabled, otherwise leave it empty',
+    },
   ],
   wecom: [
     {
@@ -77,7 +82,12 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
         { value: "GET", label: "GET (no body)" },
       ],
     },
-    { key: "headers", label: "Custom request headers", kind: "kv", help: "One KEY=VALUE per line, such as Authorization=Bearer xxx" },
+    {
+      key: "headers",
+      label: "Custom request headers",
+      kind: "kv",
+      help: "One KEY=VALUE per line, such as Authorization=Bearer xxx",
+    },
     {
       key: "body_template",
       label: "Request body template",
@@ -106,13 +116,18 @@ export const CHANNEL_FIELDS: Record<string, FieldDef[]> = {
       label: "Port",
       kind: "number",
       placeholder: "587",
-      help: "587 uses STARTTLS; for 465 turn \"implicit TLS\" on",
+      help: '587 uses STARTTLS; for 465 turn "implicit TLS" on',
     },
     { key: "username", label: "Username", kind: "text" },
     { key: "password", label: "Password / app password", kind: "password" },
     { key: "from", label: "From", kind: "text", placeholder: "imtrex@example.com" },
     { key: "to", label: "To", kind: "list", help: "Separate several addresses with commas" },
-    { key: "tls", label: "Implicit TLS", kind: "switch", help: "On for port 465; keep it off for 587 (which negotiates STARTTLS automatically)" },
+    {
+      key: "tls",
+      label: "Implicit TLS",
+      kind: "switch",
+      help: "On for port 465; keep it off for 587 (which negotiates STARTTLS automatically)",
+    },
   ],
   slack: [
     {
@@ -188,20 +203,22 @@ export function parseKV(text: string): Record<string, string> {
   return out;
 }
 // parseIDs parses a comma- or whitespace-separated id list.
-export function parseIDs(text: string): number[] {
-  return text
-    // The full-width comma stays in the separator class on purpose: it is what a Chinese IME types.
-    .split(/[\s,，]+/)
-    .map((s) => s.trim())
-    .filter(Boolean)
-    .map((s) => Number(s))
-    .filter((n) => Number.isFinite(n) && n > 0);
+export function parseIDs(text: string): string[] {
+  return (
+    text
+      // The full-width comma stays in the separator class on purpose: it is what a Chinese IME types.
+      .split(/[\s,，]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
 }
 // parseKeywords parses a line- or comma-separated keyword list (a finding type name may contain spaces, so it splits on a newline or a comma).
 export function parseKeywords(text: string): string[] {
-  return text
-    // The full-width comma stays in the separator class on purpose: it is what a Chinese IME types.
-    .split(/[\n,，]+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
+  return (
+    text
+      // The full-width comma stays in the separator class on purpose: it is what a Chinese IME types.
+      .split(/[\n,，]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
 }

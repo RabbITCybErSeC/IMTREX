@@ -7,6 +7,7 @@ import remarkGfm from "remark-gfm";
 
 import { Spinner } from "@/components/ui/spinner";
 import { en } from "@/i18n/en";
+import { auth } from "@/lib/auth";
 import type { WorkspaceFile } from "@/lib/types";
 
 const TAIL_BYTES = 256 * 1024;
@@ -59,7 +60,7 @@ function authHeaders(): Record<string, string> {
   if (typeof window === "undefined") {
     return {};
   }
-  const token = window.localStorage.getItem("imtrex_token");
+  const token = auth.getToken();
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
@@ -89,10 +90,10 @@ function safeMarkdownImageSource(raw: string): string | null {
 }
 
 const markdownComponents: Components = {
-  h1: ({ node, ...props }) => <div className="mt-3 text-base font-semibold" {...props} />,
-  h2: ({ node, ...props }) => <div className="mt-2.5 text-sm font-semibold" {...props} />,
-  h3: ({ node, ...props }) => <div className="mt-2 text-sm font-medium" {...props} />,
-  h4: ({ node, ...props }) => <div className="mt-2 text-sm font-medium" {...props} />,
+  h1: ({ node, ...props }) => <div className="mt-3 font-semibold text-base" {...props} />,
+  h2: ({ node, ...props }) => <div className="mt-2.5 font-semibold text-sm" {...props} />,
+  h3: ({ node, ...props }) => <div className="mt-2 font-medium text-sm" {...props} />,
+  h4: ({ node, ...props }) => <div className="mt-2 font-medium text-sm" {...props} />,
   p: ({ node, ...props }) => <p className="leading-relaxed" {...props} />,
   ul: ({ node, ...props }) => <ul className="my-1 list-disc space-y-0.5 pl-5" {...props} />,
   ol: ({ node, ...props }) => <ol className="my-1 list-decimal space-y-0.5 pl-5" {...props} />,
@@ -124,15 +125,15 @@ const markdownComponents: Components = {
     }
     return <img src={safeSource} alt={label} loading="lazy" className="max-w-full rounded" {...props} />;
   },
-  hr: () => <hr className="border-border my-2" />,
+  hr: () => <hr className="my-2 border-border" />,
   blockquote: ({ node, ...props }) => (
-    <blockquote className="border-border text-muted-foreground my-1 border-l-2 pl-2.5" {...props} />
+    <blockquote className="my-1 border-border border-l-2 pl-2.5 text-muted-foreground" {...props} />
   ),
   pre: ({ node, ...props }) => (
-    <pre className="bg-muted/70 my-1.5 overflow-auto rounded-md p-2.5 text-xs leading-relaxed" {...props} />
+    <pre className="my-1.5 overflow-auto rounded-md bg-muted/70 p-2.5 text-xs leading-relaxed" {...props} />
   ),
   code: ({ node, className, children, ...props }) => (
-    <code className={`bg-muted rounded px-1 py-0.5 font-mono text-[0.85em] ${className ?? ""}`} {...props}>
+    <code className={`rounded bg-muted px-1 py-0.5 font-mono text-[0.85em] ${className ?? ""}`} {...props}>
       {children}
     </code>
   ),
@@ -142,9 +143,9 @@ const markdownComponents: Components = {
     </div>
   ),
   th: ({ node, ...props }) => (
-    <th className="border-border bg-muted/60 border px-2 py-1 text-left font-medium" {...props} />
+    <th className="border border-border bg-muted/60 px-2 py-1 text-left font-medium" {...props} />
   ),
-  td: ({ node, ...props }) => <td className="border-border border px-2 py-1 align-top" {...props} />,
+  td: ({ node, ...props }) => <td className="border border-border px-2 py-1 align-top" {...props} />,
 };
 
 function highlightJsonLine(line: string): React.ReactNode[] {
@@ -244,7 +245,7 @@ function CodePreview({ content, language }: { content: string; language: Preview
     <div className="min-w-max p-4 font-mono text-xs leading-relaxed">
       {lines.map((line, index) => (
         <div key={index} className="flex">
-          <span className="text-muted-foreground/60 w-12 shrink-0 select-none pr-3 text-right">{index + 1}</span>
+          <span className="w-12 shrink-0 select-none pr-3 text-right text-muted-foreground/60">{index + 1}</span>
           <span className="whitespace-pre">{highlightLine(line, language)}</span>
         </div>
       ))}
@@ -335,7 +336,7 @@ export function WorkspaceFilePreview({ file }: { file: WorkspaceFile }) {
     }
 
     setLoading(true);
-    setTailPreview(file.too_large || file.size > LARGE_FILE_BYTES);
+    setTailPreview(file.too_large === true || file.size > LARGE_FILE_BYTES);
     const start = Math.max(0, file.size - TAIL_BYTES);
     const range = file.size > TAIL_BYTES ? `bytes=${start}-${file.size - 1}` : `bytes=-${TAIL_BYTES}`;
     fetch(`/api/workspace/download?path=${encodeURIComponent(path)}`, {
@@ -391,18 +392,18 @@ export function WorkspaceFilePreview({ file }: { file: WorkspaceFile }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {isSvg && !loading && !error ? (
-        <div className="bg-muted/40 text-muted-foreground border-b px-3 py-1.5 text-xs">{en.workspace.svgAsSource}</div>
+        <div className="border-b bg-muted/40 px-3 py-1.5 text-muted-foreground text-xs">{en.workspace.svgAsSource}</div>
       ) : null}
       {tailPreview && !loading && !error ? (
-        <div className="bg-muted/40 text-muted-foreground border-b px-3 py-1.5 text-xs">{en.workspace.tailPreview}</div>
+        <div className="border-b bg-muted/40 px-3 py-1.5 text-muted-foreground text-xs">{en.workspace.tailPreview}</div>
       ) : null}
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-auto">
         {loading ? (
-          <div className="text-muted-foreground flex h-full items-center justify-center gap-2 p-8 text-xs">
+          <div className="flex h-full items-center justify-center gap-2 p-8 text-muted-foreground text-xs">
             <Spinner className="size-4" /> {en.common.loading}
           </div>
         ) : error ? (
-          <div className="text-muted-foreground flex h-full items-center justify-center p-8 text-center text-xs">
+          <div className="flex h-full items-center justify-center p-8 text-center text-muted-foreground text-xs">
             {error}
           </div>
         ) : isImage && imageURL ? (

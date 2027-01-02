@@ -68,10 +68,10 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 				return actool.Errorf("record_coverage needs task context (the exploration graph): this agent is not running inside a task"), nil
 			}
 			taskID := t.taskID
-			if taskID <= 0 {
+			if taskID == "" {
 				taskID, _ = t.ts.TaskID()
 			}
-			if taskID <= 0 {
+			if taskID == "" {
 				return actool.Errorf("record_coverage needs task context: no task is bound to this exploration"), nil
 			}
 			var arguments struct {
@@ -87,11 +87,11 @@ func (t *ToolSet) recordCoverage() actool.CoreTool {
 				items = []coverageToolItem{arguments.coverageToolItem}
 			}
 			entries := make([]db.CoverageEntry, 0, len(items))
-			ids := make([]int64, len(items))
+			ids := make([]string, len(items))
 			errorsByItem := map[string]string{}
 			for index, item := range items {
-				var assetID *int64
-				if id := pid(item.AssetID); id > 0 {
+				var assetID *string
+				if id := pid(item.AssetID); id != "" {
 					assetID = &id
 				}
 				entry, err := t.ts.RecordCoverageEntry(db.CoverageEntryInput{
@@ -131,14 +131,14 @@ func (t *ToolSet) RecordCoverageTool() actool.CoreTool { return t.recordCoverage
 // ensureCoverageFrontier materializes missing cells before planning or worker
 // execution when the task is in coverage mode. Goal mode is a no-op.
 func (t *ToolSet) ensureCoverageFrontier() {
-	if t.ts == nil || t.taskID <= 0 {
+	if t.ts == nil || t.taskID == "" {
 		return
 	}
 	_, _ = t.ts.EnsureCoverageFrontier(t.taskID)
 }
 
 func (t *ToolSet) coverageCompletionBlockReason() (string, error) {
-	if t.ts == nil || t.taskID <= 0 {
+	if t.ts == nil || t.taskID == "" {
 		return "", nil
 	}
 	summary, err := t.ts.CoverageSummary(t.taskID)
@@ -158,14 +158,14 @@ func (t *ToolSet) coverageCompletionBlockReason() (string, error) {
 }
 
 func (t *ToolSet) coverageLedgerOverview() map[string]any {
-	if t.ts == nil || t.taskID <= 0 {
+	if t.ts == nil || t.taskID == "" {
 		return nil
 	}
 	summary, err := t.ts.CoverageSummary(t.taskID)
 	if err != nil || summary == nil {
 		return nil
 	}
-	return map[string]any{
+	out := map[string]any{
 		"task_mode":             summary.TaskMode,
 		"ledger_total":          summary.Total,
 		"ledger_examined":       summary.Examined,
@@ -186,4 +186,57 @@ func (t *ToolSet) coverageLedgerOverview() map[string]any {
 		"frontier_waived":       summary.FrontierWaived,
 		"coverage_complete":     summary.CoverageComplete,
 	}
+	if t.as != nil {
+		if rows, err := t.as.ListTaskScopeWithSourcesDetailed(t.taskID); err == nil && len(rows) > 0 {
+			out["scope"] = t.scopeOverview(rows)
+		}
+	}
+	return out
+}
+
+func (t *ToolSet) scopeOverview(rows []db.TaskScope) []map[string]any {
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		entry := map[string]any{
+			"kind": row.Kind, "source": row.Source,
+			"approved_by_operator": row.ApprovedByOperator, "expanded": row.Expanded,
+		}
+		switch {
+		case row.Domain != "":
+			entry["value"] = row.Domain
+		case row.Net != "":
+			entry["value"] = row.Net
+		case row.Value != "":
+			entry["value"] = row.Value
+		case row.CompanyID != nil:
+			entry["company_id"] = *row.CompanyID
+		}
+		if row.Kind == "company" && row.CompanyID != nil && t.as != nil {
+			if rules, err := t.as.Companies().GetScope(*row.CompanyID); err == nil {
+				companyScope := make([]map[string]any, 0, len(rules))
+				keywords := []string{}
+				for _, rule := range rules {
+					value := rule.Raw
+					if value == "" {
+						value = rule.Value
+					}
+					if value == "" {
+						if rule.Domain != "" {
+							value = rule.Domain
+						} else {
+							value = rule.Net
+						}
+					}
+					companyScope = append(companyScope, map[string]any{"kind": rule.Kind, "value": value})
+					if rule.Kind == "keyword" && value != "" {
+						keywords = append(keywords, value)
+					}
+				}
+				entry["company_scope"] = companyScope
+				entry["company_keywords"] = keywords
+			}
+		}
+		out = append(out, entry)
+	}
+	return out
 }

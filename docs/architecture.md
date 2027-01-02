@@ -1,9 +1,10 @@
 # System Architecture
 
 IMTREX is an **autonomous penetration testing system driven by multiple LLM agents**: a single Go
-backend binary (with the Next.js frontend embedded) + PostgreSQL, with the agent runtime and LLM
-wire transport internalized under [`internal/agentkit`](../internal/agentkit) (Apache-2.0 provenance
-in [`internal/agentkit/LICENSE`](../internal/agentkit/LICENSE) and
+backend binary with the Next.js frontend and an embedded PocketBase runtime (pure-Go SQLite) built
+in, with the agent runtime and LLM wire transport internalized under
+[`internal/agentkit`](../internal/agentkit) (Apache-2.0 provenance in
+[`internal/agentkit/LICENSE`](../internal/agentkit/LICENSE) and
 [`internal/agentkit/NOTICE`](../internal/agentkit/NOTICE)).
 
 At its core is a **dual-graph architecture**, plus the two autonomy mechanisms built around it:
@@ -17,8 +18,9 @@ flowchart TB
   subgraph FE["Frontend Next.js (embedded in the single binary via go:embed)"]
     UI["Dashboard - Tasks - Assets - Coverage graph - Traffic - Workspace - System settings"]
   end
-  subgraph SRV["server (Go + Gin)"]
-    API["REST /api/* JWT auth SSE"]
+  subgraph SRV["server (Go + Gin + embedded PocketBase)"]
+    API["/pb/api/* allowlisted PocketBase + /api/* Gin control-plane + SSE"]
+    ADMIN["Opt-in loopback Admin UI 127.0.0.1:8090/_/"]
     ENG["engine scheduling loop"]
     MGR["Manager task / engine / store lifecycle"]
   end
@@ -28,7 +30,7 @@ flowchart TB
     WK["worker executors xN"]
     MA["mainagent human-in-the-loop"]
   end
-  subgraph DB["PostgreSQL"]
+  subgraph DB["Embedded PocketBase (SQLite WAL in ./pb_data)"]
     AGRAPH["asset graph assets / companies / task_scope"]
     EGRAPH["exploration graph exploration_nodes / anchors / activity"]
   end
@@ -40,6 +42,7 @@ flowchart TB
   end
 
   UI -->|HTTP| API
+  ADMIN --> DB
   API --> MGR --> ENG
   ENG --> PL
   ENG --> WK
@@ -60,11 +63,30 @@ flowchart TB
 | Layer | Responsibility |
 | --- | --- |
 | **Frontend** | Next.js static export, embedded into the single binary with `go:embed`; visualizes tasks / assets / exploration chains / coverage graphs, plus human-in-the-loop chat |
-| **server** | Gin routing ([`server/api/router.go`](../server/api/router.go)) + JWT auth + SSE; `Manager` owns the lifecycle of tasks, engines and DB stores |
+| **server** | PocketBase `/pb/api/*` perimeter + retained Gin `/api/*` routing ([`server/api/router.go`](../server/api/router.go)), PocketBase JWT auth, SSE, and opt-in loopback Admin UI; `Manager` owns the lifecycle of tasks, engines and stores |
 | **engine** | One `plannerLoop` plus N worker goroutines per task; intent claiming, timeout / pause / drain |
 | **agent** | goals / planner / worker / mainagent built on `internal/agentkit`; `ToolSet` exposes both graphs as LLM tools |
-| **db** | Postgres persistence for both graphs (pgx); the schema ships via `go:embed` and is created idempotently on every start |
+| **db** | Embedded PocketBase (`core.App`) persistence for both graphs across 68 collections in pure-Go SQLite WAL (`./pb_data`); compiled Go migrations and secret/validation hooks run on startup |
 | **Supporting** | Recording MITM proxy, approval gate, async enrichment, MCP / skills / memory / reports |
+
+## Embedded PocketBase & Storage Isolation
+
+- **Single binary:** PocketBase (`ganigeorgiev.com/pocketbase/pocketbase`) runs in-process inside
+  `cmd/imtrex`; `:8787` serves `/pb/api/*` (allowlisted collections + Realtime), retained Gin
+  `/api/*` control-plane endpoints, and the embedded Next.js UI.
+- **Isolated `pb_data`:** The PocketBase database (`data.db`, `auxiliary.db`, WAL files, and the
+  owner-only `.imtrex-admin.sock`) lives in a sibling `pb_data/` directory (default
+  `<BaseDir>/pb_data`, `IMTREX_PB_DATA_DIR` / `-pb-data`, `./pb_data:/app/pb_data` in Docker
+  Compose). `traffic/` FTS5, `evidence/` blobs, and `archivestore/` payloads remain in `./data`.
+- **Workspace and runner confinement:** `pb_data` and `keys` are outside `./data`, blocked by
+  `protectedWorkspaceRoots`, and never mounted into `imtrex-runner`.
+- **Secrets:** `keys/secret.key` holds the AES-256-GCM SecretBox key; all sealed fields are
+  `Hidden: true` and masked by hooks. Live CLI operations (`backup`, `reset-password`, `superuser`,
+  `user`) delegate over the local admin socket; `-rotate-secrets` runs offline under `.imtrex.lock`.
+- **Admin UI:** Disabled by default (`IMTREX_PB_ADMIN_UI=false`); when enabled it listens only on
+  loopback `127.0.0.1:8090/_/` unless `IMTREX_PB_ADMIN_ALLOW_NON_LOOPBACK=true` is explicitly set.
+- **v3.0.0 clean-slate cutover:** PostgreSQL (`IMTREX_PG_DSN`, `db/schema.sql`, `pgx`) is removed
+  with no data migrator; legacy v1–v3 task archives fail closed.
 
 ## Dual-Graph Architecture: Exploration Graph + Asset Graph
 
@@ -210,7 +232,7 @@ event-driven, stateless-session environment.
 
 ## Further Reading
 
-- [API Endpoints](api-endpoints.md) — Complete 262-route Gin HTTP & SSE reference
+- [API Endpoints](api-endpoints.md) — PocketBase `/pb/api/*` allowlist, retained Gin `/api/*` routes, and SSE reference
 - [Side Questions (`/btw`)](../sidequestion/README.md) — Context-snapshot Q&A architecture
 - [Vulnerability Traffic Evidence](vulnerability-traffic-evidence.md) — Traffic capture & finding evidence binding
 - Reference inspiration: [oritera/Cairn](https://github.com/oritera/Cairn)

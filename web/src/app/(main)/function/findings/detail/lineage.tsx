@@ -23,7 +23,7 @@ export function FindingLineageView({ findingId }: { findingId: string }) {
         setNodes(g.nodes ?? []);
         setEdges(g.edges ?? []);
       })
-      .catch(() => {})
+      .catch(() => undefined)
       .finally(() => {
         if (alive) setLoaded(true);
       });
@@ -34,7 +34,7 @@ export function FindingLineageView({ findingId }: { findingId: string }) {
 
   if (loaded && nodes.length === 0) {
     return (
-      <p className="text-muted-foreground p-6 text-sm">
+      <p className="p-6 text-muted-foreground text-sm">
         There is no lineage to show (this finding is linked to no exploration node, or its task was deleted).
       </p>
     );

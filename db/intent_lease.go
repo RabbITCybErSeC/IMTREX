@@ -5,124 +5,219 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"time"
-)
 
-// Intent claim lease defaults: workers heartbeat every 15s and the claim
-// expires after 90s without a heartbeat.
-const (
-	IntentLeaseHeartbeat = 15 * time.Second
-	IntentLeaseTTL       = 90 * time.Second
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
-
-// IntentLease is one active fenced claim on an intent node.
-type IntentLease struct {
-	IntentID  int64
-	Owner     string
-	ExpiresAt time.Time
-}
 
 func newIntentLeaseOwner() (string, error) {
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
+	var randomBytes [16]byte
+	if _, err := rand.Read(randomBytes[:]); err != nil {
 		return "", err
 	}
-	b[6] = (b[6] & 0x0f) | 0x40
-	b[8] = (b[8] & 0x3f) | 0x80
-	return hex.EncodeToString(b[0:4]) + "-" + hex.EncodeToString(b[4:6]) + "-" +
-		hex.EncodeToString(b[6:8]) + "-" + hex.EncodeToString(b[8:10]) + "-" +
-		hex.EncodeToString(b[10:16]), nil
+	randomBytes[6] = (randomBytes[6] & 0x0f) | 0x40
+	randomBytes[8] = (randomBytes[8] & 0x3f) | 0x80
+	return hex.EncodeToString(randomBytes[0:4]) + "-" + hex.EncodeToString(randomBytes[4:6]) + "-" +
+		hex.EncodeToString(randomBytes[6:8]) + "-" + hex.EncodeToString(randomBytes[8:10]) + "-" +
+		hex.EncodeToString(randomBytes[10:16]), nil
 }
 
-// ClaimIntentLease atomically moves an open intent to running with a fresh
-// fencing token and a 90s lease. The worker display label is stored in owner.
-func (s *ExplorationStore) ClaimIntentLease(id int64, worker string) (*IntentLease, bool, error) {
+func (exploration *ExplorationStore) ClaimIntentLease(id, worker string) (*IntentLease, bool, error) {
 	fencingToken, err := newIntentLeaseOwner()
 	if err != nil {
 		return nil, false, err
 	}
-	lease := &IntentLease{IntentID: id, Owner: fencingToken}
-	err = s.db.QueryRow(`
-UPDATE exploration_nodes
-   SET state='running', owner=$2, claim_owner=$3,
-       claim_expires_at = now() + make_interval(secs => $4)
- WHERE id=$1 AND exploration_id=$5 AND kind='intent' AND state='open'
-RETURNING claim_expires_at`, id, worker, fencingToken, IntentLeaseTTL.Seconds(), s.expID).
-		Scan(&lease.ExpiresAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	return lease, true, nil
+	var lease *IntentLease
+	var claimed bool
+	err = exploration.store.withTransaction("claim intent lease", func(txApp core.App) error {
+		lease = nil
+		claimed = false
+		record, err := txApp.FindFirstRecordByFilter(
+			"exploration_nodes",
+			"id = {:id} && exploration_id = {:exp} && kind = 'intent' && state = 'open'",
+			dbx.Params{"id": id, "exp": exploration.explorationID},
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		expiresAt := time.Now().UTC().Add(IntentLeaseTTL)
+		record.Set("state", "running")
+		record.Set("owner", worker)
+		record.Set("claim_owner", fencingToken)
+		record.Set("claim_expires_at", formatPBTime(expiresAt))
+		if err := txApp.Save(record); err != nil {
+			return err
+		}
+		lease = &IntentLease{IntentID: id, Owner: fencingToken, ExpiresAt: expiresAt}
+		claimed = true
+		return nil
+	})
+	return lease, claimed, err
 }
 
-// HeartbeatIntentLease extends the lease only while the caller still owns it.
-func (s *ExplorationStore) HeartbeatIntentLease(id int64, owner string) (bool, error) {
-	return s.HeartbeatIntentLeaseWithTTL(id, owner, IntentLeaseTTL)
+func (exploration *ExplorationStore) HeartbeatIntentLease(id, owner string) (bool, error) {
+	return exploration.HeartbeatIntentLeaseWithTTL(id, owner, IntentLeaseTTL)
 }
 
-// HeartbeatIntentLeaseWithTTL is HeartbeatIntentLease with an explicit TTL
-// (used by tests or callers that need a shorter/longer window).
-func (s *ExplorationStore) HeartbeatIntentLeaseWithTTL(id int64, owner string, ttl time.Duration) (bool, error) {
+func (exploration *ExplorationStore) HeartbeatIntentLeaseWithTTL(id, owner string, ttl time.Duration) (bool, error) {
 	if owner == "" || ttl <= 0 {
 		return false, nil
 	}
-	res, err := s.db.Exec(`
-UPDATE exploration_nodes
-   SET claim_expires_at = now() + make_interval(secs => $3)
- WHERE id=$1 AND exploration_id=$2 AND kind='intent' AND state='running' AND claim_owner=$4`,
-		id, s.expID, ttl.Seconds(), owner)
-	if err != nil {
-		return false, err
-	}
-	n, _ := res.RowsAffected()
-	return n == 1, nil
+	updated := false
+	err := exploration.store.withTransaction("heartbeat intent lease", func(txApp core.App) error {
+		updated = false
+		record, err := txApp.FindFirstRecordByFilter(
+			"exploration_nodes",
+			"id = {:id} && exploration_id = {:exp} && kind = 'intent' && state = 'running' && claim_owner = {:owner}",
+			dbx.Params{"id": id, "exp": exploration.explorationID, "owner": owner},
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		record.Set("claim_expires_at", formatPBTime(time.Now().UTC().Add(ttl)))
+		if err := txApp.Save(record); err != nil {
+			return err
+		}
+		updated = true
+		return nil
+	})
+	return updated, err
 }
 
-// CompareAndSetIntentStateFenced transitions one running/owned intent only when
-// the expected state and fencing token both still match. Any transition clears
-// the claim lease so an expired lease can no longer be reopened or overwritten.
-func (s *ExplorationStore) CompareAndSetIntentStateFenced(id int64, expected, state, owner string) (bool, error) {
-	return s.CompareAndSetIntentStateFencedWithReason(id, expected, state, owner, "")
+func (exploration *ExplorationStore) CompareAndSetIntentStateFenced(id, expected, state, owner string) (bool, error) {
+	return exploration.CompareAndSetIntentStateFencedWithReason(id, expected, state, owner, "")
 }
 
-// CompareAndSetIntentStateFencedWithReason is the fenced transition with an
-// explicit blocked_reason for the blocked state.
-func (s *ExplorationStore) CompareAndSetIntentStateFencedWithReason(id int64, expected, state, owner, blockedReason string) (bool, error) {
+func (exploration *ExplorationStore) CompareAndSetIntentStateFencedWithReason(id, expected, state, owner, blockedReason string) (bool, error) {
 	if owner == "" {
 		return false, nil
 	}
-	terminal := state == "done" || state == "blocked" || state == "exhausted" || state == "stopped" || state == "deleted"
-	res, err := s.db.Exec(`
-UPDATE exploration_nodes
-   SET state=$1, blocked_reason=CASE WHEN $1='blocked' THEN NULLIF($7,'') ELSE NULL END,
-       claim_owner=NULL, claim_expires_at=NULL,
-       content_version=content_version+1,
-       completed_at = CASE WHEN $6 THEN now() ELSE NULL END
- WHERE id=$2 AND exploration_id=$3 AND kind='intent' AND state=$4 AND claim_owner=$5`,
-		state, id, s.expID, expected, owner, terminal, blockedReason)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	changed := false
+	err := exploration.store.withTransaction("compare and set fenced intent state", func(txApp core.App) error {
+		changed = false
+		record, err := txApp.FindFirstRecordByFilter(
+			"exploration_nodes",
+			"id = {:id} && exploration_id = {:exp} && kind = 'intent' && state = {:expected} && claim_owner = {:owner}",
+			dbx.Params{"id": id, "exp": exploration.explorationID, "expected": expected, "owner": owner},
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		record.Set("state", state)
+		if state == "blocked" {
+			record.Set("blocked_reason", blockedReason)
+		} else {
+			record.Set("blocked_reason", "")
+		}
+		record.Set("claim_owner", "")
+		record.Set("claim_expires_at", "")
+		record.Set("content_version", record.GetInt("content_version")+1)
+		if state == "done" || state == "blocked" || state == "exhausted" || state == "stopped" || state == "deleted" {
+			record.Set("completed_at", pbNow())
+		} else {
+			record.Set("completed_at", "")
+		}
+		if err := txApp.Save(record); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	return changed, err
 }
 
-// ReopenExpiredIntentLeases returns running intents whose lease expired (or that
-// predate leases) to the open frontier. Unexpired active claims are left alone.
-func (s *ExplorationStore) ReopenExpiredIntentLeases() (int64, error) {
-	res, err := s.db.Exec(`
-UPDATE exploration_nodes
-   SET state='open', completed_at=NULL, blocked_reason=NULL,
-       owner=NULL, claim_owner=NULL, claim_expires_at=NULL,
-       content_version=content_version+1
- WHERE exploration_id=$1 AND kind='intent' AND state='running'
-   AND (claim_expires_at IS NULL OR claim_expires_at <= now())`, s.expID)
-	if err != nil {
-		return 0, err
+func (exploration *ExplorationStore) ReopenExpiredIntentLeases() (int64, error) {
+	var reopened int64
+	err := exploration.store.withTransaction("reopen expired intent leases", func(txApp core.App) error {
+		reopened = 0
+		rows, err := txApp.NonconcurrentDB().NewQuery(`
+SELECT id FROM exploration_nodes
+WHERE exploration_id = {:exp} AND kind = 'intent' AND state = 'running'
+  AND (COALESCE(claim_expires_at, '') = '' OR claim_expires_at <= {:now})
+ORDER BY seq`).Bind(dbx.Params{"exp": exploration.explorationID, "now": pbNow()}).Rows()
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, id := range ids {
+			record, err := txApp.FindRecordById("exploration_nodes", id)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			record.Set("state", "open")
+			record.Set("completed_at", "")
+			record.Set("blocked_reason", "")
+			record.Set("owner", "")
+			record.Set("claim_owner", "")
+			record.Set("claim_expires_at", "")
+			record.Set("content_version", record.GetInt("content_version")+1)
+			if err := txApp.Save(record); err != nil {
+				return err
+			}
+			reopened++
+		}
+		return nil
+	})
+	if err == nil {
+		exploration.store.logMessage("[db] reopened expired intent leases exploration=%s count=%d", exploration.explorationID, reopened)
 	}
-	n, _ := res.RowsAffected()
-	return n, nil
+	return reopened, err
+}
+
+func (exploration *ExplorationStore) DiscardOpenIntent(id string) error {
+	return exploration.store.withTransaction("discard open intent", func(txApp core.App) error {
+		activities, err := txApp.FindRecordsByFilter(
+			"activity",
+			"exploration_id = {:exp} && node_id = {:node}",
+			"", 0, 0,
+			dbx.Params{"exp": exploration.explorationID, "node": id},
+		)
+		if err != nil {
+			return err
+		}
+		for _, activity := range activities {
+			if err := txApp.Delete(activity); err != nil {
+				return err
+			}
+		}
+		record, err := txApp.FindFirstRecordByFilter(
+			"exploration_nodes",
+			"id = {:id} && exploration_id = {:exp} && kind = 'intent' && state = 'open'",
+			dbx.Params{"id": id, "exp": exploration.explorationID},
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("open intent %s was not available for admission rollback", id)
+		}
+		if err != nil {
+			return err
+		}
+		return txApp.Delete(record)
+	})
 }

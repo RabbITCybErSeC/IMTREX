@@ -202,3 +202,152 @@ export function normalizeCompanyScopeValue(rule: CompanyScopeRule): string {
   if (rule.kind === "keyword") return value.toLowerCase().split(/\s+/u).filter(Boolean).join(" ");
   return value.toLowerCase();
 }
+
+type ScopeRecordFields = {
+  kind: CompanyScopeKind;
+  domain: string;
+  net: string;
+  value: string;
+  raw: string;
+  reason: string;
+  approved_by_operator: boolean;
+  ip_family: number;
+  net_start: string;
+  net_end: string;
+};
+
+type ParsedAddress = { family: 4 | 6; value: bigint };
+
+function parseIPv4Value(value: string): bigint | null {
+  if (!isIPv4(value)) return null;
+  return value.split(".").reduce((total, part) => (total << BigInt(8)) | BigInt(Number(part)), BigInt(0));
+}
+
+function parseIPv6Value(value: string): bigint | null {
+  let input = value.toLowerCase();
+  if (input.startsWith("[") && input.endsWith("]")) input = input.slice(1, -1);
+  if (!input || input.includes("%")) return null;
+  const embedded = input.match(/^(.*:)(\d+\.\d+\.\d+\.\d+)$/);
+  if (embedded) {
+    const v4 = parseIPv4Value(embedded[2]);
+    if (v4 === null) return null;
+    input = `${embedded[1]}${Number((v4 >> BigInt(16)) & BigInt(0xffff)).toString(16)}:${Number(v4 & BigInt(0xffff)).toString(16)}`;
+  }
+  const halves = input.split("::");
+  if (halves.length > 2) return null;
+  const parseGroups = (half: string) => (half ? half.split(":") : []);
+  const left = parseGroups(halves[0]);
+  const right = halves.length === 2 ? parseGroups(halves[1]) : [];
+  if (left.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return null;
+  if (right.some((group) => !/^[0-9a-f]{1,4}$/.test(group))) return null;
+  const total = halves.length === 2 ? left.length + right.length : left.length;
+  if (halves.length === 2 ? total >= 8 : total !== 8) return null;
+  const groups = halves.length === 2 ? [...left, ...Array(8 - total).fill("0"), ...right] : left;
+  return groups.reduce(
+    (accumulator, group) => (accumulator << BigInt(16)) | BigInt(Number.parseInt(group, 16)),
+    BigInt(0),
+  );
+}
+
+function formatIPv4Value(value: bigint): string {
+  return [BigInt(24), BigInt(16), BigInt(8), BigInt(0)]
+    .map((shift) => Number((value >> shift) & BigInt(0xff)))
+    .join(".");
+}
+
+function formatIPv6Value(value: bigint): string {
+  const groups = Array.from({ length: 8 }, (_, index) => Number((value >> BigInt((7 - index) * 16)) & BigInt(0xffff)));
+  let bestStart = -1;
+  let bestLength = 0;
+  for (let index = 0; index < groups.length; ) {
+    if (groups[index] !== 0) {
+      index += 1;
+      continue;
+    }
+    let end = index;
+    while (end < groups.length && groups[end] === 0) end += 1;
+    if (end - index > bestLength && end - index >= 2) {
+      bestStart = index;
+      bestLength = end - index;
+    }
+    index = end;
+  }
+  if (bestStart < 0) return groups.map((group) => group.toString(16)).join(":");
+  const left = groups
+    .slice(0, bestStart)
+    .map((group) => group.toString(16))
+    .join(":");
+  const right = groups
+    .slice(bestStart + bestLength)
+    .map((group) => group.toString(16))
+    .join(":");
+  return `${left}::${right}`;
+}
+
+function parseAddressValue(value: string): ParsedAddress | null {
+  const v4 = parseIPv4Value(value);
+  if (v4 !== null) return { family: 4, value: v4 };
+  const v6 = parseIPv6Value(value);
+  if (v6 !== null) return { family: 6, value: v6 };
+  return null;
+}
+
+function prefixBounds(address: ParsedAddress, bits: number) {
+  const totalBits = address.family === 4 ? 32 : 128;
+  const hostBits = BigInt(totalBits - bits);
+  const hostMask = hostBits === BigInt(0) ? BigInt(0) : (BigInt(1) << hostBits) - BigInt(1);
+  const start = address.value & ~hostMask;
+  const end = start | hostMask;
+  return {
+    ip_family: address.family,
+    net_start: start.toString(16).padStart(32, "0"),
+    net_end: end.toString(16).padStart(32, "0"),
+  };
+}
+
+export function companyScopeRecordFields(
+  rule: CompanyScopeRule,
+  companyId: string,
+  reason = "",
+): ScopeRecordFields & { company_id: string } {
+  const raw = rule.value.trim();
+  const normalized = normalizeCompanyScopeValue(rule);
+  const fields: ScopeRecordFields = {
+    kind: rule.kind,
+    domain: "",
+    net: "",
+    value: "",
+    raw,
+    reason,
+    approved_by_operator: false,
+    ip_family: 0,
+    net_start: "",
+    net_end: "",
+  };
+  if (rule.kind === "domain") {
+    fields.domain = normalized;
+  } else if (rule.kind === "ip") {
+    const address = parseAddressValue(normalized);
+    if (!address) throw new Error(`Enter a valid IP: ${raw}`);
+    const bits = address.family === 4 ? 32 : 128;
+    fields.net = `${address.family === 4 ? formatIPv4Value(address.value) : formatIPv6Value(address.value)}/${bits}`;
+    Object.assign(fields, prefixBounds(address, bits));
+  } else if (rule.kind === "cidr") {
+    const separator = normalized.lastIndexOf("/");
+    const address = parseAddressValue(normalized.slice(0, separator));
+    const bits = Number(normalized.slice(separator + 1));
+    const totalBits = address?.family === 4 ? 32 : 128;
+    if (!address || !Number.isInteger(bits) || bits < 0 || bits > totalBits) {
+      throw new Error(`Enter a valid CIDR range: ${raw}`);
+    }
+    const hostBits = BigInt(totalBits - bits);
+    const hostMask = hostBits === BigInt(0) ? BigInt(0) : (BigInt(1) << hostBits) - BigInt(1);
+    const masked = address.value & ~hostMask;
+    const canonical = address.family === 4 ? formatIPv4Value(masked) : formatIPv6Value(masked);
+    fields.net = `${canonical}/${bits}`;
+    Object.assign(fields, prefixBounds(address, bits));
+  } else {
+    fields.value = normalized;
+  }
+  return { company_id: companyId, ...fields };
+}

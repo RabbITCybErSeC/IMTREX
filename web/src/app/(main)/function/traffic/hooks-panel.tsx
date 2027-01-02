@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+
 import {
   AlertTriangleIcon,
   Code2Icon,
@@ -38,7 +39,7 @@ import { http } from "@/lib/api";
 type HookPhase = "request" | "response";
 
 interface TrafficHook {
-  id: number;
+  id: string;
   name: string;
   description?: string;
   phase: HookPhase;
@@ -50,8 +51,8 @@ interface TrafficHook {
 }
 
 interface TrafficHookVersion {
-  id: number;
-  hook_id: number;
+  id: string;
+  hook_id: string;
   version: number;
   source: string;
   note?: string;
@@ -72,7 +73,7 @@ interface TrafficHookTraceLine {
 }
 
 interface TrafficHookDryRunResult {
-  hook_id: number;
+  hook_id: string;
   hook_version: number;
   phase: string;
   feature_enabled: boolean;
@@ -154,7 +155,7 @@ function parseHeaders(raw: string): Record<string, string> {
 }
 
 interface HookEditorState {
-  id: number | null;
+  id: string | null;
   name: string;
   description: string;
   phase: HookPhase;
@@ -170,7 +171,7 @@ export function TrafficHooksPanel() {
   const [featureEnabled, setFeatureEnabled] = React.useState(false);
   const [maxEnabled, setMaxEnabled] = React.useState<number | undefined>(undefined);
   const [loading, setLoading] = React.useState(true);
-  const [reloadTick, setReloadTick] = React.useState(0);
+  const [_reloadTick, setReloadTick] = React.useState(0);
 
   const [editorOpen, setEditorOpen] = React.useState(false);
   const [editor, setEditor] = React.useState<HookEditorState>(emptyEditor);
@@ -178,7 +179,7 @@ export function TrafficHooksPanel() {
 
   const [deleteTarget, setDeleteTarget] = React.useState<TrafficHook | null>(null);
   const [deleting, setDeleting] = React.useState(false);
-  const [togglingId, setTogglingId] = React.useState<number | null>(null);
+  const [togglingId, setTogglingId] = React.useState<string | null>(null);
 
   const [historyHook, setHistoryHook] = React.useState<TrafficHook | null>(null);
   const [versions, setVersions] = React.useState<TrafficHookVersion[]>([]);
@@ -217,7 +218,7 @@ export function TrafficHooksPanel() {
     return () => {
       alive = false;
     };
-  }, [reloadTick]);
+  }, []);
 
   const reloadHooks = () => setReloadTick((tick) => tick + 1);
 
@@ -251,7 +252,11 @@ export function TrafficHooksPanel() {
       : http<TrafficHook>("/traffic/hooks", { method: "POST", body: JSON.stringify(payload) });
     request
       .then((saved) => {
-        toast.success(editor.id ? `Hook "${saved.name}" saved as version ${saved.version}` : `Hook "${saved.name}" created disabled`);
+        toast.success(
+          editor.id
+            ? `Hook "${saved.name}" saved as version ${saved.version}`
+            : `Hook "${saved.name}" created disabled`,
+        );
         setEditorOpen(false);
         reloadHooks();
       })
@@ -380,8 +385,8 @@ export function TrafficHooksPanel() {
     <div className="flex min-h-0 flex-1 flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold tracking-tight">Tampering hooks</h2>
-          <p className="text-sm text-muted-foreground">
+          <h2 className="font-semibold text-lg tracking-tight">Tampering hooks</h2>
+          <p className="text-muted-foreground text-sm">
             Constrained Go-subset hooks with hard step, time, and memory bounds. Hooks are stored encrypted and
             versioned; every newly created hook starts disabled.
           </p>
@@ -399,7 +404,7 @@ export function TrafficHooksPanel() {
       </div>
 
       {!featureEnabled ? (
-        <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+        <div className="flex items-start gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-amber-700 text-xs dark:text-amber-300">
           <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
           <span>
             Live hook execution is off. Set <span className="font-mono">IMTREX_TRAFFIC_HOOKS=1</span> on the backend to
@@ -427,7 +432,7 @@ export function TrafficHooksPanel() {
                   <TableCell>
                     <div className="font-medium">{hook.name}</div>
                     {hook.description ? (
-                      <div className="max-w-96 truncate text-xs text-muted-foreground">{hook.description}</div>
+                      <div className="max-w-96 truncate text-muted-foreground text-xs">{hook.description}</div>
                     ) : null}
                   </TableCell>
                   <TableCell>
@@ -444,7 +449,7 @@ export function TrafficHooksPanel() {
                     />
                   </TableCell>
                   <TableCell className="font-mono text-xs">v{hook.version}</TableCell>
-                  <TableCell className="text-xs text-muted-foreground">{hookDateLabel(hook.updated_at)}</TableCell>
+                  <TableCell className="text-muted-foreground text-xs">{hookDateLabel(hook.updated_at)}</TableCell>
                   <TableCell>
                     <div className="flex flex-wrap justify-end gap-1">
                       <Button variant="ghost" size="sm" className="h-7 px-2" onClick={() => openEdit(hook)}>
@@ -474,14 +479,14 @@ export function TrafficHooksPanel() {
               ))}
               {!loading && hooks.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
+                  <TableCell colSpan={6} className="py-10 text-center text-muted-foreground text-sm">
                     No tampering hooks configured yet. Create one to get started.
                   </TableCell>
                 </TableRow>
               ) : null}
               {loading && hooks.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={6} className="py-10 text-center text-sm text-muted-foreground">
+                  <TableCell colSpan={6} className="py-10 text-center text-muted-foreground text-sm">
                     <Loader2Icon className="mr-2 inline size-3.5 animate-spin" />
                     Loading hooks...
                   </TableCell>
@@ -492,7 +497,7 @@ export function TrafficHooksPanel() {
         </div>
       </Card>
 
-      <div className="text-xs text-muted-foreground">
+      <div className="text-muted-foreground text-xs">
         {hooks.length} hook(s) configured, {hooks.filter((hook) => hook.enabled).length} enabled
         {maxEnabled ? ` (limit ${maxEnabled} enabled)` : ""}.
       </div>
@@ -502,9 +507,9 @@ export function TrafficHooksPanel() {
           <SheetHeader className="border-b px-5 py-4">
             <SheetTitle>{editor.id ? `Edit hook ${editor.id}` : "New tampering hook"}</SheetTitle>
             <SheetDescription>
-              Write a constrained Go-subset package with an apply(ctx HookContext) HookContext function. Unsafe,
-              os, net, exec, syscall, reflect, plugin, goroutines, channels, pointers, defer, closures, and global
-              variables are rejected at compile time.
+              Write a constrained Go-subset package with an apply(ctx HookContext) HookContext function. Unsafe, os,
+              net, exec, syscall, reflect, plugin, goroutines, channels, pointers, defer, closures, and global variables
+              are rejected at compile time.
             </SheetDescription>
           </SheetHeader>
           <div className="space-y-4 p-5">
@@ -554,7 +559,9 @@ export function TrafficHooksPanel() {
               />
             </div>
             {!editor.id ? (
-              <p className="text-xs text-muted-foreground">New hooks are saved disabled; enable them explicitly after review.</p>
+              <p className="text-muted-foreground text-xs">
+                New hooks are saved disabled; enable them explicitly after review.
+              </p>
             ) : null}
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setEditorOpen(false)} disabled={saving}>
@@ -579,13 +586,13 @@ export function TrafficHooksPanel() {
           </SheetHeader>
           <div className="space-y-3 p-5">
             {historyLoading ? (
-              <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <div className="flex items-center gap-2 text-muted-foreground text-xs">
                 <Loader2Icon className="size-3.5 animate-spin" />
                 Loading versions...
               </div>
             ) : null}
             {!historyLoading && versions.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No versions recorded.</p>
+              <p className="text-muted-foreground text-xs">No versions recorded.</p>
             ) : null}
             {versions.map((version) => (
               <div key={version.id} className="rounded-md border p-3">
@@ -598,8 +605,8 @@ export function TrafficHooksPanel() {
                       current
                     </Badge>
                   ) : null}
-                  {version.note ? <span className="text-xs text-muted-foreground">{version.note}</span> : null}
-                  <span className="ml-auto text-xs text-muted-foreground">{hookDateLabel(version.created_at)}</span>
+                  {version.note ? <span className="text-muted-foreground text-xs">{version.note}</span> : null}
+                  <span className="ml-auto text-muted-foreground text-xs">{hookDateLabel(version.created_at)}</span>
                   {historyHook && version.version !== historyHook.version ? (
                     <Button
                       size="sm"
@@ -617,7 +624,7 @@ export function TrafficHooksPanel() {
                     </Button>
                   ) : null}
                 </div>
-                <pre className="max-h-64 overflow-auto rounded bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap">
+                <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 font-mono text-[11px]">
                   {version.source}
                 </pre>
               </div>
@@ -640,8 +647,8 @@ export function TrafficHooksPanel() {
           <SheetHeader className="border-b px-5 py-4">
             <SheetTitle>Dry-run{dryRunHook ? ` - ${dryRunHook.name}` : ""}</SheetTitle>
             <SheetDescription>
-              Run this hook against a captured exchange ID or a synthetic request/response. Output, changed fields,
-              and per-line trace are shown as plain text with sensitive fields HMAC-masked.
+              Run this hook against a captured exchange ID or a synthetic request/response. Output, changed fields, and
+              per-line trace are shown as plain text with sensitive fields HMAC-masked.
             </SheetDescription>
           </SheetHeader>
           <div className="space-y-4 p-5">
@@ -657,10 +664,14 @@ export function TrafficHooksPanel() {
             </div>
             <div className="grid gap-4 md:grid-cols-2">
               <div className="space-y-3 rounded-md border p-3">
-                <div className="text-sm font-medium">Synthetic request</div>
+                <div className="font-medium text-sm">Synthetic request</div>
                 <div className="grid gap-1">
                   <Label htmlFor="dry-run-method">Method</Label>
-                  <Input id="dry-run-method" value={requestMethod} onChange={(event) => setRequestMethod(event.target.value)} />
+                  <Input
+                    id="dry-run-method"
+                    value={requestMethod}
+                    onChange={(event) => setRequestMethod(event.target.value)}
+                  />
                 </div>
                 <div className="grid gap-1">
                   <Label htmlFor="dry-run-url">URL</Label>
@@ -688,7 +699,7 @@ export function TrafficHooksPanel() {
                 </div>
               </div>
               <div className="space-y-3 rounded-md border p-3">
-                <div className="text-sm font-medium">Synthetic response</div>
+                <div className="font-medium text-sm">Synthetic response</div>
                 <div className="grid gap-1">
                   <Label htmlFor="dry-run-status">Status</Label>
                   <Input
@@ -725,12 +736,12 @@ export function TrafficHooksPanel() {
                 {runningDryRun ? "Running..." : "Run dry-run"}
               </Button>
               {dryRunHook ? (
-                <span className="text-xs text-muted-foreground">
+                <span className="text-muted-foreground text-xs">
                   {dryRunHook.name} v{dryRunHook.version} ({dryRunHook.phase})
                 </span>
               ) : null}
             </div>
-            {dryRunError ? <p className="text-xs text-destructive">{dryRunError}</p> : null}
+            {dryRunError ? <p className="text-destructive text-xs">{dryRunError}</p> : null}
             {dryRunResult ? (
               <div className="space-y-4">
                 <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -744,31 +755,31 @@ export function TrafficHooksPanel() {
                   {dryRunResult.failed_open ? <Badge variant="destructive">failed open</Badge> : null}
                   {dryRunResult.skipped_reason ? <Badge variant="outline">{dryRunResult.skipped_reason}</Badge> : null}
                 </div>
-                {dryRunResult.error ? <p className="text-xs text-destructive">{dryRunResult.error}</p> : null}
+                {dryRunResult.error ? <p className="text-destructive text-xs">{dryRunResult.error}</p> : null}
                 {!dryRunResult.feature_enabled ? (
-                  <p className="text-xs text-amber-600 dark:text-amber-400">
+                  <p className="text-amber-600 text-xs dark:text-amber-400">
                     Live execution is disabled; this result came from the dry-run evaluator only.
                   </p>
                 ) : null}
                 <div className="space-y-2">
-                  <div className="text-sm font-medium">Changed fields ({changedFields.length})</div>
+                  <div className="font-medium text-sm">Changed fields ({changedFields.length})</div>
                   {changedFields.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">No fields changed.</p>
+                    <p className="text-muted-foreground text-xs">No fields changed.</p>
                   ) : (
                     <div className="divide-y rounded-md border">
                       {changedFields.map((change) => (
                         <div key={change.path} className="space-y-1 p-2">
-                          <div className="font-mono text-xs font-medium">{change.path}</div>
+                          <div className="font-medium font-mono text-xs">{change.path}</div>
                           <div className="grid gap-2 md:grid-cols-2">
                             <div>
                               <div className="text-[11px] text-muted-foreground">Before</div>
-                              <pre className="max-h-40 overflow-auto rounded bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap">
+                              <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 font-mono text-[11px]">
                                 {textValue(change.before)}
                               </pre>
                             </div>
                             <div>
                               <div className="text-[11px] text-muted-foreground">After</div>
-                              <pre className="max-h-40 overflow-auto rounded bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap">
+                              <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded bg-muted p-2 font-mono text-[11px]">
                                 {textValue(change.after)}
                               </pre>
                             </div>
@@ -779,16 +790,18 @@ export function TrafficHooksPanel() {
                   )}
                 </div>
                 <div className="space-y-2">
-                  <div className="text-sm font-medium">Per-line trace ({traceLines.length})</div>
+                  <div className="font-medium text-sm">Per-line trace ({traceLines.length})</div>
                   {traceLines.length === 0 ? (
-                    <p className="text-xs text-muted-foreground">No statements executed.</p>
+                    <p className="text-muted-foreground text-xs">No statements executed.</p>
                   ) : (
                     <div className="divide-y rounded-md border">
                       {traceLines.map((line, index) => (
                         <div key={`${line.line}-${line.steps ?? index}-${index}`} className="flex gap-3 p-2 text-xs">
                           <span className="w-10 shrink-0 font-mono text-muted-foreground">L{line.line}</span>
                           <div className="min-w-0 flex-1">
-                            <pre className="overflow-auto font-mono text-[11px] whitespace-pre-wrap">{line.statement}</pre>
+                            <pre className="overflow-auto whitespace-pre-wrap font-mono text-[11px]">
+                              {line.statement}
+                            </pre>
                             {line.detail ? (
                               <div className="mt-1 font-mono text-[11px] text-muted-foreground">{line.detail}</div>
                             ) : null}
@@ -799,8 +812,8 @@ export function TrafficHooksPanel() {
                   )}
                 </div>
                 <div className="space-y-2">
-                  <div className="text-sm font-medium">Mutated output</div>
-                  <pre className="max-h-72 overflow-auto rounded-md border bg-muted p-3 font-mono text-[11px] whitespace-pre-wrap">
+                  <div className="font-medium text-sm">Mutated output</div>
+                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-md border bg-muted p-3 font-mono text-[11px]">
                     {textValue(dryRunResult.output ?? dryRunResult.mutated_output)}
                   </pre>
                 </div>

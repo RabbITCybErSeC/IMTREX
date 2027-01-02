@@ -55,7 +55,7 @@ type IPResolver interface {
 
 // EgressPolicy is the deny-by-default allowlist for one task's egress.
 type EgressPolicy struct {
-	TaskID      int64      `json:"task_id,omitempty"`
+	TaskID      string     `json:"task_id,omitempty"`
 	Domains     []string   `json:"domains,omitempty"`
 	Networks    []string   `json:"networks,omitempty"`
 	NeverCIDRs  []string   `json:"never_cidrs,omitempty"`

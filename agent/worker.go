@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -92,8 +91,8 @@ type Worker struct {
 // Worker slots are reusable, so the intent id (rather than work#N) is the
 // session identity. Keep this helper public so the Worker message API and UI
 // can refer to exactly the conversation that will be resumed.
-func WorkerSessionID(explorationID, intentID int64) string {
-	return fmt.Sprintf("exp%d-worker-i%d", explorationID, intentID)
+func WorkerSessionID(explorationID, intentID string) string {
+	return fmt.Sprintf("exp%s-worker-i%s", explorationID, intentID)
 }
 
 const workerChatMarkerPrefix = "<!-- IMTREX_WORKER_CHAT:"
@@ -277,10 +276,10 @@ func workerArtifactSpec(runDir string) string {
 // worker (intentID<=0 → task dir only). The "tasks/" segment groups per-task dirs
 // symmetrically with the chat agent's "sessions/<sessionID>". Best-effort mkdir — on
 // failure, writes fail the same way an unwritable CWD would.
-func ensureRunDir(base string, taskID, intentID int64) string {
-	dir := filepath.Join(base, "tasks", strconv.FormatInt(taskID, 10))
-	if intentID > 0 {
-		dir = filepath.Join(dir, "i"+strconv.FormatInt(intentID, 10))
+func ensureRunDir(base string, taskID, intentID string) string {
+	dir := filepath.Join(base, "tasks", taskID)
+	if intentID != "" {
+		dir = filepath.Join(dir, "i"+intentID)
 	}
 	_ = os.MkdirAll(dir, 0o755)
 	return dir
@@ -325,12 +324,12 @@ func buildWorkerSystem(staticPrefix, dynamicTail string, def DeferredInfo) ([]st
 // intentAssetIDs pulls the intent's target asset ids out of its payload
 // (planner's add_intent stores them as a numeric asset_ids array). nil on absence
 // or malformed payload.
-func intentAssetIDs(intent *db.Node) []int64 {
+func intentAssetIDs(intent *db.Node) []string {
 	if intent == nil {
 		return nil
 	}
 	var p struct {
-		AssetIDs []int64 `json:"asset_ids"`
+		AssetIDs []string `json:"asset_ids"`
 	}
 	if err := json.Unmarshal(intent.Payload, &p); err != nil {
 		return nil
@@ -339,7 +338,7 @@ func intentAssetIDs(intent *db.Node) []int64 {
 }
 
 func renderIntentTask(intent *db.Node) string {
-	return fmt.Sprintf("\n\n[The intent you claimed (your only job this run: do this one, produce facts, and stop when done)]:\n%s\nIntent id: %d (pass it when writing back with record_fact / report_finding)", WrapUntrustedData("worker-intent", string(intent.Payload)), intent.ID)
+	return fmt.Sprintf("\n\n[The intent you claimed (your only job this run: do this one, produce facts, and stop when done)]:\n%s\nIntent id: %s (pass it when writing back with record_fact / report_finding)", WrapUntrustedData("worker-intent", string(intent.Payload)), intent.ID)
 }
 
 // renderWorkerIntentAssets frames the raw target assets anchored to the intent.
@@ -386,7 +385,7 @@ func renderWorkerGraphOverview(data map[string]any) string {
 // max_turns) and a per-kind breakdown of what was written back (so an intent that
 // explored but persisted nothing isn't mistaken for done, and the engine can log
 // facts/assets/findings separately instead of lumping them under "facts").
-func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string)) (harness.TerminalReason, WriteCounts, error) {
+func (w *Worker) Execute(ctx context.Context, name string, taskID string, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(string, string)) (harness.TerminalReason, WriteCounts, error) {
 	return w.execute(ctx, name, taskID, as, ts, intent, hooks, emit, enr, notifyFinding, "", "")
 }
 
@@ -394,11 +393,11 @@ func (w *Worker) Execute(ctx context.Context, name string, taskID int64, as *db.
 // human-authored message. The HTTP handler does not edit the transcript;
 // agentcore records the message as a normal user turn when this Worker starts.
 // This keeps Worker continuation identical to the regular agent chat flow.
-func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
+func (w *Worker) ExecuteWithMessage(ctx context.Context, name string, taskID string, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(string, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	return w.execute(ctx, name, taskID, as, ts, intent, hooks, emit, enr, notifyFinding, strings.TrimSpace(requestID), strings.TrimSpace(message))
 }
 
-func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(int64, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
+func (w *Worker) execute(ctx context.Context, name string, taskID string, as *db.AssetStore, ts *db.ExplorationStore, intent *db.Node, hooks harness.HookRunner, emit func(db.Activity), enr EnrichTrigger, notifyFinding func(string, string), requestID, message string) (harness.TerminalReason, WriteCounts, error) {
 	stops := llmrec.StopTrackerFrom(ctx)
 	if stops == nil {
 		stops = llmrec.NewStopTracker()

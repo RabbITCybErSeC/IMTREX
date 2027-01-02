@@ -16,7 +16,7 @@ export const mentionKinds = [
 export type MentionKind = (typeof mentionKinds)[number]["kind"];
 export interface ChatMention {
   kind: MentionKind;
-  id: number;
+  id: string;
   label: string;
   description: string;
 }
@@ -58,7 +58,7 @@ export function mentionToken(item: ChatMention) {
 export function selectedMentions(value: string) {
   return [
     ...value.matchAll(
-      /@\[(Finding|Asset|Company|Endpoint|IP|App|Subdomain|Domain|Service)#([0-9]+)(?: ([^\]\r\n]*))?\]/g,
+      /@\[(Finding|Asset|Company|Endpoint|IP|App|Subdomain|Domain|Service)#([a-z0-9]{15})(?: ([^\]\r\n]*))?\]/g,
     ),
   ].map((match) => ({
     token: match[0],

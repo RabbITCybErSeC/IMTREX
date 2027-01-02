@@ -1,259 +1,345 @@
 package db
 
 import (
-	"context"
-	"database/sql"
-	"fmt"
+	"slices"
 	"strings"
-	"sync"
 	"testing"
-	"time"
+
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+	"ganigeorgiev.com/pocketbase/pocketbase/tools/dbutils"
 )
 
-func TestMigrationsParseAcceptsOrderedSet(t *testing.T) {
-	migrations, err := parseMigrationFiles(map[string]string{
-		"0002_second.sql": "SELECT 2;",
-		"0001_first.sql":  "SELECT 1;",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(migrations) != 2 {
-		t.Fatalf("got %d migrations, want 2", len(migrations))
-	}
-	if migrations[0].version != 1 || migrations[0].name != "0001_first.sql" {
-		t.Fatalf("first migration = %+v", migrations[0])
-	}
-	if migrations[1].version != 2 || migrations[1].name != "0002_second.sql" {
-		t.Fatalf("second migration = %+v", migrations[1])
-	}
-	if checksum(migrations[0].sql) == checksum(migrations[1].sql) {
-		t.Fatal("distinct migration contents must have distinct checksums")
-	}
+var expectedCollections = []string{
+	"users",
+	"settings",
+	"companies",
+	"company_scope",
+	"assets",
+	"explorations",
+	"exploration_nodes",
+	"exploration_edges",
+	"exploration_anchors",
+	"task_constraints",
+	"activity",
+	"main_sessions",
+	"llm_profiles",
+	"llm_profile_health",
+	"task_categories",
+	"tasks",
+	"task_archives",
+	"task_templates",
+	"task_relations",
+	"task_asset_links",
+	"task_llm_profiles",
+	"task_scope",
+	"task_scope_egress",
+	"task_credentials",
+	"agents",
+	"agent_prompts",
+	"agent_prompt_vars",
+	"mcp_servers",
+	"mcp_tools_cache",
+	"agent_visibility",
+	"agent_skill_visibility",
+	"skill_usage",
+	"tool_usage",
+	"tools",
+	"conversations",
+	"conversation_activities",
+	"agent_triggers",
+	"scheduler_state",
+	"intercept_rules",
+	"intercept_pending",
+	"asset_intercept_rules",
+	"task_intercept_rules",
+	"findings",
+	"finding_retests",
+	"traffic_evidence_snapshots",
+	"finding_traffic_bindings",
+	"server_logs",
+	"side_question_sessions",
+	"side_question_requests",
+	"notification_channels",
+	"notification_events",
+	"notification_deliveries",
+	"target_pins",
+	"chat_bridges",
+	"chat_bridge_approvals",
+	"llm_context",
+	"task_coverage",
+	"coverage_frontier",
+	"proxy_pool",
+	"traffic_rewrite_rules",
+	"lessons",
+	"lesson_evidence",
+	"task_dreamer_settings",
+	"task_dreamer_batches",
+	"traffic_tamper_hooks",
+	"traffic_tamper_hook_versions",
+	"llm_usage",
+	"llm_records",
 }
 
-func TestMigrationsParseRejectsInvalidSets(t *testing.T) {
-	cases := []struct {
-		name    string
-		files   map[string]string
-		wantErr string
-	}{
-		{
-			name:    "malformed filename",
-			files:   map[string]string{"1_first.sql": "SELECT 1;"},
-			wantErr: "does not match",
-		},
-		{
-			name:    "uppercase filename",
-			files:   map[string]string{"0001_First.sql": "SELECT 1;"},
-			wantErr: "does not match",
-		},
-		{
-			name:    "missing underscore",
-			files:   map[string]string{"0001-first.sql": "SELECT 1;"},
-			wantErr: "does not match",
-		},
-		{
-			name: "duplicate version",
-			files: map[string]string{
-				"0001_first.sql":  "SELECT 1;",
-				"0001_second.sql": "SELECT 2;",
-			},
-			wantErr: "duplicated",
-		},
-		{
-			name: "version gap",
-			files: map[string]string{
-				"0001_first.sql": "SELECT 1;",
-				"0003_third.sql": "SELECT 3;",
-			},
-			wantErr: "contiguous",
-		},
-		{
-			name:    "does not start at one",
-			files:   map[string]string{"0002_second.sql": "SELECT 2;"},
-			wantErr: "contiguous",
-		},
+var hiddenSecretFields = map[string][]string{
+	"settings":                     {"value"},
+	"llm_profiles":                 {"api_key", "proxy", "custom_headers_enc"},
+	"mcp_servers":                  {"env"},
+	"notification_channels":        {"config"},
+	"tools":                        {"exec"},
+	"task_credentials":             {"password_enc"},
+	"chat_bridges":                 {"bot_token_enc"},
+	"proxy_pool":                   {"address_enc", "address_hmac"},
+	"traffic_rewrite_rules":        {"matchers_enc", "actions_enc"},
+	"traffic_tamper_hooks":         {"source_enc"},
+	"traffic_tamper_hook_versions": {"source_enc"},
+	"finding_retests":              {"snapshot"},
+}
+
+func TestMigrations(t *testing.T) {
+	store := OpenTest(t)
+
+	collections, err := store.FindAllCollections()
+	if err != nil {
+		t.Fatalf("find collections: %v", err)
 	}
-	for _, testCase := range cases {
-		t.Run(testCase.name, func(t *testing.T) {
-			_, err := parseMigrationFiles(testCase.files)
-			if err == nil || !strings.Contains(err.Error(), testCase.wantErr) {
-				t.Fatalf("err = %v, want it to contain %q", err, testCase.wantErr)
+	byName := make(map[string]*core.Collection, len(collections))
+	for _, collection := range collections {
+		if collection.System {
+			continue
+		}
+		byName[collection.Name] = collection
+	}
+	if len(byName) != 68 {
+		t.Fatalf("non-system collection count = %d, want 68", len(byName))
+	}
+	for _, name := range expectedCollections {
+		if byName[name] == nil {
+			t.Fatalf("missing collection %s", name)
+		}
+	}
+
+	for collectionName, fields := range hiddenSecretFields {
+		collection := byName[collectionName]
+		for _, fieldName := range fields {
+			field := collection.Fields.GetByName(fieldName)
+			if field == nil {
+				t.Fatalf("%s.%s missing", collectionName, fieldName)
 			}
-		})
-	}
-}
-
-func TestMigrationsEmbeddedSetIsValid(t *testing.T) {
-	migrations, err := loadEmbeddedMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(migrations) == 0 {
-		t.Fatal("no embedded migrations found")
-	}
-	if migrations[0].version != 1 {
-		t.Fatalf("first embedded migration version = %d, want 1", migrations[0].version)
-	}
-	for _, migration := range migrations {
-		if checksum(migration.sql) == "" {
-			t.Fatalf("migration %s has an empty checksum", migration.name)
+			if !field.GetHidden() {
+				t.Fatalf("%s.%s is not Hidden", collectionName, fieldName)
+			}
 		}
 	}
+
+	for _, name := range []string{"activity", "conversation_activities", "exploration_nodes", "tasks", "findings", "server_logs", "notification_events", "side_question_requests", "llm_context", "skill_usage", "tool_usage"} {
+		if byName[name].Fields.GetByName("seq") == nil {
+			t.Fatalf("%s.seq missing", name)
+		}
+	}
+	for _, name := range []string{"assets", "company_scope", "task_scope", "task_scope_egress"} {
+		for _, field := range []string{"ip_family", "net_start", "net_end"} {
+			if byName[name].Fields.GetByName(field) == nil {
+				t.Fatalf("%s.%s missing", name, field)
+			}
+		}
+	}
+	if byName["exploration_nodes"].Fields.GetByName("cold_since_round") == nil {
+		t.Fatal("exploration_nodes.cold_since_round missing")
+	}
+	for _, field := range []string{"port", "status_code", "content_length"} {
+		if byName["assets"].Fields.GetByName(field) == nil {
+			t.Fatalf("assets.%s missing", field)
+		}
+	}
+
+	var hasAppNameIndex, hasAppBundleIndex bool
+	for _, raw := range byName["assets"].Indexes {
+		index := dbutils.ParseIndex(raw)
+		if !index.Unique || len(index.Columns) != 1 {
+			continue
+		}
+		switch index.Columns[0].Name {
+		case "app_name":
+			if strings.Contains(index.Where, "bundle_id = ''") && strings.Contains(index.Where, "type = 'app'") {
+				hasAppNameIndex = true
+			}
+		case "bundle_id":
+			if strings.Contains(index.Where, "bundle_id != ''") {
+				hasAppBundleIndex = true
+			}
+		}
+	}
+	if !hasAppNameIndex || !hasAppBundleIndex {
+		t.Fatalf("assets app unique indexes missing: app_name=%v bundle=%v indexes=%v", hasAppNameIndex, hasAppBundleIndex, byName["assets"].Indexes)
+	}
+
+	naturalKeyCollections := []string{
+		"settings", "tools", "scheduler_state", "llm_profile_health",
+		"traffic_evidence_snapshots", "side_question_sessions", "side_question_requests",
+		"task_dreamer_settings", "exploration_edges", "exploration_anchors",
+		"main_sessions", "task_relations", "task_asset_links", "task_llm_profiles",
+		"agent_visibility", "agent_skill_visibility",
+	}
+	for _, name := range naturalKeyCollections {
+		collection := byName[name]
+		hasNaturalUnique := false
+		for _, raw := range collection.Indexes {
+			index := dbutils.ParseIndex(raw)
+			if !index.Unique {
+				continue
+			}
+			if len(index.Columns) == 1 && index.Columns[0].Name == "id" {
+				continue
+			}
+			hasNaturalUnique = true
+			break
+		}
+		if !hasNaturalUnique {
+			t.Fatalf("%s missing natural-key unique index: %v", name, collection.Indexes)
+		}
+	}
+
+	for _, collection := range byName {
+		for _, raw := range collection.Indexes {
+			index := dbutils.ParseIndex(raw)
+			upper := strings.ToUpper(index.Where)
+			if strings.Contains(upper, " IS NULL") || strings.Contains(upper, " IS NOT NULL") {
+				t.Fatalf("%s index %s uses NULL predicate: %s", collection.Name, index.IndexName, index.Where)
+			}
+		}
+	}
+
+	var sequenceValue int
+	if err := store.NonconcurrentDB().NewQuery("SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name = '_imtrex_sequences'").Row(&sequenceValue); err != nil {
+		t.Fatalf("query sequence table: %v", err)
+	}
+	if sequenceValue != 1 {
+		t.Fatal("_imtrex_sequences table missing")
+	}
+
+	settings := store.Settings()
+	if settings.Logs.MaxDays != 7 || settings.Logs.LogIP || settings.Logs.LogAuthId {
+		t.Fatalf("audit log settings = maxDays:%d logIP:%v logAuthId:%v", settings.Logs.MaxDays, settings.Logs.LogIP, settings.Logs.LogAuthId)
+	}
 }
 
-func TestMigrationsApplyAndVerify(t *testing.T) {
-	sqlDB := openMigrationsDB(t)
-	t.Cleanup(func() { sqlDB.Close() })
-	ctx := t.Context()
-	resetMigrationsLedger(t, sqlDB)
-	t.Cleanup(func() { restoreEmbeddedMigrations(t, sqlDB) })
+func TestCollectionRules(t *testing.T) {
+	store := OpenTest(t)
 
-	embedded, err := loadEmbeddedMigrations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := RunMigrations(ctx, sqlDB); err != nil {
-		t.Fatalf("first RunMigrations: %v", err)
-	}
-	baseline := embedded[0]
-	var name, recordedChecksum string
-	if err := sqlDB.QueryRow(`SELECT name, sha256 FROM schema_migrations WHERE version = $1`, baseline.version).Scan(&name, &recordedChecksum); err != nil {
-		t.Fatalf("read baseline row: %v", err)
-	}
-	if name != baseline.name {
-		t.Fatalf("recorded name = %q, want %q", name, baseline.name)
-	}
-	if recordedChecksum != checksum(baseline.sql) {
-		t.Fatalf("recorded checksum = %q, want %q", recordedChecksum, checksum(baseline.sql))
-	}
+	writeRule := `@request.auth.id != "" && @request.auth.disabled_at = ""`
 
-	if err := RunMigrations(ctx, sqlDB); err != nil {
-		t.Fatalf("second RunMigrations must be a no-op: %v", err)
-	}
-	var count int
-	if err := sqlDB.QueryRow(`SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != len(embedded) {
-		t.Fatalf("schema_migrations has %d rows after re-run, want %d", count, len(embedded))
-	}
-
-	if _, err := sqlDB.Exec(`UPDATE schema_migrations SET sha256 = 'deadbeef' WHERE version = $1`, baseline.version); err != nil {
-		t.Fatal(err)
-	}
-	if err := RunMigrations(ctx, sqlDB); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
-		t.Fatalf("modified migration must fail closed, err = %v", err)
-	}
-	if _, err := sqlDB.Exec(`DELETE FROM schema_migrations WHERE version = $1`, baseline.version); err != nil {
-		t.Fatal(err)
-	}
-	if err := RunMigrations(ctx, sqlDB); err != nil {
-		t.Fatalf("restore after checksum tamper: %v", err)
-	}
-
-	if _, err := sqlDB.Exec(`UPDATE schema_migrations SET name = '0001_renamed.sql' WHERE version = $1`, baseline.version); err != nil {
-		t.Fatal(err)
-	}
-	if err := RunMigrations(ctx, sqlDB); err == nil || !strings.Contains(err.Error(), "embedded file is") {
-		t.Fatalf("renamed migration must fail closed, err = %v", err)
-	}
-	if _, err := sqlDB.Exec(`DELETE FROM schema_migrations WHERE version = $1`, baseline.version); err != nil {
-		t.Fatal(err)
-	}
-	if err := RunMigrations(ctx, sqlDB); err != nil {
-		t.Fatalf("restore after rename: %v", err)
-	}
-
-	if _, err := sqlDB.Exec(`INSERT INTO schema_migrations(version, name, sha256) VALUES (9999, '9999_ghost.sql', 'x')`); err != nil {
-		t.Fatal(err)
-	}
-	if err := RunMigrations(ctx, sqlDB); err == nil || !strings.Contains(err.Error(), "no embedded file") {
-		t.Fatalf("applied migration without an embedded file must fail closed, err = %v", err)
-	}
-}
-
-func TestMigrationsConcurrentStartupAppliesOnce(t *testing.T) {
-	sqlDB := openMigrationsDB(t)
-	t.Cleanup(func() { sqlDB.Close() })
-	ctx := t.Context()
-	resetMigrationsLedger(t, sqlDB)
-	t.Cleanup(func() { restoreEmbeddedMigrations(t, sqlDB) })
-
-	probeTable := fmt.Sprintf("migration_concurrency_probe_%d", time.Now().UnixNano())
-	migrations := []migrationFile{{
-		version: 1,
-		name:    "0001_concurrency_probe.sql",
-		sql:     fmt.Sprintf("CREATE TABLE %s (id INTEGER PRIMARY KEY);", probeTable),
-	}}
-
-	const workers = 8
-	var waitGroup sync.WaitGroup
-	failures := make(chan error, workers)
-	for range workers {
-		waitGroup.Add(1)
-		go func() {
-			defer waitGroup.Done()
-			failures <- runMigrations(ctx, sqlDB, migrations)
-		}()
-	}
-	waitGroup.Wait()
-	close(failures)
-	for err := range failures {
+	for _, name := range expectedCollections {
+		collection, err := store.FindCollectionByNameOrId(name)
 		if err != nil {
-			t.Fatalf("concurrent RunMigrations: %v", err)
+			t.Fatalf("find %s: %v", name, err)
+		}
+		if name == "users" {
+			if collection.AuthRule == nil || *collection.AuthRule != "disabled_at = ''" {
+				t.Fatalf("users AuthRule = %v", collection.AuthRule)
+			}
+			if collection.ListRule == nil || *collection.ListRule != "id = @request.auth.id" ||
+				collection.ViewRule == nil || *collection.ViewRule != "id = @request.auth.id" {
+				t.Fatalf("users list/view rules = %v/%v", collection.ListRule, collection.ViewRule)
+			}
+			if collection.CreateRule != nil || collection.UpdateRule != nil || collection.DeleteRule != nil || collection.ManageRule != nil {
+				t.Fatalf("users write rules must be null")
+			}
+			continue
+		}
+		if name == "settings" {
+			if collection.ListRule != nil || collection.ViewRule != nil || collection.CreateRule != nil ||
+				collection.UpdateRule != nil || collection.DeleteRule != nil {
+				t.Fatalf("settings rules must all be null")
+			}
+			continue
+		}
+		if !isRule(collection.ListRule, writeRule) || !isRule(collection.ViewRule, writeRule) {
+			t.Fatalf("%s read rules = %v/%v, want %q", name, collection.ListRule, collection.ViewRule, writeRule)
+		}
+		_, writable := writeCollectionNames[name]
+		if writable {
+			for label, rule := range map[string]*string{"create": collection.CreateRule, "update": collection.UpdateRule, "delete": collection.DeleteRule} {
+				if !isRule(rule, writeRule) {
+					t.Fatalf("%s %s rule = %v, want %q", name, label, rule, writeRule)
+				}
+			}
+		} else {
+			if collection.CreateRule != nil || collection.UpdateRule != nil || collection.DeleteRule != nil {
+				t.Fatalf("%s write rules must be null", name)
+			}
 		}
 	}
-
-	var count int
-	if err := sqlDB.QueryRow(`SELECT count(*) FROM schema_migrations WHERE version = 1`).Scan(&count); err != nil {
-		t.Fatal(err)
-	}
-	if count != 1 {
-		t.Fatalf("migration applied %d times, want 1", count)
-	}
-	var probeExists bool
-	if err := sqlDB.QueryRow(`SELECT to_regclass($1) IS NOT NULL`, probeTable).Scan(&probeExists); err != nil {
-		t.Fatal(err)
-	}
-	if !probeExists {
-		t.Fatal("probe table was not created")
-	}
-	if _, err := sqlDB.Exec(`DROP TABLE IF EXISTS ` + probeTable); err != nil {
-		t.Fatal(err)
-	}
 }
 
-func openMigrationsDB(t *testing.T) *sql.DB {
-	t.Helper()
-	sqlDB, err := sql.Open("pgx", testDSN(t))
+var writeCollectionNames = map[string]struct{}{
+	"companies": {}, "company_scope": {}, "assets": {}, "task_categories": {},
+	"task_templates": {}, "task_constraints": {}, "task_intercept_rules": {},
+	"asset_intercept_rules": {}, "intercept_rules": {}, "agents": {},
+	"agent_prompts": {}, "agent_visibility": {}, "agent_skill_visibility": {},
+	"agent_triggers": {}, "llm_profiles": {}, "mcp_servers": {},
+	"notification_channels": {}, "chat_bridges": {}, "task_credentials": {},
+	"traffic_rewrite_rules": {}, "lessons": {},
+}
+
+func isRule(rule *string, want string) bool {
+	return rule != nil && *rule == want
+}
+
+func TestSequences(t *testing.T) {
+	store := OpenTest(t)
+
+	collection, err := store.FindCollectionByNameOrId("activity")
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("find activity: %v", err)
 	}
-	if err := sqlDB.Ping(); err != nil {
-		sqlDB.Close()
-		t.Skipf("postgres unavailable (%v) — skipping", err)
+	first := core.NewRecord(collection)
+	if err := store.Save(first); err != nil {
+		t.Fatalf("save first activity: %v", err)
 	}
-	return sqlDB
-}
+	if first.GetInt("seq") != 1 {
+		t.Fatalf("first seq = %d, want 1", first.GetInt("seq"))
+	}
+	if err := store.Delete(first); err != nil {
+		t.Fatalf("delete first activity: %v", err)
+	}
+	second := core.NewRecord(collection)
+	if err := store.Save(second); err != nil {
+		t.Fatalf("save second activity: %v", err)
+	}
+	if second.GetInt("seq") <= first.GetInt("seq") {
+		t.Fatalf("seq reused after delete: first=%d second=%d", first.GetInt("seq"), second.GetInt("seq"))
+	}
+	if second.GetInt("seq") != 2 {
+		t.Fatalf("second seq = %d, want 2", second.GetInt("seq"))
+	}
 
-func resetMigrationsLedger(t *testing.T, sqlDB *sql.DB) {
-	t.Helper()
-	if _, err := sqlDB.Exec(`DROP TABLE IF EXISTS schema_migrations`); err != nil {
-		t.Fatalf("drop schema_migrations: %v", err)
+	next, err := NextSequence(store, "activity")
+	if err != nil {
+		t.Fatalf("NextSequence: %v", err)
 	}
-}
+	if next != 3 {
+		t.Fatalf("NextSequence = %d, want 3", next)
+	}
 
-// restoreEmbeddedMigrations leaves the shared dev database in the state Open
-// would produce, so other packages never observe a test-specific ledger.
-func restoreEmbeddedMigrations(t *testing.T, sqlDB *sql.DB) {
-	t.Helper()
-	if _, err := sqlDB.Exec(`DROP TABLE IF EXISTS schema_migrations`); err != nil {
-		t.Logf("restore migrations ledger: drop: %v", err)
-		return
-	}
-	if err := RunMigrations(context.Background(), sqlDB); err != nil {
-		t.Logf("restore migrations ledger: run: %v", err)
+	for _, name := range sequencedCollections {
+		collection, err := store.FindCollectionByNameOrId(name)
+		if err != nil {
+			t.Fatalf("find %s: %v", name, err)
+		}
+		if collection.Fields.GetByName("seq") == nil {
+			t.Fatalf("%s missing seq field", name)
+		}
+		hasSeqIndex := slices.ContainsFunc(collection.Indexes, func(raw string) bool {
+			index := dbutils.ParseIndex(raw)
+			for _, column := range index.Columns {
+				if strings.Contains(column.Name, "seq") {
+					return true
+				}
+			}
+			return false
+		})
+		if !hasSeqIndex {
+			t.Fatalf("%s missing seq index: %v", name, collection.Indexes)
+		}
 	}
 }

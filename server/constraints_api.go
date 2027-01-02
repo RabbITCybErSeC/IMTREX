@@ -1,7 +1,6 @@
 package server
 
 import (
-	"strconv"
 	"strings"
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
@@ -42,7 +41,7 @@ func constraintDTOs(in []db.Constraint) []ConstraintDTO {
 	out := make([]ConstraintDTO, 0, len(in))
 	for _, c := range in {
 		out = append(out, ConstraintDTO{
-			ID:     strconv.FormatInt(c.ID, 10),
+			ID:     c.ID,
 			Kind:   c.Kind,
 			Text:   c.Text,
 			Origin: c.Origin,

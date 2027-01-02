@@ -175,7 +175,7 @@ func DecideClosedJudgeReply(text string) Decision {
 	return DecideJudgeAnswers(answers)
 }
 
-func judgeFailureDecision(mode JudgeMode, failAction string, profileID int64, message string) Decision {
+func judgeFailureDecision(mode JudgeMode, failAction string, profileID string, message string) Decision {
 	action := failAction
 	if mode == JudgeModeClosed {
 		action = "ask"

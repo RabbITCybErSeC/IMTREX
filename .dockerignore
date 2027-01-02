@@ -6,6 +6,7 @@ server/webui/dist
 /imtrex
 data
 data/
+pb_data/
 *.db
 transcripts
 .env

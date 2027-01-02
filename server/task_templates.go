@@ -18,7 +18,7 @@ type taskTemplateRequest struct {
 	Name           *string                `json:"name"`
 	Description    *string                `json:"description"`
 	Goal           *string                `json:"goal"`
-	CategoryID     *int64                 `json:"category_id"`
+	CategoryID     *string                `json:"category_id"`
 	InterceptRules []taskInterceptRuleReq `json:"intercept_rules"`
 }
 

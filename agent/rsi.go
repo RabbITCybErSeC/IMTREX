@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"sort"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -36,12 +35,12 @@ func RSIEnabled() bool {
 // ExtractShadowLesson stores a deterministic shadow lesson from one finding.
 // Extraction is off unless IMTREX_RSI=1, skips already-retracted findings, and
 // skips multi-company tasks. The stored lesson is always unpromoted/untrusted.
-func ExtractShadowLesson(ctx context.Context, database *db.DB, taskID, findingID int64) (*db.Lesson, error) {
+func ExtractShadowLesson(ctx context.Context, database *db.DB, taskID, findingID string) (*db.Lesson, error) {
 	if !RSIEnabled() || database == nil {
 		return nil, nil
 	}
-	if findingID <= 0 {
-		return nil, fmt.Errorf("finding id must be positive")
+	if findingID == "" {
+		return nil, fmt.Errorf("finding id must be required")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -53,10 +52,10 @@ func ExtractShadowLesson(ctx context.Context, database *db.DB, taskID, findingID
 	if finding == nil {
 		return nil, nil
 	}
-	if taskID <= 0 && finding.TaskID != nil {
+	if taskID == "" && finding.TaskID != nil {
 		taskID = *finding.TaskID
 	}
-	if taskID <= 0 {
+	if taskID == "" {
 		return nil, nil
 	}
 	if blockedLessonDisposition(finding.Status) || blockedLessonDisposition(finding.VerificationStatus) {
@@ -81,8 +80,8 @@ func ExtractShadowLesson(ctx context.Context, database *db.DB, taskID, findingID
 
 // OnFindingDispositionChanged is the triage hook: when a finding flips to
 // false_positive, duplicate or ignored, its lesson evidence is withdrawn at once.
-func OnFindingDispositionChanged(ctx context.Context, database *db.DB, findingID int64, status string) (int64, error) {
-	if database == nil || findingID <= 0 {
+func OnFindingDispositionChanged(ctx context.Context, database *db.DB, findingID string, status string) (int64, error) {
+	if database == nil || findingID == "" {
 		return 0, nil
 	}
 	if !blockedLessonDisposition(status) {
@@ -97,8 +96,8 @@ func OnFindingDispositionChanged(ctx context.Context, database *db.DB, findingID
 
 // OnFindingRetestRefuted is the retest hook: a fixed or inconclusive retest
 // verdict withdraws the lesson evidence derived from that finding.
-func OnFindingRetestRefuted(ctx context.Context, database *db.DB, findingID int64, verdict string) (int64, error) {
-	if database == nil || findingID <= 0 {
+func OnFindingRetestRefuted(ctx context.Context, database *db.DB, findingID string, verdict string) (int64, error) {
+	if database == nil || findingID == "" {
 		return 0, nil
 	}
 	normalized := strings.ToLower(strings.TrimSpace(verdict))
@@ -115,8 +114,8 @@ func OnFindingRetestRefuted(ctx context.Context, database *db.DB, findingID int6
 // RenderShadowLessonBlock renders visible shadow lessons into a rune-capped
 // untrusted-data envelope for explicit operator or shadow recall. It is never
 // called from system prompt assembly, so lessons are never auto-injected.
-func RenderShadowLessonBlock(ctx context.Context, database *db.DB, taskID int64, cue string, maxRunes int) (string, error) {
-	if database == nil || taskID <= 0 {
+func RenderShadowLessonBlock(ctx context.Context, database *db.DB, taskID string, cue string, maxRunes int) (string, error) {
+	if database == nil || taskID == "" {
 		return "", nil
 	}
 	if maxRunes <= 0 {
@@ -171,7 +170,7 @@ func RenderShadowLessonBlock(ctx context.Context, database *db.DB, taskID int64,
 		if lesson.Promoted {
 			state = "promoted"
 		}
-		line := fmt.Sprintf("- shadow lesson #%d (%s): %s", lesson.ID, state, summary)
+		line := fmt.Sprintf("- shadow lesson #%s (%s): %s", lesson.ID, state, summary)
 		separatorRunes := 0
 		if written {
 			separatorRunes = 1
@@ -204,21 +203,21 @@ func blockedLessonDisposition(status string) bool {
 	return false
 }
 
-func lessonCompanyScope(ctx context.Context, database *db.DB, taskID int64) (int64, bool, error) {
+func lessonCompanyScope(ctx context.Context, database *db.DB, taskID string) (string, bool, error) {
 	companyIDs, err := database.TaskCompanyIDs(taskID)
 	if err != nil {
-		return 0, false, err
+		return "", false, err
 	}
 	if len(companyIDs) > 1 {
-		return 0, true, nil
+		return "", true, nil
 	}
 	if len(companyIDs) == 1 {
 		return companyIDs[0], false, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return 0, false, err
+		return "", false, err
 	}
-	return 0, false, nil
+	return "", false, nil
 }
 
 func buildShadowLessonText(finding *db.DBFinding) (string, string) {
@@ -244,7 +243,7 @@ func buildShadowLessonText(finding *db.DBFinding) (string, string) {
 	cue := truncateLessonRunes(strings.Join(cueParts, " "), shadowLessonCueRunes)
 	var summary strings.Builder
 	summary.WriteString("Lesson from finding #")
-	summary.WriteString(strconv.FormatInt(finding.ID, 10))
+	summary.WriteString(finding.ID)
 	if vulnClass != "" {
 		summary.WriteString(" [")
 		summary.WriteString(vulnClass)

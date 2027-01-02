@@ -217,8 +217,8 @@ export function TaskLLMProfileChain({
           <div className="grid gap-0.5">
             <span className="font-medium text-sm">Enable multi-LLM worker rotation</span>
             <p className="text-muted-foreground text-xs">
-              Successive worker intents take turns across the selected profiles, and each intent stays on its assigned profile unless it
-              fails over. The planner and other unbound roles keep the current primary profile.
+              Successive worker intents take turns across the selected profiles, and each intent stays on its assigned
+              profile unless it fails over. The planner and other unbound roles keep the current primary profile.
             </p>
           </div>
           <Switch

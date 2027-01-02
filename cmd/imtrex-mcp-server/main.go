@@ -64,12 +64,12 @@ type listFindingsArguments struct {
 }
 
 type getFindingArguments struct {
-	FindingID   int64  `json:"finding_id"`
+	FindingID   string `json:"finding_id"`
 	ContextTask string `json:"context_task,omitempty"`
 }
 
 type startFindingRetestArguments struct {
-	FindingID int64  `json:"finding_id"`
+	FindingID string `json:"finding_id"`
 	Notes     string `json:"notes,omitempty"`
 }
 
@@ -357,18 +357,18 @@ func (server *mcpServer) toolCatalog() []toolDefinition {
 		},
 		{
 			name:        "get_finding",
-			description: "Get one IMTREX finding by numeric finding_id, optionally with context_task for task visibility.",
+			description: "Get one IMTREX finding by string finding_id, optionally with context_task for task visibility.",
 			schema: objectSchema(map[string]any{
-				"finding_id":   integerProperty("Numeric finding ID."),
+				"finding_id":   stringProperty("15-character finding ID."),
 				"context_task": stringProperty("Optional task ID used for inherited finding visibility."),
 			}, "finding_id"),
 			run: server.runGetFinding,
 		},
 		{
 			name:        "start_finding_retest",
-			description: "Start an automated retest for one IMTREX finding by numeric finding_id.",
+			description: "Start an automated retest for one IMTREX finding by string finding_id.",
 			schema: objectSchema(map[string]any{
-				"finding_id": integerProperty("Numeric finding ID."),
+				"finding_id": stringProperty("15-character finding ID."),
 				"notes":      stringProperty("Optional retest notes, up to 64 KiB."),
 			}, "finding_id"),
 			run: server.runStartFindingRetest,
@@ -497,12 +497,13 @@ func (server *mcpServer) runGetFinding(arguments json.RawMessage) (string, error
 	if err := decodeArguments(arguments, &args); err != nil {
 		return "", err
 	}
-	if args.FindingID <= 0 {
-		return "", fmt.Errorf("invalid arguments: finding_id must be a positive integer")
+	findingID := strings.TrimSpace(args.FindingID)
+	if findingID == "" {
+		return "", fmt.Errorf("invalid arguments: finding_id is required")
 	}
 	query := url.Values{}
 	setQueryValue(query, "context_task", args.ContextTask)
-	path := "/api/exploration/findings/" + strconv.FormatInt(args.FindingID, 10)
+	path := "/api/exploration/findings/" + url.PathEscape(findingID)
 	return server.client.get(path, query)
 }
 
@@ -511,14 +512,15 @@ func (server *mcpServer) runStartFindingRetest(arguments json.RawMessage) (strin
 	if err := decodeArguments(arguments, &args); err != nil {
 		return "", err
 	}
-	if args.FindingID <= 0 {
-		return "", fmt.Errorf("invalid arguments: finding_id must be a positive integer")
+	findingID := strings.TrimSpace(args.FindingID)
+	if findingID == "" {
+		return "", fmt.Errorf("invalid arguments: finding_id is required")
 	}
 	notes := strings.TrimSpace(args.Notes)
 	if len(notes) > maxTextArgumentBytes {
 		return "", fmt.Errorf("invalid arguments: notes must not exceed %d bytes", maxTextArgumentBytes)
 	}
-	path := "/api/exploration/findings/" + strconv.FormatInt(args.FindingID, 10) + "/retests"
+	path := "/api/exploration/findings/" + url.PathEscape(findingID) + "/retests"
 	return server.client.post(path, map[string]string{"notes": notes})
 }
 
