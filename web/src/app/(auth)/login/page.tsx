@@ -98,8 +98,10 @@ export default function LoginPage() {
             <div className="lg:hidden">
               <AuthLogo />
             </div>
-            <h2 className="text-2xl font-medium tracking-tight">Sign in</h2>
-            <p className="mx-auto max-w-xl text-muted-foreground">Welcome back; enter your password to continue using IMTREX</p>
+            <h2 className="font-medium text-2xl tracking-tight">Sign in</h2>
+            <p className="mx-auto max-w-xl text-muted-foreground">
+              Welcome back; enter your password to continue using IMTREX
+            </p>
           </div>
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="space-y-1.5">
@@ -125,7 +127,7 @@ export default function LoginPage() {
                 onCheckedChange={(v) => setAgreed(v === true)}
                 className="mt-0.5"
               />
-              <Label htmlFor="agree-terms" className="text-sm font-normal leading-relaxed text-muted-foreground">
+              <Label htmlFor="agree-terms" className="font-normal text-muted-foreground text-sm leading-relaxed">
                 I have read and accept the
                 <button
                   type="button"
@@ -136,7 +138,7 @@ export default function LoginPage() {
                 </button>
               </Label>
             </div>
-            {error && <p className="text-sm text-destructive">{error}</p>}
+            {error && <p className="text-destructive text-sm">{error}</p>}
             <Button type="submit" className="w-full" disabled={loading || !password || !agreed}>
               {loading ? "Signing in..." : "Sign in"}
             </Button>
@@ -152,7 +154,7 @@ export default function LoginPage() {
             </div>
             <div className="space-y-0.5">
               <DialogTitle className="text-base">IMTREX Terms of Use and Disclaimer</DialogTitle>
-              <p className="text-xs text-muted-foreground">
+              <p className="text-muted-foreground text-xs">
                 Version v1.0 - effective 2026-09-18 - please read all of the terms below in full before signing in
               </p>
             </div>
@@ -161,46 +163,54 @@ export default function LoginPage() {
           <div
             ref={termsBodyRef}
             onScroll={handleTermsScroll}
-            className="max-h-[60vh] space-y-5 overflow-y-auto px-6 py-5 text-sm leading-relaxed text-muted-foreground"
+            className="max-h-[60vh] space-y-5 overflow-y-auto px-6 py-5 text-muted-foreground text-sm leading-relaxed"
           >
             <p className="rounded-lg border bg-muted/40 p-3 text-foreground/80">
-              These Terms of Use and Disclaimer (the "Terms") form the agreement between you and the IMTREX
-              project's authors and contributors regarding your use of this software. Please read them carefully and make sure you understand every clause before using the software, in particular the disclaimer, limitation of liability and prohibition clauses marked in bold or highlighted.
+              These Terms of Use and Disclaimer (the "Terms") form the agreement between you and the IMTREX project's
+              authors and contributors regarding your use of this software. Please read them carefully and make sure you
+              understand every clause before using the software, in particular the disclaimer, limitation of liability
+              and prohibition clauses marked in bold or highlighted.
               <span className="font-medium text-foreground">
                 {" "}
-                By downloading, installing, accessing or using this software in any way, you are deemed to have read, understood and agreed to be bound by all of these Terms.
+                By downloading, installing, accessing or using this software in any way, you are deemed to have read,
+                understood and agreed to be bound by all of these Terms.
               </span>
             </p>
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   1
                 </span>
                 Article 1 - Definitions and the open-source licence
               </h4>
               <p className="pl-7">
                 This software (IMTREX) is an open-source program released under the GNU Affero General Public License
-                v3.0 (AGPL-3.0). You may freely use, copy, modify and distribute it under that licence; but any derivative work (including an online service offered to third parties over a network) must likewise be open-sourced under
-                AGPL-3.0 with its complete corresponding source code made available to its users. The full text of AGPL-3.0 in the accompanying LICENSE file prevails.
+                v3.0 (AGPL-3.0). You may freely use, copy, modify and distribute it under that licence; but any
+                derivative work (including an online service offered to third parties over a network) must likewise be
+                open-sourced under AGPL-3.0 with its complete corresponding source code made available to its users. The
+                full text of AGPL-3.0 in the accompanying LICENSE file prevails.
               </p>
             </section>
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   2
                 </span>
                 Article 2 - Permitted scope of use
               </h4>
               <p className="pl-7">
-                This software is provided solely for personal study, code research and the discussion of security principles, and for technical validation in a locally isolated environment you set up yourself -- that is, for non-offensive, non-destructive purposes such as learning, academic research and code review. Except as expressly permitted by this article, you may not use this software for any other purpose.
+                This software is provided solely for personal study, code research and the discussion of security
+                principles, and for technical validation in a locally isolated environment you set up yourself -- that
+                is, for non-offensive, non-destructive purposes such as learning, academic research and code review.
+                Except as expressly permitted by this article, you may not use this software for any other purpose.
               </p>
             </section>
 
             <section className="space-y-2">
               <h4 className="flex items-center gap-2 font-medium text-destructive">
-                <span className="flex size-5 items-center justify-center rounded-md bg-destructive/10 text-xs font-semibold text-destructive">
+                <span className="flex size-5 items-center justify-center rounded-md bg-destructive/10 font-semibold text-destructive text-xs">
                   3
                 </span>
                 <AlertTriangle className="size-4" />
@@ -208,84 +218,115 @@ export default function LoginPage() {
               </h4>
               <ul className="ml-7 list-decimal space-y-1.5 rounded-lg border border-destructive/20 bg-destructive/5 p-3 pl-8 text-foreground/80 marker:text-destructive/70">
                 <li>
-                  Scanning, probing, exploiting or attacking any website, online service, or networked system belonging to another person or a third party is strictly forbidden (whether or not you have authorization, and whether or not it is your own asset);
+                  Scanning, probing, exploiting or attacking any website, online service, or networked system belonging
+                  to another person or a third party is strictly forbidden (whether or not you have authorization, and
+                  whether or not it is your own asset);
                 </li>
-                <li>Using this software for any real penetration test, offensive/defensive exercise, red/blue team exercise or production environment is strictly forbidden;</li>
-                <li>Using this software for unlawful intrusion, data theft, extortion, denial of service (DoS/DDoS) or any destructive or criminal activity is strictly forbidden;</li>
-                <li>Removing, altering or circumventing any copyright, licence or security notice in this software or its output is strictly forbidden;</li>
-                <li>Any conduct that breaches the laws, regulations or rules of your country or region is strictly forbidden.</li>
+                <li>
+                  Using this software for any real penetration test, offensive/defensive exercise, red/blue team
+                  exercise or production environment is strictly forbidden;
+                </li>
+                <li>
+                  Using this software for unlawful intrusion, data theft, extortion, denial of service (DoS/DDoS) or any
+                  destructive or criminal activity is strictly forbidden;
+                </li>
+                <li>
+                  Removing, altering or circumventing any copyright, licence or security notice in this software or its
+                  output is strictly forbidden;
+                </li>
+                <li>
+                  Any conduct that breaches the laws, regulations or rules of your country or region is strictly
+                  forbidden.
+                </li>
               </ul>
             </section>
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   4
                 </span>
                 Article 4 - Intellectual property
               </h4>
               <p className="pl-7">
-                The copyright and related intellectual property rights in this software belong to the project's authors and contributors, who grant you the corresponding rights within the scope set out by
-                AGPL-3.0. Beyond the rights that licence expressly grants, these Terms grant you no other right, whether express or implied.
+                The copyright and related intellectual property rights in this software belong to the project's authors
+                and contributors, who grant you the corresponding rights within the scope set out by AGPL-3.0. Beyond
+                the rights that licence expressly grants, these Terms grant you no other right, whether express or
+                implied.
               </p>
             </section>
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   5
                 </span>
                 Article 5 - Data and privacy
               </h4>
               <p className="pl-7">
-                This software is a self-hosted open-source program; the authors operate no centralized service and neither collect nor upload your usage data. All data you produce, process or come into contact with while using it remains under your control, and its lawfulness and security are your responsibility; any consequence of mishandling it is yours alone to bear.
+                This software is a self-hosted open-source program; the authors operate no centralized service and
+                neither collect nor upload your usage data. All data you produce, process or come into contact with
+                while using it remains under your control, and its lawfulness and security are your responsibility; any
+                consequence of mishandling it is yours alone to bear.
               </p>
             </section>
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   6
                 </span>
                 Article 6 - Compliance and legal responsibility
               </h4>
               <p className="pl-7">
-                You must comply with all of the laws and regulations of your country or region governing cybersecurity, data security and personal information protection, and computer crime (in mainland China these include, among others, the Cybersecurity Law, the Data Security Law, the Personal Information Protection Law and the related judicial interpretations).
+                You must comply with all of the laws and regulations of your country or region governing cybersecurity,
+                data security and personal information protection, and computer crime (in mainland China these include,
+                among others, the Cybersecurity Law, the Data Security Law, the Personal Information Protection Law and
+                the related judicial interpretations).
                 <span className="font-medium text-foreground">
                   {" "}
-                  All legal liability and consequences arising from your breach of those laws and regulations or of these Terms rest with you alone and have nothing to do with the software's authors and contributors.
+                  All legal liability and consequences arising from your breach of those laws and regulations or of
+                  these Terms rest with you alone and have nothing to do with the software's authors and contributors.
                 </span>
               </p>
             </section>
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   7
                 </span>
                 Article 7 - Disclaimer and limitation of liability
               </h4>
               <p className="pl-7">
-                This software is provided "AS IS" and "AS
-                AVAILABLE", with no warranty of any kind, express or implied, including without limitation any warranty of merchantability, fitness for a particular purpose, accuracy or non-infringement. To the maximum extent permitted by applicable law, the software's authors and contributors are not liable for any direct, indirect, incidental, special or consequential loss arising from the use of, or the inability to use, this software (however it was used), including without limitation data loss, system damage, business interruption, lost profits or legal disputes.
+                This software is provided "AS IS" and "AS AVAILABLE", with no warranty of any kind, express or implied,
+                including without limitation any warranty of merchantability, fitness for a particular purpose, accuracy
+                or non-infringement. To the maximum extent permitted by applicable law, the software's authors and
+                contributors are not liable for any direct, indirect, incidental, special or consequential loss arising
+                from the use of, or the inability to use, this software (however it was used), including without
+                limitation data loss, system damage, business interruption, lost profits or legal disputes.
               </p>
             </section>
 
             <section className="space-y-1.5">
               <h4 className="flex items-center gap-2 font-medium text-foreground">
-                <span className="flex size-5 items-center justify-center rounded-md bg-muted text-xs font-semibold text-muted-foreground">
+                <span className="flex size-5 items-center justify-center rounded-md bg-muted font-semibold text-muted-foreground text-xs">
                   8
                 </span>
                 Article 8 - Changes to the Terms and final interpretation
               </h4>
               <p className="pl-7">
-                The authors may update these Terms from time to time as the law or the project requires; an updated version is published with the project and takes effect on the day it is published, and your continued use of the software is deemed acceptance of the revised Terms. To the extent permitted by law, the right of final interpretation of these Terms rests with the project's authors. If any clause is held invalid, the remaining clauses are unaffected.
+                The authors may update these Terms from time to time as the law or the project requires; an updated
+                version is published with the project and takes effect on the day it is published, and your continued
+                use of the software is deemed acceptance of the revised Terms. To the extent permitted by law, the right
+                of final interpretation of these Terms rests with the project's authors. If any clause is held invalid,
+                the remaining clauses are unaffected.
               </p>
             </section>
           </div>
 
           <DialogFooter className="mx-0 mb-0 flex-col items-stretch gap-2 rounded-b-xl px-6 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-xs text-muted-foreground">
+            <p className="text-muted-foreground text-xs">
               {readToEnd ? "You have read all of the terms" : "Scroll the terms to the bottom before confirming"}
             </p>
             <DialogClose asChild>

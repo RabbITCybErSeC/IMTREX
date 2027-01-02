@@ -5,16 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 	"unicode/utf8"
 
-	"github.com/jackc/pgx/v5/pgconn"
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 const MaxTaskCategoryNameRunes = 80
-
-// MaxTaskCategoryBatchSize bounds one batch move so a single request cannot lock
-// an unbounded number of task rows.
 const MaxTaskCategoryBatchSize = 100
 
 var (
@@ -23,26 +20,6 @@ var (
 	ErrTaskCategoryNotFound     = errors.New("task category not found")
 	ErrTaskCategoryTaskNotFound = errors.New("task not found")
 )
-
-// TaskCategory is a globally reusable task grouping label.
-type TaskCategory struct {
-	ID        int64     `json:"id"`
-	Name      string    `json:"name"`
-	NKey      string    `json:"-"`
-	TaskCount int       `json:"task_count"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
-const taskCategoryCols = `category.id, category.name, category.nkey,
-       count(task.id) FILTER (WHERE task.deleted_at IS NULL),
-       category.created_at, category.updated_at`
-
-func scanTaskCategory(row interface{ Scan(...any) error }) (TaskCategory, error) {
-	var category TaskCategory
-	err := row.Scan(&category.ID, &category.Name, &category.NKey, &category.TaskCount, &category.CreatedAt, &category.UpdatedAt)
-	return category, err
-}
 
 func normalizeTaskCategoryName(name string) (string, string, error) {
 	name = strings.Join(strings.Fields(name), " ")
@@ -55,41 +32,53 @@ func normalizeTaskCategoryName(name string) (string, string, error) {
 	return name, strings.ToLower(name), nil
 }
 
-func taskCategoryUniqueViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+func scanTaskCategory(row interface{ Scan(...any) error }) (TaskCategory, error) {
+	category := TaskCategory{}
+	var createdAt, updatedAt string
+	if err := row.Scan(&category.ID, &category.Name, &category.NKey, &category.TaskCount, &createdAt, &updatedAt); err != nil {
+		return category, err
+	}
+	category.CreatedAt = parsePBTime(createdAt)
+	category.UpdatedAt = parsePBTime(updatedAt)
+	return category, nil
 }
 
-func (d *DB) CreateTaskCategory(name string) (*TaskCategory, error) {
+const taskCategoryColumns = `category.id, category.name, category.nkey,
+	(SELECT COUNT(*) FROM tasks task WHERE task.category_id = category.id AND COALESCE(task.deleted_at, '') = ''),
+	COALESCE(category.created, ''), COALESCE(category.updated, '')`
+
+func (store *Store) CreateTaskCategory(name string) (*TaskCategory, error) {
 	name, nkey, err := normalizeTaskCategoryName(name)
 	if err != nil {
 		return nil, err
 	}
-	category, err := scanTaskCategory(d.QueryRow(`
-WITH inserted AS (
-    INSERT INTO task_categories(name, nkey)
-    VALUES ($1,$2)
-    ON CONFLICT (nkey) DO NOTHING
-    RETURNING *
-)
-SELECT inserted.id, inserted.name, inserted.nkey, 0, inserted.created_at, inserted.updated_at
-FROM inserted`, name, nkey))
-	if err == sql.ErrNoRows {
-		return nil, ErrTaskCategoryNameConflict
-	}
+	var id string
+	err = store.withTransaction("create task category", func(txApp core.App) error {
+		existing, err := findByField(txApp, "task_categories", "nkey", nkey)
+		if err != nil {
+			return err
+		}
+		if existing != nil {
+			return ErrTaskCategoryNameConflict
+		}
+		record, err := createRecord(txApp, "task_categories", map[string]any{"name": name, "nkey": nkey})
+		if err != nil {
+			return err
+		}
+		id = record.Id
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	return &category, nil
+	return store.GetTaskCategory(id)
 }
 
-func (d *DB) ListTaskCategories() ([]*TaskCategory, error) {
-	rows, err := d.Query(`
-SELECT ` + taskCategoryCols + `
+func (store *Store) ListTaskCategories() ([]*TaskCategory, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT ` + taskCategoryColumns + `
 FROM task_categories category
-LEFT JOIN tasks task ON task.category_id=category.id
-GROUP BY category.id
-ORDER BY category.name, category.id`)
+ORDER BY category.name, category.rowid`).Rows()
 	if err != nil {
 		return nil, err
 	}
@@ -105,14 +94,20 @@ ORDER BY category.name, category.id`)
 	return categories, rows.Err()
 }
 
-func (d *DB) GetTaskCategory(id int64) (*TaskCategory, error) {
-	category, err := scanTaskCategory(d.QueryRow(`
-SELECT `+taskCategoryCols+`
-FROM task_categories category
-LEFT JOIN tasks task ON task.category_id=category.id
-WHERE category.id=$1
-GROUP BY category.id`, id))
-	if err == sql.ErrNoRows {
+func (store *Store) GetTaskCategory(id string) (*TaskCategory, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT ` + taskCategoryColumns + `
+FROM task_categories category WHERE category.id = {:id}`).
+		Bind(dbx.Params{"id": id}).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, rows.Err()
+	}
+	category, err := scanTaskCategory(rows)
+	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
 	if err != nil {
@@ -121,95 +116,135 @@ GROUP BY category.id`, id))
 	return &category, nil
 }
 
-func (d *DB) RenameTaskCategory(id int64, name string) (*TaskCategory, error) {
+func (store *Store) RenameTaskCategory(id string, name string) (*TaskCategory, error) {
 	name, nkey, err := normalizeTaskCategoryName(name)
 	if err != nil {
 		return nil, err
 	}
-	category, err := scanTaskCategory(d.QueryRow(`
-WITH updated AS (
-    UPDATE task_categories SET name=$2, nkey=$3 WHERE id=$1 RETURNING *
-)
-SELECT updated.id, updated.name, updated.nkey,
-       (SELECT count(*) FROM tasks WHERE category_id=updated.id AND deleted_at IS NULL),
-       updated.created_at, updated.updated_at
-FROM updated`, id, name, nkey))
-	if err == sql.ErrNoRows {
-		return nil, ErrTaskCategoryNotFound
-	}
-	if taskCategoryUniqueViolation(err) {
-		return nil, ErrTaskCategoryNameConflict
-	}
+	err = store.withTransaction("rename task category", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("task_categories", id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTaskCategoryNotFound
+		}
+		if err != nil {
+			return err
+		}
+		conflict, err := findByFilter(txApp, "task_categories", "nkey = {:nkey} && id != {:id}",
+			dbx.Params{"nkey": nkey, "id": id})
+		if err != nil {
+			return err
+		}
+		if conflict != nil {
+			return ErrTaskCategoryNameConflict
+		}
+		record.Set("name", name)
+		record.Set("nkey", nkey)
+		return txApp.Save(record)
+	})
 	if err != nil {
 		return nil, err
 	}
-	return &category, nil
+	return store.GetTaskCategory(id)
 }
 
-// DeleteTaskCategory moves affected tasks to the uncategorized bucket through
-// the tasks.category_id ON DELETE SET NULL foreign key.
-func (d *DB) DeleteTaskCategory(id int64) (bool, error) {
-	result, err := d.Exec(`DELETE FROM task_categories WHERE id=$1`, id)
-	if err != nil {
-		return false, err
-	}
-	rows, err := result.RowsAffected()
-	return rows > 0, err
+func (store *Store) DeleteTaskCategory(id string) (bool, error) {
+	deleted := false
+	err := store.withTransaction("delete task category", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("task_categories", id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		rows, err := txApp.NonconcurrentDB().NewQuery(
+			`SELECT id FROM tasks WHERE category_id = {:id}`,
+		).Bind(dbx.Params{"id": id}).Rows()
+		if err != nil {
+			return err
+		}
+		var taskIDs []string
+		for rows.Next() {
+			var taskID string
+			if err := rows.Scan(&taskID); err != nil {
+				rows.Close()
+				return err
+			}
+			taskIDs = append(taskIDs, taskID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, taskID := range taskIDs {
+			taskRecord, err := txApp.FindRecordById("tasks", taskID)
+			if err != nil {
+				return err
+			}
+			taskRecord.Set("category_id", "")
+			if err := txApp.Save(taskRecord); err != nil {
+				return err
+			}
+		}
+		if err := txApp.Delete(record); err != nil {
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	return deleted, err
 }
 
-// SetTaskCategory updates one live task. A nil category means uncategorized.
-func (d *DB) SetTaskCategory(taskID int64, categoryID *int64) (*TaskCategory, error) {
+func (store *Store) SetTaskCategory(taskID string, categoryID *string) (*TaskCategory, error) {
 	if categoryID == nil {
-		result, err := d.Exec(`UPDATE tasks SET category_id=NULL WHERE id=$1 AND deleted_at IS NULL`, taskID)
-		if err != nil {
-			return nil, err
-		}
-		rows, err := result.RowsAffected()
-		if err != nil {
-			return nil, err
-		}
-		if rows == 0 {
-			return nil, ErrTaskCategoryTaskNotFound
-		}
-		return nil, nil
+		err := store.withTransaction("clear task category", func(txApp core.App) error {
+			record, err := txApp.FindRecordById("tasks", taskID)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrTaskCategoryTaskNotFound
+			}
+			if err != nil {
+				return err
+			}
+			if record.GetString("deleted_at") != "" {
+				return ErrTaskCategoryTaskNotFound
+			}
+			record.Set("category_id", "")
+			return txApp.Save(record)
+		})
+		return nil, err
 	}
-	if *categoryID <= 0 {
-		return nil, fmt.Errorf("%w: category id must be positive", ErrTaskCategoryInvalid)
+	if *categoryID == "" {
+		return nil, fmt.Errorf("%w: category id is required", ErrTaskCategoryInvalid)
 	}
-	category, err := scanTaskCategory(d.QueryRow(`
-WITH selected AS (
-    SELECT * FROM task_categories WHERE id=$2
-), updated AS (
-    UPDATE tasks SET category_id=$2
-    WHERE id=$1 AND deleted_at IS NULL AND EXISTS (SELECT 1 FROM selected)
-    RETURNING id
-)
-SELECT selected.id, selected.name, selected.nkey,
-       (SELECT count(*) FROM tasks WHERE category_id=selected.id AND deleted_at IS NULL),
-       selected.created_at, selected.updated_at
-FROM selected, updated`, taskID, *categoryID))
-	if err == sql.ErrNoRows {
-		var taskExists bool
-		if checkErr := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, taskID).Scan(&taskExists); checkErr != nil {
-			return nil, checkErr
-		}
-		if !taskExists {
-			return nil, ErrTaskCategoryTaskNotFound
-		}
-		return nil, ErrTaskCategoryNotFound
-	}
+	category, err := store.GetTaskCategory(*categoryID)
 	if err != nil {
 		return nil, err
 	}
-	return &category, nil
+	if category == nil {
+		return nil, ErrTaskCategoryNotFound
+	}
+	err = store.withTransaction("set task category", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("tasks", taskID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTaskCategoryTaskNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if record.GetString("deleted_at") != "" {
+			return ErrTaskCategoryTaskNotFound
+		}
+		record.Set("category_id", *categoryID)
+		return txApp.Save(record)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return store.GetTaskCategory(*categoryID)
 }
 
-// SetTasksCategory moves several tasks into one category (nil = uncategorized)
-// inside a single transaction, so a half-applied batch is never observable.
-// It returns the ids that were actually updated — ids missing from that slice
-// were deleted between selection and submit — plus the refreshed category row
-// whose task_count already reflects this move.
-func (d *DB) SetTasksCategory(taskIDs []int64, categoryID *int64) ([]int64, *TaskCategory, error) {
+func (store *Store) SetTasksCategory(taskIDs []string, categoryID *string) ([]string, *TaskCategory, error) {
 	if len(taskIDs) == 0 {
 		return nil, nil, fmt.Errorf("%w: task ids are required", ErrTaskCategoryInvalid)
 	}
@@ -217,66 +252,55 @@ func (d *DB) SetTasksCategory(taskIDs []int64, categoryID *int64) ([]int64, *Tas
 		return nil, nil, fmt.Errorf("%w: at most %d tasks per request", ErrTaskCategoryInvalid, MaxTaskCategoryBatchSize)
 	}
 	for _, id := range taskIDs {
-		if id <= 0 {
-			return nil, nil, fmt.Errorf("%w: task id must be positive", ErrTaskCategoryInvalid)
+		if strings.TrimSpace(id) == "" {
+			return nil, nil, fmt.Errorf("%w: task id is required", ErrTaskCategoryInvalid)
 		}
 	}
-	if categoryID != nil && *categoryID <= 0 {
-		return nil, nil, fmt.Errorf("%w: category id must be positive", ErrTaskCategoryInvalid)
+	if categoryID != nil && *categoryID == "" {
+		return nil, nil, fmt.Errorf("%w: category id is required", ErrTaskCategoryInvalid)
 	}
-	tx, err := d.Begin()
+	updated := []string{}
+	err := store.withTransaction("set tasks category", func(txApp core.App) error {
+		if categoryID != nil {
+			if _, err := txApp.FindRecordById("task_categories", *categoryID); err != nil {
+				if errors.Is(err, sql.ErrNoRows) {
+					return ErrTaskCategoryNotFound
+				}
+				return err
+			}
+		}
+		for _, taskID := range taskIDs {
+			record, err := txApp.FindRecordById("tasks", taskID)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if record.GetString("deleted_at") != "" {
+				continue
+			}
+			value := ""
+			if categoryID != nil {
+				value = *categoryID
+			}
+			record.Set("category_id", value)
+			if err := txApp.Save(record); err != nil {
+				return err
+			}
+			updated = append(updated, taskID)
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, nil, err
 	}
-	defer tx.Rollback() //nolint:errcheck
-
-	// Checking the category inside the transaction keeps a concurrent delete from
-	// turning the UPDATE below into a foreign key violation.
-	if categoryID != nil {
-		var exists bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM task_categories WHERE id=$1)`, *categoryID).Scan(&exists); err != nil {
-			return nil, nil, err
-		}
-		if !exists {
-			return nil, nil, ErrTaskCategoryNotFound
-		}
-	}
-	rows, err := tx.Query(`
-UPDATE tasks SET category_id=$2
-WHERE id=ANY($1::bigint[]) AND deleted_at IS NULL
-RETURNING id`, taskIDs, categoryID)
-	if err != nil {
-		return nil, nil, err
-	}
-	updated := make([]int64, 0, len(taskIDs))
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return nil, nil, err
-		}
-		updated = append(updated, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, nil, err
-	}
-
 	var category *TaskCategory
 	if categoryID != nil {
-		fetched, err := scanTaskCategory(tx.QueryRow(`
-SELECT `+taskCategoryCols+`
-FROM task_categories category
-LEFT JOIN tasks task ON task.category_id=category.id
-WHERE category.id=$1
-GROUP BY category.id`, *categoryID))
+		category, err = store.GetTaskCategory(*categoryID)
 		if err != nil {
 			return nil, nil, err
 		}
-		category = &fetched
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, nil, err
 	}
 	return updated, category, nil
 }

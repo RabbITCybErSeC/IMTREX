@@ -75,13 +75,13 @@ func (service *notifyService) ListChannels(ctx context.Context) (any, error) {
 	return out, nil
 }
 
-func (service *notifyService) CreateChannel(ctx context.Context, req api.NotifyChannelRequest) (int64, error) {
+func (service *notifyService) CreateChannel(ctx context.Context, req api.NotifyChannelRequest) (string, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	if req.Kind == nil || !notify.ValidKind(*req.Kind) {
-		return 0, &api.ServiceError{
+		return "", &api.ServiceError{
 			Kind:    api.ErrValidation,
 			Message: fmt.Sprintf("invalid channel type; the options are: %s", strings.Join(notify.Kinds(), " / ")),
 		}
@@ -91,11 +91,11 @@ func (service *notifyService) CreateChannel(ctx context.Context, req api.NotifyC
 		name = strings.TrimSpace(*req.Name)
 	}
 	if name == "" {
-		return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "the channel name is missing"}
+		return "", &api.ServiceError{Kind: api.ErrValidation, Message: "the channel name is missing"}
 	}
 	channel, _ := notify.Get(*req.Kind)
 	if err := channel.Validate(req.Config); err != nil {
-		return 0, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
+		return "", &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
 	}
 	record := &db.NotificationChannel{
 		Name:       name,
@@ -106,19 +106,19 @@ func (service *notifyService) CreateChannel(ctx context.Context, req api.NotifyC
 	}
 	if req.Mode != nil {
 		if !db.ValidNotifyMode(*req.Mode) {
-			return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid push mode; the options are: realtime / digest"}
+			return "", &api.ServiceError{Kind: api.ErrValidation, Message: "invalid push mode; the options are: realtime / digest"}
 		}
 		record.Mode = *req.Mode
 	}
 	if req.RatePerMin != nil {
 		if *req.RatePerMin < 0 {
-			return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "the rate limit must not be negative"}
+			return "", &api.ServiceError{Kind: api.ErrValidation, Message: "the rate limit must not be negative"}
 		}
 		record.RatePerMin = *req.RatePerMin
 	}
 	if req.Filter != nil {
 		if err := req.Filter.Validate(); err != nil {
-			return 0, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
+			return "", &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
 		}
 		rawFilter, _ := json.Marshal(req.Filter)
 		record.Filter = rawFilter
@@ -128,25 +128,25 @@ func (service *notifyService) CreateChannel(ctx context.Context, req api.NotifyC
 
 	id, err := pg.SaveNotificationChannel(ctx, record)
 	if err != nil {
-		return 0, &api.ServiceError{Cause: err}
+		return "", &api.ServiceError{Cause: err}
 	}
 	return id, nil
 }
 
-func (service *notifyService) UpdateChannel(ctx context.Context, id int64, req api.NotifyChannelRequest) (int64, error) {
+func (service *notifyService) UpdateChannel(ctx context.Context, id string, req api.NotifyChannelRequest) (string, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	current, err := pg.NotificationChannelByID(ctx, id)
 	if err != nil {
-		return 0, translateNotifyChannelLookupErr(err)
+		return "", translateNotifyChannelLookupErr(err)
 	}
 
 	kind := current.Kind
 	if req.Kind != nil {
 		if !notify.ValidKind(*req.Kind) {
-			return 0, &api.ServiceError{
+			return "", &api.ServiceError{
 				Kind:    api.ErrValidation,
 				Message: fmt.Sprintf("invalid channel type; the options are: %s", strings.Join(notify.Kinds(), " / ")),
 			}
@@ -165,10 +165,10 @@ func (service *notifyService) UpdateChannel(ctx context.Context, id int64, req a
 	// PrepareConfigUpdate clears secrets when destination changes so stored credentials are not sent to a new URL.
 	merged, err := notify.PrepareConfigUpdate(kind, stored, req.Config)
 	if err != nil {
-		return 0, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
+		return "", &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
 	}
 	if err := channel.Validate(merged); err != nil {
-		return 0, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
+		return "", &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
 	}
 	rawCfg, _ := json.Marshal(merged)
 
@@ -184,7 +184,7 @@ func (service *notifyService) UpdateChannel(ctx context.Context, id int64, req a
 	}
 	if req.Name != nil {
 		if updated.Name = strings.TrimSpace(*req.Name); updated.Name == "" {
-			return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "the channel name must not be empty"}
+			return "", &api.ServiceError{Kind: api.ErrValidation, Message: "the channel name must not be empty"}
 		}
 	}
 	if req.Enabled != nil {
@@ -192,19 +192,19 @@ func (service *notifyService) UpdateChannel(ctx context.Context, id int64, req a
 	}
 	if req.Mode != nil {
 		if !db.ValidNotifyMode(*req.Mode) {
-			return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid push mode; the options are: realtime / digest"}
+			return "", &api.ServiceError{Kind: api.ErrValidation, Message: "invalid push mode; the options are: realtime / digest"}
 		}
 		updated.Mode = *req.Mode
 	}
 	if req.RatePerMin != nil {
 		if *req.RatePerMin < 0 {
-			return 0, &api.ServiceError{Kind: api.ErrValidation, Message: "the rate limit must not be negative"}
+			return "", &api.ServiceError{Kind: api.ErrValidation, Message: "the rate limit must not be negative"}
 		}
 		updated.RatePerMin = *req.RatePerMin
 	}
 	if req.Filter != nil {
 		if err := req.Filter.Validate(); err != nil {
-			return 0, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
+			return "", &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
 		}
 		rawFilter, _ := json.Marshal(req.Filter)
 		updated.Filter = rawFilter
@@ -217,20 +217,20 @@ func (service *notifyService) UpdateChannel(ctx context.Context, id int64, req a
 		nextEnabled := updated.Enabled
 		updated.Enabled = current.Enabled
 		if _, err := pg.SaveNotificationChannel(ctx, updated); err != nil {
-			return 0, &api.ServiceError{Cause: err}
+			return "", &api.ServiceError{Cause: err}
 		}
 		if err := pg.SetNotificationChannelEnabled(ctx, id, *nextEnabled); err != nil {
-			return 0, &api.ServiceError{Cause: err}
+			return "", &api.ServiceError{Cause: err}
 		}
 		return id, nil
 	}
 	if _, err := pg.SaveNotificationChannel(ctx, updated); err != nil {
-		return 0, &api.ServiceError{Cause: err}
+		return "", &api.ServiceError{Cause: err}
 	}
 	return id, nil
 }
 
-func (service *notifyService) DeleteChannel(ctx context.Context, id int64) error {
+func (service *notifyService) DeleteChannel(ctx context.Context, id string) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
@@ -241,7 +241,7 @@ func (service *notifyService) DeleteChannel(ctx context.Context, id int64) error
 	return nil
 }
 
-func (service *notifyService) TestChannel(ctx context.Context, id int64) (int64, error) {
+func (service *notifyService) TestChannel(ctx context.Context, id string) (int64, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return 0, err
@@ -270,7 +270,7 @@ func (service *notifyService) TestChannel(ctx context.Context, id int64) (int64,
 	return time.Since(start).Milliseconds(), nil
 }
 
-func (service *notifyService) ListDeliveries(ctx context.Context, state string, eventKind string, channelID int64, page int, pageSize int) (any, int64, error) {
+func (service *notifyService) ListDeliveries(ctx context.Context, state string, eventKind string, channelID string, page int, pageSize int) (any, int64, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, 0, err
@@ -291,7 +291,7 @@ func (service *notifyService) ListDeliveries(ctx context.Context, state string, 
 	return out, int64(total), nil
 }
 
-func (service *notifyService) RetryDelivery(ctx context.Context, id int64) error {
+func (service *notifyService) RetryDelivery(ctx context.Context, id string) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err

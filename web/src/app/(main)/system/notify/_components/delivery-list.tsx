@@ -19,7 +19,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
   const [rows, setRows] = React.useState<NotificationDelivery[]>([]);
   const [total, setTotal] = React.useState(0);
   const [page, setPage] = React.useState(1);
-  const [channelID, setChannelID] = React.useState<number | undefined>(undefined);
+  const [channelID, setChannelID] = React.useState<string | undefined>(undefined);
   const [state, setState] = React.useState<string | undefined>(undefined);
   const [loading, setLoading] = React.useState(false);
   const pageSize = 50;
@@ -32,20 +32,20 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
         setRows(r.deliveries);
         setTotal(r.total);
       })
-      .catch((e) => toast.error("Reading the delivery records failed: " + (e as Error).message))
+      .catch((e) => toast.error(`Reading the delivery records failed: ${(e as Error).message}`))
       .finally(() => setLoading(false));
   }, [channelID, state, page]);
   React.useEffect(() => {
     load();
   }, [load]);
 
-  async function retry(id: number) {
+  async function retry(id: string) {
     try {
       await api.notifyRetryDelivery(id);
       toast.success("It was queued again");
       load();
     } catch (e) {
-      toast.error("The resend failed: " + (e as Error).message);
+      toast.error(`The resend failed: ${(e as Error).message}`);
     }
   }
 
@@ -58,7 +58,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
           value={channelID ? String(channelID) : "all"}
           onValueChange={(v) => {
             setPage(1);
-            setChannelID(v === "all" ? undefined : Number(v));
+            setChannelID(v === "all" ? undefined : v);
           }}
         >
           <SelectTrigger size="sm" className="w-44">
@@ -95,7 +95,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
         <Button size="sm" variant="outline" onClick={load} disabled={loading}>
           <RefreshCwIcon className={loading ? "animate-spin" : ""} /> Refresh
         </Button>
-        <span className="text-muted-foreground ml-auto text-xs">{total} in total</span>
+        <span className="ml-auto text-muted-foreground text-xs">{total} in total</span>
       </div>
 
       <Card className="py-0">
@@ -114,14 +114,14 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
           <TableBody>
             {rows.length === 0 ? (
               <TableRow>
-                <TableCell colSpan={7} className="text-muted-foreground py-8 text-center">
+                <TableCell colSpan={7} className="py-8 text-center text-muted-foreground">
                   {loading ? "Loading..." : "No delivery record yet"}
                 </TableCell>
               </TableRow>
             ) : (
               rows.map((d) => (
                 <TableRow key={d.id}>
-                  <TableCell className="text-muted-foreground text-xs whitespace-nowrap">
+                  <TableCell className="whitespace-nowrap text-muted-foreground text-xs">
                     {formatTime(d.created_at)}
                   </TableCell>
                   <TableCell>
@@ -144,7 +144,7 @@ export function DeliveryList({ channels }: { channels: NotificationChannel[] }) 
                     </Badge>
                   </TableCell>
                   <TableCell className="text-muted-foreground text-sm">{d.attempts}</TableCell>
-                  <TableCell className="text-muted-foreground max-w-md text-xs break-all">{d.last_error}</TableCell>
+                  <TableCell className="max-w-md break-all text-muted-foreground text-xs">{d.last_error}</TableCell>
                   <TableCell>
                     {/* Only a failed or skipped entry gets a resend button: resending a delivered one would push it twice. */}
                     {(d.state === "failed" || d.state === "skipped") && (

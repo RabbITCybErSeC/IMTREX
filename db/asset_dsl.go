@@ -5,28 +5,34 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+
+	"ganigeorgiev.com/pocketbase/dbx"
 )
 
-// Expr is one leaf DSL clause.
 type Expr struct {
-	Field string // empty = bare-text full-text search
-	Op    string // "=", "==", "!=", ">", ">=", "<", "<="
+	Field string
+	Op    string
 	Value string
 }
 
-// astNode is a node in the parsed DSL expression tree.
 type astNode struct {
-	kind     string // "and", "or", "leaf"
+	kind     string
 	children []*astNode
-	expr     *Expr // only for "leaf"
+	expr     *Expr
 }
 
-func andNode(cs []*astNode) *astNode { return &astNode{kind: "and", children: cs} }
-func orNode(cs []*astNode) *astNode  { return &astNode{kind: "or", children: cs} }
-func leafNode(e Expr) *astNode       { return &astNode{kind: "leaf", expr: &e} }
+func andNode(children []*astNode) *astNode {
+	return &astNode{kind: "and", children: children}
+}
 
-// knownStringFields maps DSL field name → SQL column name.
-// NOTE: "type" is intentionally excluded — it is a separate parameter, not a DSL field.
+func orNode(children []*astNode) *astNode {
+	return &astNode{kind: "or", children: children}
+}
+
+func leafNode(expr Expr) *astNode {
+	return &astNode{kind: "leaf", expr: &expr}
+}
+
 var knownStringFields = map[string]string{
 	"domain":       "domain",
 	"root_domain":  "root_domain",
@@ -45,29 +51,30 @@ var knownStringFields = map[string]string{
 	"record_type":  "record_type",
 }
 
-// knownArrayFields maps DSL field name → SQL column name (array).
 var knownArrayFields = map[string]string{
 	"technology":   "technologies",
 	"technologies": "technologies",
 	"tech":         "technologies",
 }
 
-// knownNumericFields maps DSL field name → SQL column name (integer).
 var knownNumericFields = map[string]string{
 	"port":        "port",
 	"status_code": "status_code",
 	"status":      "status_code",
 }
 
-func isKnownField(f string) bool {
-	f = strings.ToLower(f)
-	_, s := knownStringFields[f]
-	_, a := knownArrayFields[f]
-	_, n := knownNumericFields[f]
-	return s || a || n || f == "company_id" || f == "task_id"
+var fullTextCols = []string{
+	"domain", "root_domain", "ip", "url", "page_title",
+	"icp", "service_name", "app_name", "app_description",
 }
 
-// ── tokeniser ────────────────────────────────────────────────────────────────
+func isKnownField(field string) bool {
+	field = strings.ToLower(field)
+	_, isString := knownStringFields[field]
+	_, isArray := knownArrayFields[field]
+	_, isNumeric := knownNumericFields[field]
+	return isString || isArray || isNumeric || field == "company_id" || field == "task_id"
+}
 
 const (
 	tkField = "FIELD"
@@ -79,37 +86,42 @@ const (
 	tkEOF   = "EOF"
 )
 
+const (
+	maxDSLLength = 4 << 10
+	maxDSLDepth  = 32
+)
+
 type tok struct {
 	kind string
-	expr *Expr // set for tkField and tkBare
+	expr *Expr
 }
 
-func tokenize(s string) ([]tok, error) {
+func tokenize(input string) ([]tok, error) {
 	var tokens []tok
-	i := 0
-	for i < len(s) {
-		for i < len(s) && unicode.IsSpace(rune(s[i])) {
-			i++
+	position := 0
+	for position < len(input) {
+		for position < len(input) && unicode.IsSpace(rune(input[position])) {
+			position++
 		}
-		if i >= len(s) {
+		if position >= len(input) {
 			break
 		}
-		switch s[i] {
+		switch input[position] {
 		case '(':
 			tokens = append(tokens, tok{kind: tkLP})
-			i++
+			position++
 		case ')':
 			tokens = append(tokens, tok{kind: tkRP})
-			i++
+			position++
 		default:
-			if expr, end, ok := tryParseFieldExpr(s, i); ok {
+			if expr, end, ok := tryParseFieldExpr(input, position); ok {
 				tokens = append(tokens, tok{kind: tkField, expr: &expr})
-				i = end
+				position = end
 				continue
 			}
-			word, end := readToken(s, i)
+			word, end := readToken(input, position)
 			if word == "" {
-				i++
+				position++
 				continue
 			}
 			switch strings.ToUpper(word) {
@@ -118,23 +130,15 @@ func tokenize(s string) ([]tok, error) {
 			case "OR":
 				tokens = append(tokens, tok{kind: tkOr})
 			default:
-				e := Expr{Field: "", Op: "=", Value: word}
-				tokens = append(tokens, tok{kind: tkBare, expr: &e})
+				expr := Expr{Field: "", Op: "=", Value: word}
+				tokens = append(tokens, tok{kind: tkBare, expr: &expr})
 			}
-			i = end
+			position = end
 		}
 	}
 	tokens = append(tokens, tok{kind: tkEOF})
 	return tokens, nil
 }
-
-// ── parser ───────────────────────────────────────────────────────────────────
-//
-// Grammar (AND binds tighter than OR):
-//   expr     = or_expr
-//   or_expr  = and_expr (OR and_expr)*
-//   and_expr = atom    (AND atom)*
-//   atom     = FIELD | BARE | '(' expr ')'
 
 type dslParser struct {
 	tokens []tok
@@ -142,33 +146,28 @@ type dslParser struct {
 	depth  int
 }
 
-const (
-	maxDSLLength = 4 << 10
-	maxDSLDepth  = 32
-)
-
-func (p *dslParser) peek() tok {
-	if p.pos >= len(p.tokens) {
+func (parser *dslParser) peek() tok {
+	if parser.pos >= len(parser.tokens) {
 		return tok{kind: tkEOF}
 	}
-	return p.tokens[p.pos]
+	return parser.tokens[parser.pos]
 }
 
-func (p *dslParser) consume() tok {
-	t := p.peek()
-	p.pos++
-	return t
+func (parser *dslParser) consume() tok {
+	token := parser.peek()
+	parser.pos++
+	return token
 }
 
-func (p *dslParser) parseOr() (*astNode, error) {
-	left, err := p.parseAnd()
+func (parser *dslParser) parseOr() (*astNode, error) {
+	left, err := parser.parseAnd()
 	if err != nil {
 		return nil, err
 	}
 	children := []*astNode{left}
-	for p.peek().kind == tkOr {
-		p.consume()
-		right, err := p.parseAnd()
+	for parser.peek().kind == tkOr {
+		parser.consume()
+		right, err := parser.parseAnd()
 		if err != nil {
 			return nil, err
 		}
@@ -180,15 +179,15 @@ func (p *dslParser) parseOr() (*astNode, error) {
 	return orNode(children), nil
 }
 
-func (p *dslParser) parseAnd() (*astNode, error) {
-	left, err := p.parseAtom()
+func (parser *dslParser) parseAnd() (*astNode, error) {
+	left, err := parser.parseAtom()
 	if err != nil {
 		return nil, err
 	}
 	children := []*astNode{left}
-	for p.peek().kind == tkAnd {
-		p.consume()
-		right, err := p.parseAtom()
+	for parser.peek().kind == tkAnd {
+		parser.consume()
+		right, err := parser.parseAtom()
 		if err != nil {
 			return nil, err
 		}
@@ -200,93 +199,79 @@ func (p *dslParser) parseAnd() (*astNode, error) {
 	return andNode(children), nil
 }
 
-func (p *dslParser) parseAtom() (*astNode, error) {
-	t := p.peek()
-	switch t.kind {
+func (parser *dslParser) parseAtom() (*astNode, error) {
+	token := parser.peek()
+	switch token.kind {
 	case tkField, tkBare:
-		p.consume()
-		return leafNode(*t.expr), nil
+		parser.consume()
+		return leafNode(*token.expr), nil
 	case tkLP:
-		p.consume()
-		if p.depth >= maxDSLDepth {
+		parser.consume()
+		if parser.depth >= maxDSLDepth {
 			return nil, fmt.Errorf("DSL query nesting is too deep (maximum %d levels)", maxDSLDepth)
 		}
-		p.depth++
-		node, err := p.parseOr()
+		parser.depth++
+		node, err := parser.parseOr()
 		if err != nil {
 			return nil, err
 		}
-		if p.peek().kind != tkRP {
+		if parser.peek().kind != tkRP {
 			return nil, fmt.Errorf("DSL syntax error: missing closing parenthesis ')'")
 		}
-		p.consume()
-		p.depth--
+		parser.consume()
+		parser.depth--
 		return node, nil
 	case tkEOF:
 		return nil, fmt.Errorf("DSL syntax error: incomplete expression")
 	default:
-		return nil, fmt.Errorf("DSL syntax error: unexpected token '%s'", t.kind)
+		return nil, fmt.Errorf("DSL syntax error: unexpected token '%s'", token.kind)
 	}
 }
 
-// ParseDSL parses a DSL query string into an expression tree.
-//
-// Syntax:
-//
-//	field=value      fuzzy match (ILIKE '%value%')
-//	field==value     exact match
-//	field!=value     exclude fuzzy
-//	port>8080        numeric comparison
-//	bare word        full-text fuzzy across all main text fields
-//
-// Operators: AND OR (case-insensitive), parentheses for grouping.
-// AND binds tighter than OR.
-func ParseDSL(s string) (*astNode, error) {
-	if strings.TrimSpace(s) == "" {
+func ParseDSL(dsl string) (*astNode, error) {
+	if strings.TrimSpace(dsl) == "" {
 		return nil, nil
 	}
-	if len(s) > maxDSLLength {
+	if len(dsl) > maxDSLLength {
 		return nil, fmt.Errorf("DSL query is too long (maximum %d bytes)", maxDSLLength)
 	}
-	tokens, err := tokenize(s)
+	tokens, err := tokenize(dsl)
 	if err != nil {
 		return nil, err
 	}
-	p := &dslParser{tokens: tokens}
-	node, err := p.parseOr()
+	parser := &dslParser{tokens: tokens}
+	node, err := parser.parseOr()
 	if err != nil {
 		return nil, err
 	}
-	if p.peek().kind != tkEOF {
-		return nil, fmt.Errorf("DSL syntax error: unexpected content '%s'", p.peek().kind)
+	if parser.peek().kind != tkEOF {
+		return nil, fmt.Errorf("DSL syntax error: unexpected content '%s'", parser.peek().kind)
 	}
 	return node, nil
 }
 
-// ── SQL builder ──────────────────────────────────────────────────────────────
-
-// fullTextCols are searched for bare-text tokens.
-var fullTextCols = []string{
-	"domain", "root_domain", "ip", "url", "page_title",
-	"icp", "service_name", "app_name", "app_description",
-}
-
 type whereBuilder struct {
-	args []any
-	base int // placeholders are numbered base+1, base+2, …; 0 = the usual $1, $2, …
+	params dbx.Params
+	next   int
 }
 
-func (b *whereBuilder) next(v any) string {
-	b.args = append(b.args, v)
-	return fmt.Sprintf("$%d", b.base+len(b.args))
+func newWhereBuilder() *whereBuilder {
+	return &whereBuilder{params: dbx.Params{}}
 }
 
-func (b *whereBuilder) build(node *astNode) (string, error) {
+func (builder *whereBuilder) bind(value any) string {
+	builder.next++
+	name := "dsl" + strconv.Itoa(builder.next)
+	builder.params[name] = value
+	return "{:" + name + "}"
+}
+
+func (builder *whereBuilder) build(node *astNode) (string, error) {
 	switch node.kind {
 	case "and":
 		parts := make([]string, 0, len(node.children))
 		for _, child := range node.children {
-			clause, err := b.build(child)
+			clause, err := builder.build(child)
 			if err != nil {
 				return "", err
 			}
@@ -296,7 +281,7 @@ func (b *whereBuilder) build(node *astNode) (string, error) {
 	case "or":
 		parts := make([]string, 0, len(node.children))
 		for _, child := range node.children {
-			clause, err := b.build(child)
+			clause, err := builder.build(child)
 			if err != nil {
 				return "", err
 			}
@@ -304,184 +289,154 @@ func (b *whereBuilder) build(node *astNode) (string, error) {
 		}
 		return strings.Join(parts, " OR "), nil
 	case "leaf":
-		return b.buildLeaf(*node.expr)
+		return builder.buildLeaf(*node.expr)
 	}
 	return "", fmt.Errorf("unknown node kind: %s", node.kind)
 }
 
-func (b *whereBuilder) buildLeaf(e Expr) (string, error) {
-	f := strings.ToLower(e.Field)
+func escapeLikePattern(value string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(value)
+}
 
-	// bare-text: OR across all text fields + arrays
-	if f == "" {
-		p := b.next("%" + e.Value + "%")
-		var parts []string
-		for _, col := range fullTextCols {
-			parts = append(parts, col+" ILIKE "+p)
+func (builder *whereBuilder) buildLeaf(expr Expr) (string, error) {
+	field := strings.ToLower(expr.Field)
+	if field == "" {
+		placeholder := builder.bind("%" + escapeLikePattern(expr.Value) + "%")
+		parts := make([]string, 0, len(fullTextCols)+2)
+		for _, column := range fullTextCols {
+			parts = append(parts, "LOWER("+column+`) LIKE LOWER(`+placeholder+`) ESCAPE '\'`)
 		}
 		parts = append(parts,
-			"EXISTS (SELECT 1 FROM unnest(technologies) t(v) WHERE v ILIKE "+p+")",
-			"EXISTS (SELECT 1 FROM unnest(bound_domains) t(v) WHERE v ILIKE "+p+")",
+			`EXISTS (SELECT 1 FROM json_each(technologies) AS entry WHERE LOWER(entry.value) LIKE LOWER(`+placeholder+`) ESCAPE '\')`,
+			`EXISTS (SELECT 1 FROM json_each(bound_domains) AS entry WHERE LOWER(entry.value) LIKE LOWER(`+placeholder+`) ESCAPE '\')`,
 		)
 		return "(" + strings.Join(parts, " OR ") + ")", nil
 	}
-
-	// task_id: $N = ANY(task_ids)
-	if f == "task_id" {
-		n, err := strconv.ParseInt(e.Value, 10, 64)
-		if err != nil {
-			return "", fmt.Errorf("task_id requires an integer value: %s", e.Value)
-		}
-		return b.next(n) + " = ANY(task_ids)", nil
+	if field == "task_id" {
+		return `EXISTS (SELECT 1 FROM json_each(task_ids) WHERE json_each.value = ` + builder.bind(expr.Value) + `)`, nil
 	}
-
-	// company_id: exact integer
-	if f == "company_id" {
-		n, err := strconv.ParseInt(e.Value, 10, 64)
-		if err != nil {
-			return "", fmt.Errorf("company_id requires an integer value: %s", e.Value)
-		}
-		return "company_id = " + b.next(n), nil
+	if field == "company_id" {
+		return "company_id = " + builder.bind(expr.Value), nil
 	}
-
-	// numeric fields
-	if col, ok := knownNumericFields[f]; ok {
-		n, err := strconv.Atoi(e.Value)
+	if column, ok := knownNumericFields[field]; ok {
+		number, err := strconv.Atoi(expr.Value)
 		if err != nil {
-			return "", fmt.Errorf("the field %s requires an integer value: %s", f, e.Value)
+			return "", fmt.Errorf("the field %s requires an integer value: %s", field, expr.Value)
 		}
-		op := e.Op
-		if op == "==" {
-			op = "="
+		operator := expr.Op
+		if operator == "==" {
+			operator = "="
 		}
-		if op != "=" && op != "!=" && op != ">" && op != ">=" && op != "<" && op != "<=" {
-			return "", fmt.Errorf("the field %s does not support the operator %s", f, e.Op)
+		if operator != "=" && operator != "!=" && operator != ">" && operator != ">=" && operator != "<" && operator != "<=" {
+			return "", fmt.Errorf("the field %s does not support the operator %s", field, expr.Op)
 		}
-		return fmt.Sprintf("%s %s %s", col, op, b.next(n)), nil
+		return fmt.Sprintf("%s %s %s", column, operator, builder.bind(number)), nil
 	}
-
-	// array fields
-	if col, ok := knownArrayFields[f]; ok {
-		switch e.Op {
+	if column, ok := knownArrayFields[field]; ok {
+		switch expr.Op {
 		case "==":
-			return b.next(e.Value) + " = ANY(" + col + ")", nil
+			return `EXISTS (SELECT 1 FROM json_each(` + column + `) WHERE json_each.value = ` + builder.bind(expr.Value) + `)`, nil
 		case "!=":
-			return "NOT (" + b.next(e.Value) + " = ANY(" + col + "))", nil
+			return `NOT EXISTS (SELECT 1 FROM json_each(` + column + `) WHERE json_each.value = ` + builder.bind(expr.Value) + `)`, nil
 		case "=":
-			p := b.next("%" + e.Value + "%")
-			return "EXISTS (SELECT 1 FROM unnest(" + col + ") t(v) WHERE v ILIKE " + p + ")", nil
+			placeholder := builder.bind("%" + escapeLikePattern(expr.Value) + "%")
+			return `EXISTS (SELECT 1 FROM json_each(` + column + `) AS entry WHERE LOWER(entry.value) LIKE LOWER(` + placeholder + `) ESCAPE '\')`, nil
 		default:
-			return "", fmt.Errorf("the array field %s does not support the operator %s", f, e.Op)
+			return "", fmt.Errorf("the array field %s does not support the operator %s", field, expr.Op)
 		}
 	}
-
-	// string fields
-	if col, ok := knownStringFields[f]; ok {
-		switch e.Op {
+	if column, ok := knownStringFields[field]; ok {
+		switch expr.Op {
 		case "=":
-			return col + " ILIKE " + b.next("%"+e.Value+"%"), nil
+			placeholder := builder.bind("%" + escapeLikePattern(expr.Value) + "%")
+			return "LOWER(" + column + `) LIKE LOWER(` + placeholder + `) ESCAPE '\'`, nil
 		case "==":
-			return col + " = " + b.next(e.Value), nil
+			return column + " = " + builder.bind(expr.Value), nil
 		case "!=":
-			return col + " NOT ILIKE " + b.next("%"+e.Value+"%"), nil
+			placeholder := builder.bind("%" + escapeLikePattern(expr.Value) + "%")
+			return "LOWER(" + column + `) NOT LIKE LOWER(` + placeholder + `) ESCAPE '\'`, nil
 		default:
-			return "", fmt.Errorf("the string field %s does not support the operator %s", f, e.Op)
+			return "", fmt.Errorf("the string field %s does not support the operator %s", field, expr.Op)
 		}
 	}
-
-	return "", fmt.Errorf("unknown field: %s", f)
+	return "", fmt.Errorf("unknown field: %s", field)
 }
 
-func buildDSLWhere(node *astNode) (string, []any, error) {
-	return buildDSLWhereBase(node, 0)
-}
-
-// buildDSLWhereBase is buildDSLWhere with a placeholder offset: emitted args are
-// numbered base+1 onward, leaving $1..$base free for the caller (e.g. a scope CTE
-// that reserves $1 for the task id).
-func buildDSLWhereBase(node *astNode, base int) (string, []any, error) {
+func buildDSLWhere(node *astNode) (string, dbx.Params, error) {
 	if node == nil {
-		return "1=1", nil, nil
+		return "1=1", dbx.Params{}, nil
 	}
-	b := &whereBuilder{base: base}
-	clause, err := b.build(node)
+	builder := newWhereBuilder()
+	clause, err := builder.build(node)
 	if err != nil {
 		return "", nil, err
 	}
-	return clause, b.args, nil
+	return clause, builder.params, nil
 }
 
-// ── helpers (shared with parser) ─────────────────────────────────────────────
-
-// tryParseFieldExpr tries to parse "field op value" at pos.
-func tryParseFieldExpr(s string, pos int) (Expr, int, bool) {
-	i := pos
-	if i >= len(s) || !isIdentStart(s[i]) {
-		return Expr{}, pos, false
+func tryParseFieldExpr(input string, position int) (Expr, int, bool) {
+	index := position
+	if index >= len(input) || !isIdentStart(input[index]) {
+		return Expr{}, position, false
 	}
-	for i < len(s) && isIdentChar(s[i]) {
-		i++
+	for index < len(input) && isIdentChar(input[index]) {
+		index++
 	}
-	field := strings.ToLower(s[pos:i])
+	field := strings.ToLower(input[position:index])
 	if !isKnownField(field) {
-		return Expr{}, pos, false
+		return Expr{}, position, false
 	}
-	if i >= len(s) {
-		return Expr{}, pos, false
+	if index >= len(input) {
+		return Expr{}, position, false
 	}
-	var op string
+	var operator string
 	switch {
-	case i+1 < len(s) && (s[i] == '=' || s[i] == '!' || s[i] == '>' || s[i] == '<') && s[i+1] == '=':
-		op = s[i : i+2]
-		i += 2
-	case s[i] == '>' || s[i] == '<' || s[i] == '=':
-		op = string(s[i])
-		i++
+	case index+1 < len(input) && (input[index] == '=' || input[index] == '!' || input[index] == '>' || input[index] == '<') && input[index+1] == '=':
+		operator = input[index : index+2]
+		index += 2
+	case input[index] == '>' || input[index] == '<' || input[index] == '=':
+		operator = string(input[index])
+		index++
 	default:
-		return Expr{}, pos, false
+		return Expr{}, position, false
 	}
-	value, end := readToken(s, i)
-	if end == i {
-		return Expr{}, pos, false
+	value, end := readToken(input, index)
+	if end == index {
+		return Expr{}, position, false
 	}
-	return Expr{Field: field, Op: op, Value: value}, end, true
+	return Expr{Field: field, Op: operator, Value: value}, end, true
 }
 
-// readToken reads a quoted or unquoted token starting at pos.
-func readToken(s string, pos int) (string, int) {
-	if pos >= len(s) {
-		return "", pos
+func readToken(input string, position int) (string, int) {
+	if position >= len(input) {
+		return "", position
 	}
-	if s[pos] == '"' {
-		i := pos + 1
-		for i < len(s) && s[i] != '"' {
-			i++
+	if input[position] == '"' {
+		index := position + 1
+		for index < len(input) && input[index] != '"' {
+			index++
 		}
-		val := s[pos+1 : i]
-		if i < len(s) {
-			i++
+		value := input[position+1 : index]
+		if index < len(input) {
+			index++
 		}
-		return val, i
+		return value, index
 	}
-	i := pos
-	for i < len(s) && !unicode.IsSpace(rune(s[i])) && s[i] != '(' && s[i] != ')' {
-		i++
+	index := position
+	for index < len(input) && !unicode.IsSpace(rune(input[index])) && input[index] != '(' && input[index] != ')' {
+		index++
 	}
-	return s[pos:i], i
+	return input[position:index], index
 }
 
-func isIdentStart(c byte) bool {
-	return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
-}
-func isIdentChar(c byte) bool {
-	return isIdentStart(c) || (c >= '0' && c <= '9')
+func isIdentStart(character byte) bool {
+	return character == '_' || (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z')
 }
 
-// ── QueryDSL ─────────────────────────────────────────────────────────────────
+func isIdentChar(character byte) bool {
+	return isIdentStart(character) || (character >= '0' && character <= '9')
+}
 
-// ValidateDSL parses and compiles a DSL expression without touching the
-// database. HTTP callers use it to distinguish client syntax errors from query
-// failures, which must remain server errors.
 func ValidateDSL(dsl string) error {
 	node, err := ParseDSL(dsl)
 	if err != nil {
@@ -491,36 +446,29 @@ func ValidateDSL(dsl string) error {
 	return err
 }
 
-// CountDSL returns the total number of assets matching a DSL expression (and optional
-// type), for server-side pagination — same WHERE as QueryDSL, without LIMIT/OFFSET.
-// taskID > 0 scopes the count to assets attached to that task.
-func (s *AssetStore) CountDSL(dsl, typ string, taskID int64) (int, error) {
+func (assets *AssetStore) CountDSL(dsl, typ, taskID string) (int, error) {
 	node, err := ParseDSL(dsl)
 	if err != nil {
 		return 0, err
 	}
-	where, args, err := buildDSLWhere(node)
+	where, params, err := buildDSLWhere(node)
 	if err != nil {
 		return 0, err
 	}
 	if typ != "" {
-		args = append(args, typ)
-		where += fmt.Sprintf(" AND type = $%d", len(args))
+		params["type"] = typ
+		where += " AND type = {:type}"
 	}
-	if taskID > 0 {
-		args = append(args, taskID)
-		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
+	if taskID != "" {
+		params["task"] = taskID
+		where += " AND EXISTS (SELECT 1 FROM json_each(task_ids) WHERE json_each.value = {:task})"
 	}
-	var n int
-	err = s.db.QueryRow("SELECT count(*) FROM assets WHERE "+where, args...).Scan(&n)
-	return n, err
+	var count int
+	err = assets.builder().NewQuery("SELECT COUNT(*) FROM assets WHERE " + where).Bind(params).Row(&count)
+	return count, err
 }
 
-// QueryDSL executes a DSL query string against the asset store.
-// typ is an optional asset type filter applied independently of the DSL expression.
-// taskID > 0 scopes results to assets attached to that task and hydrates each
-// row's per-task source metadata (as QueryByTask does).
-func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int) ([]*Asset, error) {
+func (assets *AssetStore) QueryDSL(dsl, typ, taskID string, limit, offset int) ([]*Asset, error) {
 	if limit <= 0 {
 		limit = 50
 	}
@@ -531,48 +479,39 @@ func (s *AssetStore) QueryDSL(dsl, typ string, taskID int64, limit, offset int) 
 	if err != nil {
 		return nil, err
 	}
-	where, args, err := buildDSLWhere(node)
+	where, params, err := buildDSLWhere(node)
 	if err != nil {
 		return nil, err
 	}
 	if typ != "" {
-		args = append(args, typ)
-		where += fmt.Sprintf(" AND type = $%d", len(args))
+		params["type"] = typ
+		where += " AND a.type = {:type}"
 	}
-	if taskID > 0 {
-		args = append(args, taskID)
-		where += fmt.Sprintf(" AND $%d = ANY(task_ids)", len(args))
+	if taskID != "" {
+		params["task"] = taskID
+		where += " AND EXISTS (SELECT 1 FROM json_each(a.task_ids) WHERE json_each.value = {:task})"
 	}
-	args = append(args, limit, offset)
-	q := assetSelectCols + " WHERE " + where +
-		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
-	rows, err := s.db.Query(q, args...)
+	params["limit"] = limit
+	params["offset"] = offset
+	query := assets.builder().NewQuery(
+		`SELECT ` + assetSelectColumns + ` FROM assets a WHERE ` + where +
+			` ORDER BY a.last_seen DESC, a.id DESC LIMIT {:limit} OFFSET {:offset}`,
+	).Bind(params)
+	found, err := queryAssets(query)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	assets, err := scanAssets(rows)
-	if err != nil {
-		return nil, err
-	}
-	if taskID > 0 {
-		if err := s.hydrateTaskAssetSources(taskID, assets); err != nil {
+	if taskID != "" {
+		if err := assets.hydrateTaskAssetSources(taskID, found); err != nil {
 			return nil, err
 		}
 	}
-	return assets, nil
+	return found, nil
 }
 
-// QueryDSLInScope is QueryDSL restricted to assets that BELONG to taskID's (and its
-// direct source tasks') declared scope — membership, not literal value: a
-// root_domain scope returns every subdomain / service / endpoint under it. This is
-// the agent-facing list_assets path, so an agent queries the task's relevant assets
-// instead of the whole shared database. taskID<=0 (non-task contexts: Auto / pentest / chat)
-// has no scope to honor and falls back to the plain global QueryDSL. Rows carry the
-// same per-task source metadata as QueryByTask.
-func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offset int) ([]*Asset, error) {
-	if taskID <= 0 {
-		return s.QueryDSL(dsl, typ, 0, limit, offset)
+func (assets *AssetStore) QueryDSLInScope(dsl, typ, taskID string, limit, offset int) ([]*Asset, error) {
+	if taskID == "" {
+		return assets.QueryDSL(dsl, typ, "", limit, offset)
 	}
 	if limit <= 0 {
 		limit = 50
@@ -584,68 +523,52 @@ func (s *AssetStore) QueryDSLInScope(dsl, typ string, taskID int64, limit, offse
 	if err != nil {
 		return nil, err
 	}
-	// $1 is reserved for taskID (scopeTargetCTE); DSL placeholders start at $2.
-	where, dslArgs, err := buildDSLWhereBase(node, 1)
+	where, params, err := buildDSLWhere(node)
 	if err != nil {
 		return nil, err
 	}
-	args := []any{taskID}
-	args = append(args, dslArgs...)
+	params["task"] = taskID
 	if typ != "" {
-		args = append(args, typ)
-		where += fmt.Sprintf(" AND type = $%d", len(args))
+		params["type"] = typ
+		where += " AND a.type = {:type}"
 	}
-	where += " AND id IN (SELECT id FROM target)"
-	args = append(args, limit, offset)
-	q := `WITH ` + scopeTargetCTE + ` ` + assetSelectCols + " WHERE " + where +
-		fmt.Sprintf(" ORDER BY last_seen DESC, id DESC LIMIT $%d OFFSET $%d", len(args)-1, len(args))
-	rows, err := s.db.Query(q, args...)
+	where += " AND a.id IN (SELECT id FROM target)"
+	params["limit"] = limit
+	params["offset"] = offset
+	query := assets.builder().NewQuery(
+		`WITH ` + scopeTargetCTE + ` SELECT ` + assetSelectColumns + ` FROM assets a WHERE ` + where +
+			` ORDER BY a.last_seen DESC, a.id DESC LIMIT {:limit} OFFSET {:offset}`,
+	).Bind(params)
+	found, err := queryAssets(query)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	assets, err := scanAssets(rows)
-	if err != nil {
+	if err := assets.hydrateTaskAssetSources(taskID, found); err != nil {
 		return nil, err
 	}
-	if err := s.hydrateTaskAssetSources(taskID, assets); err != nil {
-		return nil, err
-	}
-	return assets, nil
+	return found, nil
 }
 
-// GetByIDsInScope is GetByIDs restricted to ids that BELONG to taskID's (and its
-// direct source tasks') declared scope, so an agent cannot reach out-of-scope
-// assets by id. taskID<=0 (non-task contexts) falls back to the global GetByIDs.
-// Out-of-scope ids are silently dropped from the result (not an error).
-func (s *AssetStore) GetByIDsInScope(taskID int64, ids []int64) ([]*Asset, error) {
-	if taskID <= 0 {
-		return s.GetByIDs(ids)
+func (assets *AssetStore) GetByIDsInScope(taskID string, ids []string) ([]*Asset, error) {
+	if taskID == "" {
+		return assets.GetByIDs(ids)
 	}
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	args := make([]any, 0, len(ids)+1)
-	args = append(args, taskID) // $1 reserved for scopeTargetCTE
-	placeholders := make([]string, len(ids))
-	for i, id := range ids {
-		placeholders[i] = fmt.Sprintf("$%d", i+2)
-		args = append(args, id)
-	}
-	q := `WITH ` + scopeTargetCTE + ` ` + assetSelectCols +
-		" WHERE id IN (" + strings.Join(placeholders, ",") + ")" +
-		" AND id IN (SELECT id FROM target) ORDER BY last_seen DESC, id DESC"
-	rows, err := s.db.Query(q, args...)
+	encodedIDs, err := encodeJSON(ids)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	assets, err := scanAssets(rows)
+	query := assets.builder().NewQuery(
+		`WITH ` + scopeTargetCTE + ` SELECT ` + assetSelectColumns + ` FROM assets a WHERE a.id IN (SELECT value FROM json_each({:ids})) AND a.id IN (SELECT id FROM target) ORDER BY a.last_seen DESC, a.id DESC`,
+	).Bind(dbx.Params{"task": taskID, "ids": encodedIDs})
+	found, err := queryAssets(query)
 	if err != nil {
 		return nil, err
 	}
-	if err := s.hydrateTaskAssetSources(taskID, assets); err != nil {
+	if err := assets.hydrateTaskAssetSources(taskID, found); err != nil {
 		return nil, err
 	}
-	return assets, nil
+	return found, nil
 }

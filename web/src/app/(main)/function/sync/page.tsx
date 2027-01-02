@@ -124,7 +124,9 @@ function DataSourceCard({
     setBusy(true);
     try {
       const r = await api.ssDatasource({ url: url.trim(), api_key: apiKey.trim() });
-      toast.success(r.enabled ? "Saved and the data source is enabled" : "Saved (the conditions for enabling it are not met yet)");
+      toast.success(
+        r.enabled ? "Saved and the data source is enabled" : "Saved (the conditions for enabling it are not met yet)",
+      );
       setApiKey("");
       onChanged();
     } catch (e) {
@@ -149,7 +151,8 @@ function DataSourceCard({
         {!status?.exists ? (
           <div className="flex items-center justify-between gap-4">
             <p className="text-muted-foreground text-sm">
-              No ScopeSentry data source has been created yet. Creating one adds a placeholder MCP (with an empty address and key, not enabled).
+              No ScopeSentry data source has been created yet. Creating one adds a placeholder MCP (with an empty
+              address and key, not enabled).
             </p>
             <Button onClick={create} disabled={busy}>
               Create the data source
@@ -163,7 +166,9 @@ function DataSourceCard({
               </p>
             )}
             {status.configured && !status.enabled && (
-              <p className="text-amber-600 text-sm dark:text-amber-500">The data source is configured but not enabled; saving enables it automatically.</p>
+              <p className="text-amber-600 text-sm dark:text-amber-500">
+                The data source is configured but not enabled; saving enables it automatically.
+              </p>
             )}
             <div className="grid gap-3 md:grid-cols-2">
               <div className="space-y-1.5">

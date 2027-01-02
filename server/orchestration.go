@@ -88,22 +88,20 @@ func strParam(desc string) map[string]any {
 	return map[string]any{"type": "string", "description": desc}
 }
 
-// parseProfileID reads an LLM profile id from a tool arg that may arrive as a JSON
-// number (5) or a numeric string ("5"); returns 0 when absent/unparseable.
-func parseProfileID(raw json.RawMessage) int64 {
+// parseProfileID reads a record id from a tool arg; returns "" when absent.
+func parseProfileID(raw json.RawMessage) string {
 	if len(raw) == 0 {
-		return 0
+		return ""
 	}
-	var n int64
-	if json.Unmarshal(raw, &n) == nil {
-		return n
+	var id string
+	if json.Unmarshal(raw, &id) == nil {
+		return strings.TrimSpace(id)
 	}
-	var str string
-	if json.Unmarshal(raw, &str) == nil {
-		v, _ := strconv.ParseInt(strings.TrimSpace(str), 10, 64)
-		return v
+	var number int64
+	if json.Unmarshal(raw, &number) == nil && number > 0 {
+		return strconv.FormatInt(number, 10)
 	}
-	return 0
+	return ""
 }
 
 func objSchema(props map[string]any, required ...string) map[string]any {
@@ -181,7 +179,7 @@ func (s *Server) toolListTasks() actool.CoreTool {
 		func(context.Context, json.RawMessage) (actool.Result, error) {
 			lastAct, _ := s.m.PG().LastActivityAll()
 			// id -> name to resolve each task's pinned LLM profile.
-			profName := map[int64]string{}
+			profName := map[string]string{}
 			if profs, err := s.m.pg.ListProfiles(); err == nil {
 				for _, p := range profs {
 					profName[p.ID] = p.Name
@@ -210,7 +208,7 @@ func (s *Server) toolListTasks() actool.CoreTool {
 				} else if n, ok := profName[*llmState.ProfileID]; ok {
 					row["llm_profile"] = n
 				} else {
-					row["llm_profile"] = fmt.Sprintf("#%d(deleted)", *llmState.ProfileID)
+					row["llm_profile"] = fmt.Sprintf("#%s(deleted)", *llmState.ProfileID)
 				}
 				out = append(out, row)
 			}
@@ -277,24 +275,24 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			if len(a.SourceTaskIDs) > db.MaxTaskSourceCount {
 				return actool.Errorf(fmt.Sprintf("at most %d linked tasks may be selected", db.MaxTaskSourceCount)), nil
 			}
-			sourceIDs := make([]int64, 0, len(a.SourceTaskIDs))
-			seenSources := map[int64]bool{}
+			sourceIDs := make([]string, 0, len(a.SourceTaskIDs))
+			seenSources := map[string]bool{}
 			for _, raw := range a.SourceTaskIDs {
-				id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-				if err != nil || id <= 0 || seenSources[id] {
+				id := strings.TrimSpace(raw)
+				if id == "" || seenSources[id] {
 					return actool.Errorf("a linked task id is invalid or duplicated"), nil
 				}
-				if _, ok := s.m.Task(strconv.FormatInt(id, 10)); !ok {
-					return actool.Errorf(fmt.Sprintf("linked task #%d does not exist", id)), nil
+				if _, ok := s.m.Task(id); !ok {
+					return actool.Errorf(fmt.Sprintf("linked task #%s does not exist", id)), nil
 				}
 				seenSources[id] = true
 				sourceIDs = append(sourceIDs, id)
 			}
 			// LLM profile resolution: explicit id > inherit parent's pin > active(nil).
-			var pin *int64
-			if id := parseProfileID(a.LLMProfileID); id > 0 {
+			var pin *string
+			if id := parseProfileID(a.LLMProfileID); id != "" {
 				if _, ok := s.loadProfileConfig(id); !ok {
-					return actool.Errorf(fmt.Sprintf("LLM configuration #%d does not exist or has no API key set", id)), nil
+					return actool.Errorf(fmt.Sprintf("LLM configuration #%s does not exist or has no API key set", id)), nil
 				}
 				pin = &id
 			} else if a.ParentRef != "" {
@@ -302,9 +300,9 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 					pin = pt.LLMProfileID
 				}
 			}
-			var llmIDs []int64
+			var llmIDs []string
 			if pin != nil {
-				llmIDs = []int64{*pin}
+				llmIDs = []string{*pin}
 			}
 			t, err := s.m.CreateTaskWithOptions(a.Description, a.Goal, db.TaskCreateOptions{
 				SourceTaskIDs:        sourceIDs,
@@ -317,9 +315,7 @@ func (s *Server) toolSpawnTask() actool.CoreTool {
 			}
 			if a.ParentRef != "" {
 				t.ParentRef = a.ParentRef
-				if id, e := strconv.ParseInt(t.ID, 10, 64); e == nil {
-					_ = s.m.PG().SetParentRef(id, a.ParentRef)
-				}
+				_ = s.m.PG().SetParentRef(t.ID, a.ParentRef)
 			}
 			// The shared post-creation flow, reusing the same launchTask as HTTP task creation (server.go createTask):
 			// seed + visible background goal decomposition (round 0 / the LLM step / each goal) + engine.Run.
@@ -446,11 +442,11 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			_ = json.Unmarshal(in, &a)
 			nodeID := parseProfileID(a.FindingID) // reuse the "a number or a numeric string" parser
-			if nodeID <= 0 {
+			if nodeID == "" {
 				return actool.Errorf("finding_id is invalid"), nil
 			}
 			ri := agent.RunInfoFrom(ctx)
-			if ri.TaskID <= 0 {
+			if ri.TaskID == "" {
 				return actool.Errorf("update_finding_report requires task context; refusing to update a finding without the caller's task"), nil
 			}
 			pg, err := s.requirePG()
@@ -459,17 +455,17 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			findingID, err := pg.FindingIDByNodeID(nodeID)
 			if err != nil {
-				return actool.Errorf(fmt.Sprintf("no finding record was found for finding_id=%d (register it with report_finding first)", nodeID)), nil
+				return actool.Errorf(fmt.Sprintf("no finding record was found for finding_id=%s (register it with report_finding first)", nodeID)), nil
 			}
 			finding, err := pg.GetFinding(findingID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
 			if finding == nil {
-				return actool.Errorf(fmt.Sprintf("no finding record was found for finding_id=%d (register it with report_finding first)", nodeID)), nil
+				return actool.Errorf(fmt.Sprintf("no finding record was found for finding_id=%s (register it with report_finding first)", nodeID)), nil
 			}
 			if finding.TaskID == nil || *finding.TaskID != ri.TaskID {
-				return actool.Errorf(fmt.Sprintf("finding %d does not belong to the caller task; cross-task and inherited findings are read-only", nodeID)), nil
+				return actool.Errorf(fmt.Sprintf("finding %s does not belong to the caller task; cross-task and inherited findings are read-only", nodeID)), nil
 			}
 			update := db.FindingVerificationUpdate{}
 			hasVerificationUpdate := false
@@ -495,7 +491,7 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			if n == 0 {
-				return actool.Errorf(fmt.Sprintf("no finding record was found for finding_id=%d (register it with report_finding first)", nodeID)), nil
+				return actool.Errorf(fmt.Sprintf("no finding record was found for finding_id=%s (register it with report_finding first)", nodeID)), nil
 			}
 			if hasVerificationUpdate {
 				if _, err := pg.UpdateFindingVerification(ctx, findingID, update); err != nil {
@@ -504,10 +500,10 @@ func (s *Server) toolUpdateFindingReport() actool.CoreTool {
 			}
 			if current, err := pg.GetFinding(findingID); err == nil && current != nil {
 				if _, err := s.verifyFindingRecord(ctx, current); err != nil {
-					log.Printf("[findings] machine verification #%d failed: %v", findingID, err)
+					log.Printf("[findings] machine verification #%s failed: %v", findingID, err)
 				}
 			}
-			return actool.Text(fmt.Sprintf("finding %d report updated (%d chars)", nodeID, len(a.Report))), nil
+			return actool.Text(fmt.Sprintf("finding %s report updated (%d chars)", nodeID, len(a.Report))), nil
 		})
 }
 

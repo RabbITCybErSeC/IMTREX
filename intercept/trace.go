@@ -179,7 +179,7 @@ func auditFor(ctx context.Context, dec Decision, input []byte, status string) *d
 	return &a
 }
 
-func (i *Interceptor) bindResult(ctx context.Context, id int64, audit *db.InterceptAudit) {
+func (i *Interceptor) bindResult(ctx context.Context, id string, audit *db.InterceptAudit) {
 	t, _ := ctx.Value(traceKey{}).(*Trace)
 	if t == nil || audit.Correlation != "exact" || audit.ToolUseID == "" {
 		return

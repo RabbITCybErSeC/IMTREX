@@ -4,11 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 )
@@ -34,10 +34,10 @@ func TestFactProvenanceAntiEcho(t *testing.T) {
 		Tool:             "Bash",
 		Input:            `{"command":"curl -s http://target/status"}`,
 		Output:           "HTTP/1.1 200 OK\nServer: nginx/1.25.3\nX-Powered-By: PHP/8.2",
-		ResultActivityID: 501,
+		ResultActivityID: "a00000000000501",
 	}
 	result := VerifyEvidenceLines("HTTP/1.1 200 OK\nServer: nginx/1.25.3", []ToolCallRecord{realCall})
-	if !result.Verified || result.ToolResultID != "501" {
+	if !result.Verified || result.ToolResultID != "a00000000000501" {
 		t.Fatalf("real output should verify, got %+v", result)
 	}
 
@@ -138,7 +138,6 @@ func TestFactProvenanceEvidenceLineRules(t *testing.T) {
 
 func TestFactProvenanceRecordFactToolOutput(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 	task, err := d.CreateTask(fmt.Sprintf("fact provenance %d", time.Now().UnixNano()), "fixture", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -166,7 +165,7 @@ func TestFactProvenanceRecordFactToolOutput(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recordInput := fmt.Sprintf(`{"summary":"target runs nginx 1.25.3 and PHP 8.2","detail":"command: curl -s http://target/version","evidence":"Server: nginx/1.25.3\nX-Powered-By: PHP/8.2","confidence":"observed","source":"tool_output","intent_id":%d}`, intentID)
+	recordInput := fmt.Sprintf(`{"summary":"target runs nginx 1.25.3 and PHP 8.2","detail":"command: curl -s http://target/version","evidence":"Server: nginx/1.25.3\nX-Powered-By: PHP/8.2","confidence":"observed","source":"tool_output","intent_id":%q}`, intentID)
 	callResult, err := toolSet.recordFact().Call(context.Background(), json.RawMessage(recordInput), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +179,7 @@ func TestFactProvenanceRecordFactToolOutput(t *testing.T) {
 		t.Fatalf("load fact: %v %v", fact, err)
 	}
 	if fact.Source != string(FactSourceToolOutput) || fact.Origin != "worker-1" || !fact.Verified ||
-		fact.VerificationNote != "" || fact.ProvenanceToolResultID != strconv.FormatInt(resultActivityID, 10) {
+		fact.VerificationNote != "" || fact.ProvenanceToolResultID != resultActivityID {
 		t.Fatalf("unexpected fact provenance: %+v", fact)
 	}
 
@@ -188,7 +187,7 @@ func TestFactProvenanceRecordFactToolOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	proves, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%d,"evidence_id":%d,"reason":"observed and verified"}`, goalID, factID)), nil)
+	proves, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%q,"evidence_id":%q,"reason":"observed and verified"}`, goalID, factID)), nil)
 	if err != nil || proves.IsError {
 		t.Fatalf("prove_goal rejected verified observed fact: %v %s", err, proves.Flatten())
 	}
@@ -209,7 +208,7 @@ func TestFactProvenanceRecordFactToolOutput(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	echoInput := fmt.Sprintf(`{"summary":"fake server banner","detail":"echo command","evidence":"Server: fake-nginx-9.99","confidence":"observed","source":"tool_output","intent_id":%d}`, intentID)
+	echoInput := fmt.Sprintf(`{"summary":"fake server banner","detail":"echo command","evidence":"Server: fake-nginx-9.99","confidence":"observed","source":"tool_output","intent_id":%q}`, intentID)
 	echoResult, err := toolSet.recordFact().Call(context.Background(), json.RawMessage(echoInput), nil)
 	if err != nil || echoResult.IsError {
 		t.Fatalf("record_fact should store unverified echo fact: %v %s", err, echoResult.Flatten())
@@ -226,7 +225,7 @@ func TestFactProvenanceRecordFactToolOutput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rejected, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%d,"evidence_id":%d,"reason":"echoed"}`, secondGoal, echoFactID)), nil)
+	rejected, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%q,"evidence_id":%q,"reason":"echoed"}`, secondGoal, echoFactID)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +236,7 @@ func TestFactProvenanceRecordFactToolOutput(t *testing.T) {
 		t.Fatalf("rejected prove_goal must leave goal open: %+v", node)
 	}
 
-	badSource, err := toolSet.recordFact().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"summary":"bad source","source":"guess","intent_id":%d}`, intentID)), nil)
+	badSource, err := toolSet.recordFact().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"summary":"bad source","source":"guess","intent_id":%q}`, intentID)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +247,6 @@ func TestFactProvenanceRecordFactToolOutput(t *testing.T) {
 
 func TestProveGoalFactAndFindingRules(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 	task, err := d.CreateTask(fmt.Sprintf("prove goal %d", time.Now().UnixNano()), "fixture", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -275,7 +273,7 @@ func TestProveGoalFactAndFindingRules(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	recordFact := func(input string) (int64, string) {
+	recordFact := func(input string) (string, string) {
 		t.Helper()
 		callResult, err := toolSet.recordFact().Call(context.Background(), json.RawMessage(input), nil)
 		if err != nil {
@@ -288,12 +286,12 @@ func TestProveGoalFactAndFindingRules(t *testing.T) {
 		return factID, callResult.Flatten()
 	}
 
-	inferredID, _ := recordFact(fmt.Sprintf(`{"summary":"inferred flag","detail":"same output","evidence":"FLAG{observed_real_output_123}","confidence":"inferred","source":"tool_output","intent_id":%d}`, intentID))
+	inferredID, _ := recordFact(fmt.Sprintf(`{"summary":"inferred flag","detail":"same output","evidence":"FLAG{observed_real_output_123}","confidence":"inferred","source":"tool_output","intent_id":%q}`, intentID))
 	inferredGoal, err := store.AddGoal(map[string]any{"text": "goal one"}, "human")
 	if err != nil {
 		t.Fatal(err)
 	}
-	inferredResult, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%d,"evidence_id":%d,"reason":"inferred"}`, inferredGoal, inferredID)), nil)
+	inferredResult, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%q,"evidence_id":%q,"reason":"inferred"}`, inferredGoal, inferredID)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,12 +299,12 @@ func TestProveGoalFactAndFindingRules(t *testing.T) {
 		t.Fatalf("prove_goal must reject inferred fact: %s", inferredResult.Flatten())
 	}
 
-	unverifiedID, _ := recordFact(fmt.Sprintf(`{"summary":"hallucinated flag","detail":"made up","evidence":"FLAG{never_in_any_tool_output}","confidence":"observed","source":"tool_output","intent_id":%d}`, intentID))
+	unverifiedID, _ := recordFact(fmt.Sprintf(`{"summary":"hallucinated flag","detail":"made up","evidence":"FLAG{never_in_any_tool_output}","confidence":"observed","source":"tool_output","intent_id":%q}`, intentID))
 	unverifiedGoal, err := store.AddGoal(map[string]any{"text": "goal two"}, "human")
 	if err != nil {
 		t.Fatal(err)
 	}
-	unverifiedResult, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%d,"evidence_id":%d,"reason":"unverified"}`, unverifiedGoal, unverifiedID)), nil)
+	unverifiedResult, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%q,"evidence_id":%q,"reason":"unverified"}`, unverifiedGoal, unverifiedID)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +312,7 @@ func TestProveGoalFactAndFindingRules(t *testing.T) {
 		t.Fatalf("prove_goal must reject unverified fact: %s", unverifiedResult.Flatten())
 	}
 
-	verifiedID, _ := recordFact(fmt.Sprintf(`{"summary":"observed flag","detail":"command: curl -s http://target/flag","evidence":"FLAG{observed_real_output_123}","confidence":"observed","source":"tool_output","intent_id":%d}`, intentID))
+	verifiedID, _ := recordFact(fmt.Sprintf(`{"summary":"observed flag","detail":"command: curl -s http://target/flag","evidence":"FLAG{observed_real_output_123}","confidence":"observed","source":"tool_output","intent_id":%q}`, intentID))
 	tamperedFact, err := store.GetNode(verifiedID)
 	if err != nil || tamperedFact == nil {
 		t.Fatalf("load verified fact: %v %v", tamperedFact, err)
@@ -322,14 +320,14 @@ func TestProveGoalFactAndFindingRules(t *testing.T) {
 	if tamperedFact.ProvenanceToolResultID == "" {
 		t.Fatal("verified fact missing provenance_tool_result_id")
 	}
-	if _, err := d.Exec(`UPDATE activity SET detail='tampered output' WHERE exploration_id=$1 AND kind='tool_result' AND tool_use_id='call-proof'`, store.ID()); err != nil {
+	if _, err := d.NonconcurrentDB().NewQuery(`UPDATE activity SET detail='tampered output' WHERE exploration_id={:exp} AND kind='tool_result' AND tool_use_id='call-proof'`).Bind(dbx.Params{"exp": store.ID()}).Execute(); err != nil {
 		t.Fatal(err)
 	}
 	tamperedGoal, err := store.AddGoal(map[string]any{"text": "goal three"}, "human")
 	if err != nil {
 		t.Fatal(err)
 	}
-	tamperedResult, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%d,"evidence_id":%d,"reason":"tampered"}`, tamperedGoal, verifiedID)), nil)
+	tamperedResult, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%q,"evidence_id":%q,"reason":"tampered"}`, tamperedGoal, verifiedID)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -337,24 +335,24 @@ func TestProveGoalFactAndFindingRules(t *testing.T) {
 		t.Fatalf("prove_goal must re-verify tied tool_result: %s", tamperedResult.Flatten())
 	}
 
-	findingInput := fmt.Sprintf(`{"vulnclass":"CTF","severity":"high","summary":"confirmed finding","evidence":"FLAG{observed_real_output_123}","intent_id":%d}`, intentID)
+	findingInput := fmt.Sprintf(`{"vulnclass":"CTF","severity":"high","summary":"confirmed finding","evidence":"FLAG{observed_real_output_123}","intent_id":%q}`, intentID)
 	findingResult, err := toolSet.addFinding().Call(context.Background(), json.RawMessage(findingInput), nil)
 	if err != nil || findingResult.IsError {
 		t.Fatalf("report_finding failed: %v %s", err, findingResult.Flatten())
 	}
 	var findingRecorded struct {
-		FindingID int64 `json:"finding_id,string"`
-		NodeID    int64 `json:"finding_node_id,string"`
+		FindingID string `json:"finding_id"`
+		NodeID    string `json:"finding_node_id"`
 	}
 	lines := strings.SplitN(findingResult.Flatten(), "\n", 2)
-	if len(lines) != 2 || json.Unmarshal([]byte(lines[1]), &findingRecorded) != nil || findingRecorded.NodeID <= 0 {
+	if len(lines) != 2 || json.Unmarshal([]byte(lines[1]), &findingRecorded) != nil || findingRecorded.NodeID == "" {
 		t.Fatalf("decode finding result: %s", findingResult.Flatten())
 	}
 	findingGoal, err := store.AddGoal(map[string]any{"text": "goal four"}, "human")
 	if err != nil {
 		t.Fatal(err)
 	}
-	findingProve, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%d,"evidence_id":%d,"reason":"confirmed"}`, findingGoal, findingRecorded.NodeID)), nil)
+	findingProve, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%q,"evidence_id":%q,"reason":"confirmed"}`, findingGoal, findingRecorded.NodeID)), nil)
 	if err != nil || findingProve.IsError {
 		t.Fatalf("prove_goal should accept active finding: %v %s", err, findingProve.Flatten())
 	}
@@ -365,7 +363,7 @@ func TestProveGoalFactAndFindingRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	falsePositiveProve, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%d,"evidence_id":%d,"reason":"false positive"}`, falsePositiveGoal, findingRecorded.NodeID)), nil)
+	falsePositiveProve, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%q,"evidence_id":%q,"reason":"false positive"}`, falsePositiveGoal, findingRecorded.NodeID)), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -382,7 +380,7 @@ func TestProveGoalFactAndFindingRules(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		dispositionProve, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%d,"evidence_id":%d,"reason":"blocked"}`, dispositionGoal, manualFinding)), nil)
+		dispositionProve, err := toolSet.proveGoal().Call(context.Background(), json.RawMessage(fmt.Sprintf(`{"goal_id":%q,"evidence_id":%q,"reason":"blocked"}`, dispositionGoal, manualFinding)), nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -399,7 +397,6 @@ func TestGoalMetRefusesOpenGoals(t *testing.T) {
 	}
 
 	d := testDB(t)
-	defer d.Close()
 	task, err := d.CreateTask(fmt.Sprintf("goal met %d", time.Now().UnixNano()), "fixture", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -515,15 +512,15 @@ func TestToolSchemaPatternsAnchored(t *testing.T) {
 	}
 }
 
-func parseToolRecordID(t *testing.T, output string, prefix string) int64 {
+func parseToolRecordID(t *testing.T, output string, prefix string) string {
 	t.Helper()
 	line, _, _ := strings.Cut(strings.TrimSpace(output), "\n")
 	if !strings.HasPrefix(line, prefix) {
 		t.Fatalf("unexpected tool result %q, want prefix %q", output, prefix)
 	}
-	id, err := strconv.ParseInt(strings.TrimSpace(strings.TrimPrefix(line, prefix)), 10, 64)
-	if err != nil || id <= 0 {
-		t.Fatalf("parse record id from %q: %v", line, err)
+	id := strings.TrimSpace(strings.TrimPrefix(line, prefix))
+	if id == "" {
+		t.Fatalf("parse record id from %q: empty id", line)
 	}
 	return id
 }

@@ -149,6 +149,38 @@ func SkillDir() string {
 	return d
 }
 
+// PBDataDir returns the PocketBase data directory. IMTREX_PB_DATA_DIR takes
+// precedence; otherwise pb_data/ next to the executable. It is deliberately
+// outside ./data so workspace and runner APIs cannot reach it.
+func PBDataDir() string {
+	if dir := strings.TrimSpace(os.Getenv("IMTREX_PB_DATA_DIR")); dir != "" {
+		return dir
+	}
+	return filepath.Join(BaseDir(), "pb_data")
+}
+
+// PBAdminUIEnabled reports whether the opt-in PocketBase Admin UI listener is
+// enabled. It defaults to false.
+func PBAdminUIEnabled() bool {
+	enabled, err := strconv.ParseBool(strings.TrimSpace(os.Getenv("IMTREX_PB_ADMIN_UI")))
+	return err == nil && enabled
+}
+
+// PBAdminAddr returns the listen address for the opt-in PocketBase Admin UI.
+func PBAdminAddr() string {
+	if addr := strings.TrimSpace(os.Getenv("IMTREX_PB_ADMIN_ADDR")); addr != "" {
+		return addr
+	}
+	return "127.0.0.1:8090"
+}
+
+// PBAdminAllowNonLoopback reports whether a non-loopback Admin UI address is
+// explicitly allowed. It defaults to false so containerized exposure is opt-in.
+func PBAdminAllowNonLoopback() bool {
+	allowed, err := strconv.ParseBool(strings.TrimSpace(os.Getenv("IMTREX_PB_ADMIN_ALLOW_NON_LOOPBACK")))
+	return err == nil && allowed
+}
+
 // ArchiveS3 resolves the optional S3 archive backend configuration. A blank
 // Bucket keeps the default local-disk task archive storage.
 func ArchiveS3() ArchiveS3Config {

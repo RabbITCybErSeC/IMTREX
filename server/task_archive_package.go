@@ -13,7 +13,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	pgdb "github.com/RabbITCybErSeC/IMTREX/db"
@@ -33,14 +32,14 @@ type archiveFileMove struct {
 }
 
 type archiveStageJournal struct {
-	ArchiveID int64             `json:"archive_id"`
+	ArchiveID string            `json:"archive_id"`
 	TaskID    string            `json:"task_id"`
 	Moves     []archiveFileMove `json:"moves"`
 }
 
 type archiveRestoreJournal struct {
-	ArchiveID int64                 `json:"archive_id"`
-	TaskID    int64                 `json:"task_id"`
+	ArchiveID string                `json:"archive_id"`
+	TaskID    string                `json:"task_id"`
 	Moves     []restoredArchivePath `json:"moves"`
 }
 
@@ -86,8 +85,8 @@ func taskArchiveRoot(dataDir string) string {
 	return filepath.Join(dataDir, "archives", "tasks")
 }
 
-func taskArchivePath(dataDir string, archiveID int64, taskID string) string {
-	return filepath.Join(taskArchiveRoot(dataDir), fmt.Sprintf("task-%s-%d.tar.zst", taskID, archiveID))
+func taskArchivePath(dataDir string, archiveID string, taskID string) string {
+	return filepath.Join(taskArchiveRoot(dataDir), fmt.Sprintf("task-%s-%s.tar.zst", taskID, archiveID))
 }
 
 func archiveRelativePath(rel string) (string, error) {
@@ -135,10 +134,10 @@ func validateArchiveStageJournal(dataDir string, journal archiveStageJournal) er
 }
 
 func validateArchiveRestoreJournal(dataDir, extractedRoot string, journal archiveRestoreJournal) error {
-	if journal.TaskID <= 0 {
-		return fmt.Errorf("invalid restore task id %d", journal.TaskID)
+	if journal.TaskID == "" {
+		return fmt.Errorf("invalid restore task id %q", journal.TaskID)
 	}
-	taskRoot, err := filepath.Abs(filepath.Join(dataDir, "tasks", strconv.FormatInt(journal.TaskID, 10)))
+	taskRoot, err := filepath.Abs(filepath.Join(dataDir, "tasks", journal.TaskID))
 	if err != nil {
 		return err
 	}
@@ -180,8 +179,8 @@ func validateArchiveRestoreJournal(dataDir, extractedRoot string, journal archiv
 	return nil
 }
 
-func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explorationID int64) (*taskArchiveFileStage, error) {
-	root := filepath.Join(taskArchiveRoot(dataDir), ".staging", strconv.FormatInt(archiveID, 10))
+func stageTaskArchiveFiles(dataDir string, archiveID string, taskID string, explorationID string) (*taskArchiveFileStage, error) {
+	root := filepath.Join(taskArchiveRoot(dataDir), ".staging", archiveID)
 	stage := &taskArchiveFileStage{root: root, payload: filepath.Join(root, "payload")}
 	journalPath := filepath.Join(root, "journal.json")
 	if raw, err := os.ReadFile(journalPath); err == nil {
@@ -222,7 +221,7 @@ func stageTaskArchiveFiles(dataDir string, archiveID int64, taskID string, explo
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	prefix := fmt.Sprintf("exp%d-", explorationID)
+	prefix := fmt.Sprintf("exp%s-", explorationID)
 	for _, entry := range entries {
 		name := entry.Name()
 		if !strings.HasPrefix(name, prefix) || (!entry.IsDir() && !strings.HasSuffix(name, ".jsonl")) {
@@ -324,10 +323,9 @@ func (s *taskArchiveFileStage) commit() error {
 	return os.RemoveAll(s.root)
 }
 
-func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int64) (*taskArchiveRestoreFiles, error) {
+func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID string) (*taskArchiveRestoreFiles, error) {
 	stage := &taskArchiveRestoreFiles{extracted: extractedDir}
-	numericTaskID, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil || numericTaskID <= 0 {
+	if taskID == "" {
 		return nil, fmt.Errorf("invalid restore task id %q", taskID)
 	}
 	sources := []restoredArchivePath{}
@@ -355,7 +353,7 @@ func installTaskArchiveFiles(dataDir, extractedDir, taskID string, archiveID int
 		}
 	}
 	stage.moves = sources
-	journal := archiveRestoreJournal{ArchiveID: archiveID, TaskID: numericTaskID, Moves: sources}
+	journal := archiveRestoreJournal{ArchiveID: archiveID, TaskID: taskID, Moves: sources}
 	if err := validateArchiveRestoreJournal(dataDir, extractedDir, journal); err != nil {
 		return nil, err
 	}
@@ -456,7 +454,7 @@ func recoverTaskArchiveRestoreStages(dataDir string, pg *pgdb.DB) error {
 			continue
 		}
 		restored, err := pg.IsTaskArchiveRestored(journal.ArchiveID)
-		if errors.Is(err, pgdb.ErrTaskArchiveNotFound) && journal.TaskID > 0 {
+		if errors.Is(err, pgdb.ErrTaskArchiveNotFound) && journal.TaskID != "" {
 			task, taskErr := pg.GetTask(journal.TaskID)
 			if taskErr != nil {
 				errs = append(errs, taskErr)
@@ -572,8 +570,8 @@ func recoverTaskArchiveDeletePackages(dataDir string, pg *pgdb.DB) error {
 		if marker < 0 {
 			continue
 		}
-		archiveID, err := strconv.ParseInt(name[marker+len(".deleting-"):], 10, 64)
-		if err != nil || archiveID <= 0 {
+		archiveID := name[marker+len(".deleting-"):]
+		if archiveID == "" {
 			continue
 		}
 		staged := filepath.Join(root, name)
@@ -607,8 +605,8 @@ func recoverTaskArchiveDeletePackages(dataDir string, pg *pgdb.DB) error {
 	return errors.Join(errs...)
 }
 
-func stageTaskArchivePackageDelete(archivePath string, archiveID int64) (string, bool, error) {
-	staged := archivePath + fmt.Sprintf(".deleting-%d", archiveID)
+func stageTaskArchivePackageDelete(archivePath string, archiveID string) (string, bool, error) {
+	staged := archivePath + fmt.Sprintf(".deleting-%s", archiveID)
 	if _, err := os.Lstat(staged); err == nil {
 		if _, originalErr := os.Lstat(archivePath); originalErr == nil {
 			return staged, false, errors.New("both the original archive package file and its deletion staging file exist")

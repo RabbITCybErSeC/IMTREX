@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,31 +16,28 @@ import (
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/harness"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 	"github.com/RabbITCybErSeC/IMTREX/llmrec"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// isFKViolation reports whether err is a Postgres foreign-key violation (SQLSTATE
-// 23503) — e.g. an activity insert whose exploration_id has no parent row.
+// isFKViolation reports whether err is a SQLite foreign-key violation.
 func isFKViolation(err error) bool {
-	var pgErr *pgconn.PgError
-	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "foreign key constraint failed")
 }
 
 // dropReason classifies why an activity write was dropped, so the log can be
 // grouped/analysed by cause rather than by raw error text.
 func dropReason(err error) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		switch pgErr.Code {
-		case "23503":
-			return "fk_violation(23503, the parent exploration does not exist)"
-		case "23505":
-			return "unique_violation(23505)"
-		default:
-			return "pg_error(" + pgErr.Code + ")"
-		}
+	if err == nil {
+		return "write_error"
 	}
-	return "write_error"
+	message := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(message, "foreign key constraint failed"):
+		return "fk_violation(foreign key, the parent exploration does not exist)"
+	case strings.Contains(message, "unique constraint failed"):
+		return "unique_violation(unique constraint)"
+	default:
+		return "write_error"
+	}
 }
 
 // bumpDrop increments and returns the running count of dropped (unpersistable)
@@ -128,13 +124,13 @@ type Engine struct {
 	// one intent without pausing the whole task. The done channel closes only after
 	// runWorkerStep has stopped writing and committed its final state.
 	workMu sync.Mutex
-	work   map[int64]*workExecution
+	work   map[string]*workExecution
 
 	// steerBox queues planner course-corrections for a running work (keyed by intent
 	// id). The worker's PreToolUse hook drains it before its next tool call and hands
 	// the message to the model (blocking that call) so it re-plans — no kill needed.
 	steerMu  sync.Mutex
-	steerBox map[int64][]string
+	steerBox map[string][]string
 
 	plannerRound sync.Map // taskID -> int, planner round counter (for UI round separators)
 
@@ -339,11 +335,7 @@ func (e *Engine) pauseTaskClock(taskID string) {
 	if e.m == nil || e.m.PG() == nil {
 		return
 	}
-	id, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil || id <= 0 {
-		return
-	}
-	if err := e.m.PG().PauseTaskClock(id); err != nil {
+	if err := e.m.PG().PauseTaskClock(taskID); err != nil {
 		log.Printf("[deadline] task %s failed to persist pause clock: %v", taskID, err)
 	}
 }
@@ -354,11 +346,7 @@ func (e *Engine) resumeTaskClock(t *Task) {
 	if e.m == nil || e.m.PG() == nil || t == nil {
 		return
 	}
-	id, err := strconv.ParseInt(t.ID, 10, 64)
-	if err != nil || id <= 0 {
-		return
-	}
-	credit, deadline, err := e.m.PG().ResumeTaskClock(id)
+	credit, deadline, err := e.m.PG().ResumeTaskClock(t.ID)
 	if err != nil {
 		log.Printf("[deadline] task %s failed to credit paused time: %v", t.ID, err)
 		return
@@ -386,11 +374,7 @@ func (e *Engine) taskBudget(t *Task) (*agent.BudgetTracker, db.TaskBudgetSetting
 	if e.m == nil || e.m.PG() == nil || t == nil {
 		return nil, db.TaskBudgetSettings{}
 	}
-	id, err := strconv.ParseInt(t.ID, 10, 64)
-	if err != nil || id <= 0 {
-		return nil, db.TaskBudgetSettings{}
-	}
-	settings, err := e.m.PG().TaskBudgetSettings(id)
+	settings, err := e.m.PG().TaskBudgetSettings(t.ID)
 	if err != nil {
 		return nil, db.TaskBudgetSettings{}
 	}
@@ -504,12 +488,12 @@ func (e *Engine) touch(taskID string) { e.lastAct.Store(taskID, time.Now().Unix(
 func NewEngine(m *Manager) *Engine {
 	return &Engine{m: m, debounce: 800 * time.Millisecond, bc: NewBroadcaster(),
 		execCancel: map[string]context.CancelCauseFunc{}, execCtx: map[string]context.Context{},
-		work: map[int64]*workExecution{}, steerBox: map[int64][]string{},
+		work: map[string]*workExecution{}, steerBox: map[string][]string{},
 		runtimes: map[string]*taskRuntime{}}
 }
 
 // registerWork records the cancel for the work currently running intentID.
-func (e *Engine) registerWork(intentID int64, cancel context.CancelCauseFunc) {
+func (e *Engine) registerWork(intentID string, cancel context.CancelCauseFunc) {
 	e.workMu.Lock()
 	e.work[intentID] = &workExecution{cancel: cancel, done: make(chan error, 1)}
 	e.workMu.Unlock()
@@ -518,7 +502,7 @@ func (e *Engine) registerWork(intentID int64, cancel context.CancelCauseFunc) {
 // detachWork removes the live control handle once Execute has returned. complete
 // must be called after the final intent state write so a waiting cancel handler can
 // safely delete the worker's blackboard output without racing a late write.
-func (e *Engine) detachWork(intentID int64) (action string, complete func(error)) {
+func (e *Engine) detachWork(intentID string) (action string, complete func(error)) {
 	e.workMu.Lock()
 	run := e.work[intentID]
 	if run != nil {
@@ -539,7 +523,7 @@ func (e *Engine) detachWork(intentID int64) (action string, complete func(error)
 // ControlWork requests a user-visible pause or cancellation and waits until the
 // worker has fully stopped writing. Cancellation cleanup is performed by the API
 // handler after this returns; pause state is committed by runWorkerStep itself.
-func (e *Engine) ControlWork(ctx context.Context, intentID int64, action string) error {
+func (e *Engine) ControlWork(ctx context.Context, intentID string, action string) error {
 	if action != "pause" && action != "cancel" {
 		return fmt.Errorf("unsupported work action %q", action)
 	}
@@ -550,11 +534,11 @@ func (e *Engine) ControlWork(ctx context.Context, intentID int64, action string)
 	run := e.work[intentID]
 	if run == nil {
 		e.workMu.Unlock()
-		return fmt.Errorf("%w: intent %d has no running work (it may have finished or never been claimed)", errWorkControlConflict, intentID)
+		return fmt.Errorf("%w: intent %s has no running work (it may have finished or never been claimed)", errWorkControlConflict, intentID)
 	}
 	if run.action != "" {
 		e.workMu.Unlock()
-		return fmt.Errorf("%w: intent %d is currently performing the %s operation", errWorkControlConflict, intentID, run.action)
+		return fmt.Errorf("%w: intent %s is currently performing the %s operation", errWorkControlConflict, intentID, run.action)
 	}
 	run.action = action
 	done := run.done
@@ -572,10 +556,10 @@ func (e *Engine) ControlWork(ctx context.Context, intentID int64, action string)
 		return err
 	case <-ctx.Done():
 		e.releaseWorkControl(intentID, run, action)
-		return fmt.Errorf("waiting for intent %d to finish %s: %w", intentID, action, ctx.Err())
+		return fmt.Errorf("waiting for intent %s to finish %s: %w", intentID, action, ctx.Err())
 	case <-timer.C:
 		e.releaseWorkControl(intentID, run, action)
-		return fmt.Errorf("waiting for intent %d to finish %s: %w", intentID, action, context.DeadlineExceeded)
+		return fmt.Errorf("waiting for intent %s to finish %s: %w", intentID, action, context.DeadlineExceeded)
 	}
 }
 
@@ -583,7 +567,7 @@ func (e *Engine) ControlWork(ctx context.Context, intentID int64, action string)
 // cancelled. The work context stays cancelled; runWorkerStep recognizes the
 // named cancellation cause and settles the intent into the recoverable paused
 // state even if the HTTP caller has gone away.
-func (e *Engine) releaseWorkControl(intentID int64, run *workExecution, action string) {
+func (e *Engine) releaseWorkControl(intentID string, run *workExecution, action string) {
 	e.workMu.Lock()
 	if current := e.work[intentID]; current == run && current.action == action {
 		current.action = ""
@@ -591,22 +575,22 @@ func (e *Engine) releaseWorkControl(intentID int64, run *workExecution, action s
 	e.workMu.Unlock()
 }
 
-func transitionIntentState(store *db.ExplorationStore, intentID int64, expected, state string) error {
+func transitionIntentState(store *db.ExplorationStore, intentID string, expected, state string) error {
 	changed, err := store.CompareAndSetIntentState(intentID, expected, state)
 	if err != nil {
 		return err
 	}
 	if !changed {
-		return fmt.Errorf("%w: intent %d is no longer in the %s state", db.ErrIntentStateConflict, intentID, expected)
+		return fmt.Errorf("%w: intent %s is no longer in the %s state", db.ErrIntentStateConflict, intentID, expected)
 	}
 	return nil
 }
 
-func transitionIntentStateFenced(store *db.ExplorationStore, intentID int64, expected, state, leaseOwner string) error {
+func transitionIntentStateFenced(store *db.ExplorationStore, intentID string, expected, state, leaseOwner string) error {
 	return transitionIntentStateFencedWithReason(store, intentID, expected, state, leaseOwner, "")
 }
 
-func transitionIntentStateFencedWithReason(store *db.ExplorationStore, intentID int64, expected, state, leaseOwner, blockedReason string) error {
+func transitionIntentStateFencedWithReason(store *db.ExplorationStore, intentID string, expected, state, leaseOwner, blockedReason string) error {
 	if leaseOwner == "" {
 		if err := transitionIntentState(store, intentID, expected, state); err != nil {
 			return err
@@ -621,7 +605,7 @@ func transitionIntentStateFencedWithReason(store *db.ExplorationStore, intentID 
 		return err
 	}
 	if !changed {
-		return fmt.Errorf("%w: intent %d is no longer %s under lease %s", db.ErrIntentStateConflict, intentID, expected, leaseOwner)
+		return fmt.Errorf("%w: intent %s is no longer %s under lease %s", db.ErrIntentStateConflict, intentID, expected, leaseOwner)
 	}
 	return nil
 }
@@ -629,7 +613,7 @@ func transitionIntentStateFencedWithReason(store *db.ExplorationStore, intentID 
 // startIntentLeaseHeartbeat extends the intent's claim lease every 15s while this
 // worker run is live. Once the run context is cancelled or the fenced token is
 // lost it stops; the returned function waits for the goroutine to exit.
-func (e *Engine) startIntentLeaseHeartbeat(ctx context.Context, t *Task, intentID int64, leaseOwner string) func() {
+func (e *Engine) startIntentLeaseHeartbeat(ctx context.Context, t *Task, intentID string, leaseOwner string) func() {
 	if t == nil || leaseOwner == "" {
 		return func() {}
 	}
@@ -646,11 +630,11 @@ func (e *Engine) startIntentLeaseHeartbeat(ctx context.Context, t *Task, intentI
 			case <-ticker.C:
 				ok, err := t.Store.HeartbeatIntentLease(intentID, leaseOwner)
 				if err != nil {
-					log.Printf("[lease] intent #%d heartbeat failed: %v", intentID, err)
+					log.Printf("[lease] intent #%s heartbeat failed: %v", intentID, err)
 					continue
 				}
 				if !ok {
-					log.Printf("[lease] intent #%d lease lost by owner %s", intentID, leaseOwner)
+					log.Printf("[lease] intent #%s lease lost by owner %s", intentID, leaseOwner)
 					return
 				}
 			}
@@ -665,7 +649,7 @@ func (e *Engine) startIntentLeaseHeartbeat(ctx context.Context, t *Task, intentI
 // SteerWork queues a mid-run course-correction for the work running intentID (the
 // planner's steer_work tool). The worker delivers it before its next tool call and
 // re-plans — no kill. Errors if no work is currently running that intent.
-func (e *Engine) SteerWork(intentID int64, msg string) error {
+func (e *Engine) SteerWork(intentID string, msg string) error {
 	if strings.TrimSpace(msg) == "" {
 		return fmt.Errorf("the correction message must not be empty")
 	}
@@ -673,7 +657,7 @@ func (e *Engine) SteerWork(intentID int64, msg string) error {
 	running := e.work[intentID] != nil
 	e.workMu.Unlock()
 	if !running {
-		return fmt.Errorf("intent %d has no running work (it may have finished or never been claimed)", intentID)
+		return fmt.Errorf("intent %s has no running work (it may have finished or never been claimed)", intentID)
 	}
 	e.steerMu.Lock()
 	e.steerBox[intentID] = append(e.steerBox[intentID], msg)
@@ -682,7 +666,7 @@ func (e *Engine) SteerWork(intentID int64, msg string) error {
 }
 
 // drainSteer pops the oldest queued steering message for intentID (FIFO), if any.
-func (e *Engine) drainSteer(intentID int64) (string, bool) {
+func (e *Engine) drainSteer(intentID string) (string, bool) {
 	e.steerMu.Lock()
 	defer e.steerMu.Unlock()
 	q := e.steerBox[intentID]
@@ -813,12 +797,12 @@ func (h steerHooks) Stop(ctx context.Context, messages []llm.Message) (bool, []s
 
 // KillWork cancels the in-flight work running intentID (planner's kill_work tool).
 // The work's agent-core session honors ctx cancellation and aborts promptly.
-func (e *Engine) KillWork(intentID int64) error {
+func (e *Engine) KillWork(intentID string) error {
 	e.workMu.Lock()
 	run := e.work[intentID]
 	e.workMu.Unlock()
 	if run == nil {
-		return fmt.Errorf("intent %d has no running work (it may have finished or never been claimed)", intentID)
+		return fmt.Errorf("intent %s has no running work (it may have finished or never been claimed)", intentID)
 	}
 	run.cancel(agent.AbortKilledByPlanner)
 	return nil
@@ -843,13 +827,7 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 		// On the FK-parent failure (23503) probe the live DB so the log records WHY the
 		// exploration is unreachable (row gone / wrong expID) instead of just that it is.
 		if isFKViolation(err) {
-			storeID := t.Store.ID()
-			if exists, refs, maxID, dErr := e.m.pg.ExplorationDiag(storeID); dErr != nil {
-				diag = fmt.Sprintf(" | FK diagnostic query failed (store.expID=%d task.ExpID=%d): %v", storeID, t.ExpID, dErr)
-			} else {
-				diag = fmt.Sprintf(" | FK diagnostic: store.expID=%d task.ExpID=%d exploration exists=%v tasks referencing it=%d MAX(exploration.id)=%d",
-					storeID, t.ExpID, exists, refs, maxID)
-			}
+			diag = fmt.Sprintf(" | FK diagnostic: store.exploration_id=%s task.exploration_id=%s", t.Store.ID(), t.ExpID)
 		}
 		log.Printf("[activity] task %s dropped an activity record (the %dth for this task) worker=%s kind=%s tool=%s tuid=%s reason=%s summary=%q: %v%s",
 			t.ID, n, r.Worker, r.Kind, r.Tool, r.ToolUseID, dropReason(err), preview(r.Summary, 80), err, diag)
@@ -870,8 +848,8 @@ func (e *Engine) emitActivity(t *Task, r db.Activity) db.Activity {
 // occasionally fail; a couple of quick retries recover most. Crucially, every
 // failure is now LOGGED (it used to be swallowed by an `if err == nil`), so the
 // underlying DB error is finally visible for diagnosis.
-func (e *Engine) appendActivity(t *Task, r db.Activity) (int64, error) {
-	var id int64
+func (e *Engine) appendActivity(t *Task, r db.Activity) (string, error) {
+	var id string
 	var err error
 	for attempt := 1; attempt <= 3; attempt++ {
 		if id, err = t.Store.AppendActivity(r); err == nil {
@@ -881,11 +859,11 @@ func (e *Engine) appendActivity(t *Task, r db.Activity) (int64, error) {
 			}
 			return id, nil
 		}
-		log.Printf("[activity] task %s write failed (attempt %d/3, worker=%s kind=%s tool=%s expID=%d): %v",
+		log.Printf("[activity] task %s write failed (attempt %d/3, worker=%s kind=%s tool=%s expID=%s): %v",
 			t.ID, attempt, r.Worker, r.Kind, r.Tool, t.Store.ID(), err)
 		time.Sleep(time.Duration(attempt) * 25 * time.Millisecond)
 	}
-	return 0, err
+	return "", err
 }
 
 // SetReadiness wires the global "an LLM provider is configured" predicate (read by
@@ -1078,9 +1056,8 @@ func (e *Engine) plannerLoop(ctx context.Context, t *Task) {
 		// what fired this round (worker done / finding; may be several — debounce
 		// coalesces a burst; empty for time/heartbeat wakes).
 		triggers := t.drainTriggers()
-		taskIDInt, _ := strconv.ParseInt(t.ID, 10, 64)
 		e.BeginLLMCall(t.ID)
-		met, reason, err := planner.Plan(ectx, taskIDInt, e.m.assets, t.Store, t.Goal, triggers, emit)
+		met, reason, err := planner.Plan(ectx, t.ID, e.m.assets, t.Store, t.Goal, triggers, emit)
 		e.EndLLMCall(t.ID)
 		switch {
 		case err != nil && ectx.Err() == nil:
@@ -1175,7 +1152,7 @@ func (e *Engine) runWorkerStep(ctx context.Context, t *Task, name string, worker
 	if intent == nil || lease == nil {
 		return false
 	}
-	log.Printf("[worker %s] task %s claimed intent #%d", name, t.ID, intent.ID)
+	log.Printf("[worker %s] task %s claimed intent #%s", name, t.ID, intent.ID)
 	return e.runIntent(ctx, t, name, worker, intent, "", "", lease.Owner)
 }
 
@@ -1200,7 +1177,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	ectx = withTaskRunMode(ectx, settings)
 	if ectx.Err() != nil || e.IsDeleting(t.ID) {
 		if err := transitionIntentStateFenced(t.Store, intent.ID, "running", "open", leaseOwner); err != nil {
-			log.Printf("[worker %s] task %s failed to roll intent #%d back after claiming it: %v", name, t.ID, intent.ID, err)
+			log.Printf("[worker %s] task %s failed to roll intent #%s back after claiming it: %v", name, t.ID, intent.ID, err)
 		}
 		return true
 	}
@@ -1217,7 +1194,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		a.NodeID, a.Worker = &nid, name
 		emit(a)
 	}
-	label := fmt.Sprintf("%s · #%d", name, iid)
+	label := fmt.Sprintf("%s · #%s", name, iid)
 	workCtx = intercept.WithTaskContext(workCtx, t.ID, label, taskEmit)
 	stops := llmrec.NewStopTracker()
 	workCtx = llmrec.WithStopTracker(workCtx, stops)
@@ -1231,15 +1208,14 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		label:  label,
 		stops:  stops,
 	}
-	wTaskID, _ := strconv.ParseInt(t.ID, 10, 64)
 	e.BeginLLMCall(t.ID)
 	var reason harness.TerminalReason
 	var wrote agent.WriteCounts
 	var err error
 	if hasChatMessage {
-		reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+		reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, t.ID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
 	} else {
-		reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+		reason, wrote, err = worker.Execute(workCtx, name, t.ID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
 	}
 	e.EndLLMCall(t.ID)
 	// A model_error ending -> rerun a few extra times (after a backoff). Only while the intent still belongs to this work and the task
@@ -1249,16 +1225,16 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	for attempt := 1; attempt <= maxRetries &&
 		retryableWorkerModelError(reason, err) && !stops.Refused() &&
 		workCtx.Err() == nil && ectx.Err() == nil && !e.IsPaused(t.ID) && !e.isSettling(t.ID); attempt++ {
-		log.Printf("[worker %s] task %s intent #%d ended in model_error, retrying in %v (%d/%d)",
+		log.Printf("[worker %s] task %s intent #%s ended in model_error, retrying in %v (%d/%d)",
 			name, t.ID, intent.ID, retryBackoff, attempt, maxRetries)
 		if sleepCtx(workCtx, retryBackoff) {
 			break // cancelled during the backoff (terminated/paused) -> leave it to the branch below
 		}
 		e.BeginLLMCall(t.ID)
 		if hasChatMessage {
-			reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
+			reason, wrote, err = worker.ExecuteWithMessage(workCtx, name, t.ID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding, requestID, message)
 		} else {
-			reason, wrote, err = worker.Execute(workCtx, name, wTaskID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
+			reason, wrote, err = worker.Execute(workCtx, name, t.ID, e.m.assets, t.Store, intent, hooks, emit, e.m.enrich, t.NotifyFinding)
 		}
 		e.EndLLMCall(t.ID)
 	}
@@ -1286,10 +1262,10 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	if action == "pause" {
 		controlErr = transitionIntentStateFenced(t.Store, intent.ID, "running", "paused", leaseOwner)
 		if controlErr != nil {
-			log.Printf("[worker %s] task %s failed to persist the paused state of intent #%d: %v", name, t.ID, intent.ID, controlErr)
+			log.Printf("[worker %s] task %s failed to persist the paused state of intent #%s: %v", name, t.ID, intent.ID, controlErr)
 			return true
 		}
-		log.Printf("[worker %s] task %s intent #%d paused", name, t.ID, intent.ID)
+		log.Printf("[worker %s] task %s intent #%s paused", name, t.ID, intent.ID)
 		e.touch(t.ID)
 		return true
 	}
@@ -1299,10 +1275,10 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		// a later cancel can finish cleanup instead of leaving a phantom running row.
 		controlErr = transitionIntentStateFenced(t.Store, intent.ID, "running", "paused", leaseOwner)
 		if controlErr != nil {
-			log.Printf("[worker %s] task %s failed to persist the cancellation barrier of intent #%d: %v", name, t.ID, intent.ID, controlErr)
+			log.Printf("[worker %s] task %s failed to persist the cancellation barrier of intent #%s: %v", name, t.ID, intent.ID, controlErr)
 			return true
 		}
-		log.Printf("[worker %s] task %s intent #%d stopped, waiting for the cancellation cleanup", name, t.ID, intent.ID)
+		log.Printf("[worker %s] task %s intent #%s stopped, waiting for the cancellation cleanup", name, t.ID, intent.ID)
 		e.touch(t.ID)
 		return true
 	}
@@ -1311,23 +1287,23 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// conversation from its transcript instead of restarting from scratch.
 	if ectx.Err() != nil && taskExecutionPaused(context.Cause(ectx)) {
 		if err := transitionIntentStateFenced(t.Store, intent.ID, "running", "open", leaseOwner); err != nil {
-			log.Printf("[worker %s] task %s failed to roll intent #%d back on a task pause: %v", name, t.ID, intent.ID, err)
+			log.Printf("[worker %s] task %s failed to roll intent #%s back on a task pause: %v", name, t.ID, intent.ID, err)
 		}
 		return true
 	}
 	// Shutdown cancellation leaves the in-flight claim running so it reopens only
 	// when its lease expires/restarts; it must not be misclassified as done/blocked.
 	if ectx.Err() != nil && errors.Is(context.Cause(ectx), agent.AbortShutdown) {
-		log.Printf("[worker %s] task %s cancelled by shutdown; leaving intent #%d's claim to expire", name, t.ID, intent.ID)
+		log.Printf("[worker %s] task %s cancelled by shutdown; leaving intent #%s's claim to expire", name, t.ID, intent.ID)
 		return true
 	}
 	// The task timeout wrap-up's hard backstop cancel (not a pause, not a kill) cancelled this run -> classify it exhausted (wrapped up),
 	// not blocked. By then the worker has usually written its results back during the settlement phase.
 	if ectx.Err() != nil && e.isSettling(t.ID) {
 		if err := transitionIntentStateFenced(t.Store, intent.ID, "running", "exhausted", leaseOwner); err != nil {
-			log.Printf("[worker %s] task %s failed to persist the timeout wrap-up state of intent #%d: %v", name, t.ID, intent.ID, err)
+			log.Printf("[worker %s] task %s failed to persist the timeout wrap-up state of intent #%s: %v", name, t.ID, intent.ID, err)
 		}
-		log.Printf("[worker %s] task %s intent #%d ended by the task timeout wrap-up (exhausted), wrote back %s", name, t.ID, intent.ID, wrote)
+		log.Printf("[worker %s] task %s intent #%s ended by the task timeout wrap-up (exhausted), wrote back %s", name, t.ID, intent.ID, wrote)
 		e.touch(t.ID)
 		return true
 	}
@@ -1335,24 +1311,24 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 	// so mark it stopped (not blocked) and do not pollute a completed task's intent states.
 	if ectx.Err() != nil && isTerminalStatus(e.m.TaskStatus(t.ID)) {
 		if err := transitionIntentStateFenced(t.Store, intent.ID, "running", "stopped", leaseOwner); err != nil {
-			log.Printf("[worker %s] task %s failed to persist the terminal stop of intent #%d: %v", name, t.ID, intent.ID, err)
+			log.Printf("[worker %s] task %s failed to persist the terminal stop of intent #%s: %v", name, t.ID, intent.ID, err)
 		}
-		log.Printf("[worker %s] task %s intent #%d cancelled because the task is complete (stopped)", name, t.ID, intent.ID)
+		log.Printf("[worker %s] task %s intent #%s cancelled because the task is complete (stopped)", name, t.ID, intent.ID)
 		e.touch(t.ID)
 		return true
 	}
 	// killed by the planner: mark stopped (don't write back results, don't auto-reclaim).
 	if killed {
 		if err := transitionIntentStateFenced(t.Store, intent.ID, "running", "stopped", leaseOwner); err != nil {
-			log.Printf("[worker %s] task %s failed to persist the planner stop of intent #%d: %v", name, t.ID, intent.ID, err)
+			log.Printf("[worker %s] task %s failed to persist the planner stop of intent #%s: %v", name, t.ID, intent.ID, err)
 		}
-		log.Printf("[worker %s] task %s intent #%d terminated (stopped)", name, t.ID, intent.ID)
+		log.Printf("[worker %s] task %s intent #%s terminated (stopped)", name, t.ID, intent.ID)
 		e.touch(t.ID)
 		t.Notify()
 		return true
 	}
 	if err != nil {
-		log.Printf("[worker %s] intent %d: %v", name, intent.ID, err)
+		log.Printf("[worker %s] intent %s: %v", name, intent.ID, err)
 	}
 	// Terminal classification: hitting the step limit is not completion. max_turns -> exhausted (so the planner knows this direction
 	// was tried but never really finished and needs a different angle, rather than treating it as covered and skipping it forever); an error -> blocked; normal -> done.
@@ -1362,13 +1338,13 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		state = "blocked"
 	case stops.Refused():
 		state = "blocked"
-		log.Printf("[worker %s] intent %d blocked: provider refused the turn (stop_reason=%q)", name, intent.ID, stops.StopReason())
+		log.Printf("[worker %s] intent %s blocked: provider refused the turn (stop_reason=%q)", name, intent.ID, stops.StopReason())
 	case reason == harness.ReasonMaxTurns:
 		state = "exhausted"
-		log.Printf("[worker %s] intent %d hit the step limit (exhausted), wrote back %s this run", name, intent.ID, wrote)
+		log.Printf("[worker %s] intent %s hit the step limit (exhausted), wrote back %s this run", name, intent.ID, wrote)
 	case reason == harness.ReasonTimeout:
 		state = "exhausted"
-		log.Printf("[worker %s] intent %d run timed out (exhausted), wrote back %s after the wrap-up", name, intent.ID, wrote)
+		log.Printf("[worker %s] intent %s run timed out (exhausted), wrote back %s after the wrap-up", name, intent.ID, wrote)
 	}
 	blockedReason := ""
 	if state == "blocked" && stops.Refused() {
@@ -1377,9 +1353,9 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 		blockedReason = db.IntentBlockedLLMQuota
 	}
 	if stateErr := transitionIntentStateFencedWithReason(t.Store, intent.ID, "running", state, leaseOwner, blockedReason); stateErr != nil {
-		log.Printf("[worker %s] task %s failed to persist the terminal state of intent #%d as %s: %v", name, t.ID, intent.ID, state, stateErr)
+		log.Printf("[worker %s] task %s failed to persist the terminal state of intent #%s as %s: %v", name, t.ID, intent.ID, state, stateErr)
 	}
-	log.Printf("[worker %s] task %s intent #%d finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
+	log.Printf("[worker %s] task %s intent #%s finished: %s (wrote back %s)", name, t.ID, intent.ID, state, wrote)
 	e.touch(t.ID)
 	t.NotifyDone(intent.ID) // results changed the graph -> wake the planner (with the just-finished intent id)
 	return true
@@ -1397,7 +1373,7 @@ func (e *Engine) runIntent(ctx context.Context, t *Task, name string, worker *ag
 // server root, never the HTTP request, so a disconnect cannot strand the run while
 // task pause/delete/shutdown still stops it). Returns an error if the run could not
 // be started; the intent is left untouched in that case.
-func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID int64, requestID, message, agentMessage string) error {
+func (e *Engine) runDetachedIntent(ctx context.Context, t *Task, intentID string, requestID, message, agentMessage string) error {
 	if !e.beginTaskOperation(t.ID) {
 		return fmt.Errorf("task is being deleted")
 	}

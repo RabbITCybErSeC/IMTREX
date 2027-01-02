@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -35,12 +34,12 @@ type conversationListItem struct {
 const maxConversationDeleteBatch = 100
 
 type conversationDeleteItem struct {
-	ID    int64  `json:"id"`
+	ID    string `json:"id"`
 	OK    bool   `json:"ok"`
 	Error string `json:"error,omitempty"`
 }
 
-func (s *Server) cancelConversation(id int64) {
+func (s *Server) cancelConversation(id string) {
 	busyKey := s.convBusyKey(id)
 	s.chatMu.Lock()
 	cancel := s.chatCancel[busyKey]
@@ -50,7 +49,7 @@ func (s *Server) cancelConversation(id int64) {
 	}
 }
 
-func (s *Server) convBusyKey(id int64) string { return "conv-" + strconv.FormatInt(id, 10) }
+func (s *Server) convBusyKey(id string) string { return "conv-" + id }
 
 // runConversation runs ONE agent turn on a conversation in a background goroutine
 // (each conversation is independent → parallel). Steps stream to
@@ -77,7 +76,7 @@ func (s *Server) runConversationSync(c *db.Conversation, msg, busyKey string) {
 
 // Register cancellation before returning 202, so an immediate stop/delete cannot
 // miss a background goroutine which has not started yet.
-func (s *Server) conversationRunContext(id int64, busyKey string) (context.Context, context.CancelCauseFunc) {
+func (s *Server) conversationRunContext(id string, busyKey string) (context.Context, context.CancelCauseFunc) {
 	// Per-run cancellable context so a manual stop (pgStopConversation) can abort
 	// just this session. Registered under chatMu so the stop handler can find it.
 	ctx, cancel := context.WithCancelCause(intercept.WithConvID(s.ctx, id))
@@ -104,9 +103,9 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 		if err != nil {
 			// The sealing defer below needs r.ID, which we do not have here. Seal by
 			// conversation instead, otherwise the row stays 'pending' forever.
-			log.Printf("[conv %d] load retest: %v", c.ID, err)
+			log.Printf("[conv %s] load retest: %v", c.ID, err)
 			if err := s.m.pg.FailPendingRetestForConversation(c.ID, "failed to read the retest state, please start it again"); err != nil {
-				log.Printf("[conv %d] seal retest: %v", c.ID, err)
+				log.Printf("[conv %s] seal retest: %v", c.ID, err)
 			}
 			return
 		}
@@ -149,7 +148,7 @@ func (s *Server) runConversationTurn(ctx context.Context, cancel context.CancelC
 	sessionID := s.convBusyKey(c.ID) // "conv-<id>" transcript session
 	emit := func(rec db.Activity) {
 		if _, err := pg.AppendConvActivity(c.ID, rec); err != nil {
-			log.Printf("[conv %d] append activity failed: %v", c.ID, err)
+			log.Printf("[conv %s] append activity failed: %v", c.ID, err)
 		}
 	}
 	// On a manual stop ctx is cancelled; Chat already emits a clean "stopped manually"
@@ -201,7 +200,7 @@ func (s *Server) readTriggerBehavior(agentKey string) triggerBehavior {
 // agent's policy decides concurrency + merge: serial → run one at a time (optionally
 // merging by task / all / none); parallel → run each fire in its own concurrent
 // conversation up to trigger_max_parallel. Distinct agents always run concurrently.
-func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID int64, mergeable bool, taskDesc, taskGoal string) {
+func (s *Server) StartTriggeredRun(agentKey, title, message string, taskID string, mergeable bool, taskDesc, taskGoal string) {
 	if s.m.pg == nil || s.chatAgentRef() == nil {
 		return
 	}
@@ -272,7 +271,7 @@ func (s *Server) nextTriggerRun(agentKey string, cfg triggerBehavior) triggeredR
 	}
 	// by_task: head + same-task mergeable fires.
 	head := q[0]
-	if !head.mergeable || head.taskID == 0 {
+	if !head.mergeable || head.taskID == "" {
 		s.triggerQ[agentKey] = q[1:]
 		return head
 	}
@@ -294,16 +293,16 @@ func (s *Server) nextTriggerRun(agentKey string, cfg triggerBehavior) triggeredR
 // times N fires was the dominant bloat). Returns "" for interval/none triggers
 // (taskID==0, no task context). desc/goal are truncated to keep even a single copy
 // bounded.
-func taskContextHeader(taskID int64, desc, goal string) string {
+func taskContextHeader(taskID string, desc, goal string) string {
 	if desc == "" && goal == "" {
 		// No task context to show (interval/none fire, or a merged run that already
 		// embedded its per-task headers and cleared these fields).
 		return ""
 	}
 	if goal != "" {
-		return fmt.Sprintf("[task #%d %s (goal: %s)]", taskID, trunc(desc, 200), trunc(goal, 500))
+		return fmt.Sprintf("[task #%s %s (goal: %s)]", taskID, trunc(desc, 200), trunc(goal, 500))
 	}
-	return fmt.Sprintf("[task #%d %s]", taskID, trunc(desc, 200))
+	return fmt.Sprintf("[task #%s %s]", taskID, trunc(desc, 200))
 }
 
 // finalTriggerMessage renders the message actually sent to the agent for a single
@@ -327,7 +326,7 @@ func mergeTriggeredRuns(items []triggeredRun) triggeredRun {
 	}
 	first := items[0]
 	var b strings.Builder
-	fmt.Fprintf(&b, "[This session merged %d trigger events of task #%d; handle them together]\n", len(items), first.taskID)
+	fmt.Fprintf(&b, "[This session merged %d trigger events of task #%s; handle them together]\n", len(items), first.taskID)
 	if h := taskContextHeader(first.taskID, first.taskDesc, first.taskGoal); h != "" {
 		fmt.Fprintf(&b, "%s\n", h) // same task → task context appears once
 	}
@@ -336,7 +335,7 @@ func mergeTriggeredRuns(items []triggeredRun) triggeredRun {
 	}
 	return triggeredRun{
 		agentKey:  first.agentKey,
-		title:     fmt.Sprintf("merged triggers - task#%d - %d", first.taskID, len(items)),
+		title:     fmt.Sprintf("merged triggers - task#%s - %d", first.taskID, len(items)),
 		message:   b.String(),
 		taskID:    first.taskID,
 		mergeable: true,
@@ -355,8 +354,8 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 		return items[0]
 	}
 	first := items[0]
-	order := []int64{}
-	groups := map[int64][]triggeredRun{}
+	order := []string{}
+	groups := map[string][]triggeredRun{}
 	for _, it := range items {
 		if _, seen := groups[it.taskID]; !seen {
 			order = append(order, it.taskID)
@@ -373,7 +372,7 @@ func mergeAllRuns(items []triggeredRun) triggeredRun {
 		}
 		for _, it := range g {
 			seq++
-			fmt.Fprintf(&b, "\n-- trigger %d (task#%d) --\n%s\n", seq, tid, it.message)
+			fmt.Fprintf(&b, "\n-- trigger %d (task#%s) --\n%s\n", seq, tid, it.message)
 		}
 	}
 	return triggeredRun{

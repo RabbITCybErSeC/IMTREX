@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -33,7 +34,7 @@ func TestRewriteRuleValidationLimitsAndSensitivePreservation(t *testing.T) {
 	tooMany := make([]RewriteRule, 0, MaxRewriteRules+1)
 	for index := 0; index <= MaxRewriteRules; index++ {
 		tooMany = append(tooMany, RewriteRule{
-			ID: int64(index + 1), Name: "rule", Priority: index, Phase: RewritePhaseRequest,
+			ID: fmt.Sprintf("r%03d", index+1), Name: "rule", Priority: index, Phase: RewritePhaseRequest,
 			Matchers: []Matcher{{Type: "host", Value: "example.com"}},
 			Actions:  []Action{{Type: "set_header", Header: "X-Rule", Value: "1"}},
 		})
@@ -94,7 +95,7 @@ func ruleWithHost(rule RewriteRule, host string) RewriteRule {
 func TestRewriteApplyRequestAndResponsePreservesEncodedPathAndForceQuery(t *testing.T) {
 	rules := []RewriteRule{
 		{
-			ID: 1, Name: "request rewrite", Enabled: true, Priority: 10, Phase: RewritePhaseRequest,
+			ID: "r1", Name: "request rewrite", Enabled: true, Priority: 10, Phase: RewritePhaseRequest,
 			Matchers: []Matcher{{Type: "host", Value: "example.com"}, {Type: "path", Value: "/api/a%2Fb"}},
 			Actions: []Action{
 				{Type: "set_header", Header: "X-Added", Value: "yes"},
@@ -102,12 +103,12 @@ func TestRewriteApplyRequestAndResponsePreservesEncodedPathAndForceQuery(t *test
 			},
 		},
 		{
-			ID: 2, Name: "force query rewrite", Enabled: true, Priority: 5, Phase: RewritePhaseRequest,
+			ID: "r2", Name: "force query rewrite", Enabled: true, Priority: 5, Phase: RewritePhaseRequest,
 			Matchers: []Matcher{{Type: "host", Value: "example.com"}, {Type: "path", Value: "/forced"}},
 			Actions:  []Action{{Type: "remove_query", Name: "only"}},
 		},
 		{
-			ID: 3, Name: "response rewrite", Enabled: true, Priority: 1, Phase: RewritePhaseResponse,
+			ID: "r3", Name: "response rewrite", Enabled: true, Priority: 1, Phase: RewritePhaseResponse,
 			Matchers: []Matcher{{Type: "status", Value: "200"}},
 			Actions: []Action{
 				{Type: "set_header", Header: "X-Resp", Value: "rewritten"},
@@ -130,7 +131,7 @@ func TestRewriteApplyRequestAndResponsePreservesEncodedPathAndForceQuery(t *test
 	header := http.Header{}
 	body := []byte("old-body")
 	applied, sensitive, bodyChanged := set.ApplyRequest(http.MethodGet, targetURL, header, &body)
-	if len(applied) != 1 || applied[0] != 1 || len(sensitive) != 0 || bodyChanged {
+	if len(applied) != 1 || applied[0] != "r1" || len(sensitive) != 0 || bodyChanged {
 		t.Fatalf("ApplyRequest applied=%v sensitive=%v bodyChanged=%v", applied, sensitive, bodyChanged)
 	}
 	if targetURL.EscapedPath() != "/api/a%2Fb" {
@@ -148,7 +149,7 @@ func TestRewriteApplyRequestAndResponsePreservesEncodedPathAndForceQuery(t *test
 	forcedHeader := http.Header{}
 	forcedBody := []byte{}
 	applied, _, _ = set.ApplyRequest(http.MethodGet, forced, forcedHeader, &forcedBody)
-	if len(applied) != 1 || applied[0] != 2 {
+	if len(applied) != 1 || applied[0] != "r2" {
 		t.Fatalf("forced query applied=%v", applied)
 	}
 	if !forced.ForceQuery || forced.RawQuery != "" || forced.EscapedPath() != "/forced" {
@@ -161,7 +162,7 @@ func TestRewriteApplyRequestAndResponsePreservesEncodedPathAndForceQuery(t *test
 	responseHeader := http.Header{}
 	responseBody := []byte("old-body")
 	applied, _, bodyChanged = set.ApplyResponse(http.MethodGet, targetURL, http.StatusOK, responseHeader, &responseBody)
-	if len(applied) != 1 || applied[0] != 3 || !bodyChanged {
+	if len(applied) != 1 || applied[0] != "r3" || !bodyChanged {
 		t.Fatalf("ApplyResponse applied=%v bodyChanged=%v", applied, bodyChanged)
 	}
 	if responseHeader.Get("X-Resp") != "rewritten" || string(responseBody) != "new-body" {
@@ -207,7 +208,7 @@ func TestRewriteLiveProxyAuditAndReplayNonceSkip(t *testing.T) {
 	})
 	if err := store.SetRewriteRules([]RewriteRule{
 		{
-			ID: 11, Name: "request rewrite", Enabled: true, Priority: 20, Phase: RewritePhaseRequest,
+			ID: "r11", Name: "request rewrite", Enabled: true, Priority: 20, Phase: RewritePhaseRequest,
 			Matchers: []Matcher{{Type: "host", Value: "127.0.0.1"}},
 			Actions: []Action{
 				{Type: "set_header", Header: "X-Added", Value: "yes"},
@@ -216,7 +217,7 @@ func TestRewriteLiveProxyAuditAndReplayNonceSkip(t *testing.T) {
 			},
 		},
 		{
-			ID: 12, Name: "response rewrite", Enabled: true, Priority: 10, Phase: RewritePhaseResponse,
+			ID: "r12", Name: "response rewrite", Enabled: true, Priority: 10, Phase: RewritePhaseResponse,
 			Matchers: []Matcher{{Type: "status", Value: "200"}},
 			Actions: []Action{
 				{Type: "set_header", Header: "X-Resp-Rewritten", Value: "yes"},
@@ -271,7 +272,7 @@ func TestRewriteLiveProxyAuditAndReplayNonceSkip(t *testing.T) {
 	}
 	exchangeID := rows[0].ID
 	ruleIDs, err := store.RewriteRuleIDsForExchange(exchangeID)
-	if err != nil || len(ruleIDs) != 2 || ruleIDs[0] != 11 || ruleIDs[1] != 12 {
+	if err != nil || len(ruleIDs) != 2 || ruleIDs[0] != "r11" || ruleIDs[1] != "r12" {
 		t.Fatalf("exchange rewrite ids=%v err=%v", ruleIDs, err)
 	}
 	rewrittenRows, rewrittenTotal, err := store.PageWithRewrite(PageQuery{RespMin: -1, RespMax: -1}, "rewritten", 0, 10)
@@ -311,7 +312,7 @@ func TestRewriteLiveProxyAuditAndReplayNonceSkip(t *testing.T) {
 		}
 		getResultText = result.Flatten()
 	}
-	if !strings.Contains(getResultText, "REWRITTEN: rule_ids=11,12") {
+	if !strings.Contains(getResultText, "REWRITTEN: rule_ids=r11,r12") {
 		t.Fatalf("traffic_get missing REWRITTEN line: %s", getResultText)
 	}
 
@@ -373,7 +374,7 @@ func TestRewriteSkipsLargeResponsesAndWebSocketsAndCapsSnapshots(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	if err := store.SetRewriteRules([]RewriteRule{{
-		ID: 21, Name: "response", Enabled: true, Phase: RewritePhaseResponse,
+		ID: "r21", Name: "response", Enabled: true, Phase: RewritePhaseResponse,
 		Matchers: []Matcher{{Type: "status", Value: "200"}},
 		Actions:  []Action{{Type: "set_header", Header: "X-Rewritten", Value: "yes"}},
 	}}); err != nil {
@@ -449,7 +450,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, exchangeID, 10, host, "GET", "/", "https://"+hos
 		t.Fatal(err)
 	}
 	if _, err := store.DB().Exec(`INSERT INTO exchange_rewrites(exchange_id,rule_id) VALUES(?,?),(?,?)`,
-		exchangeID, 7, exchangeID, 3); err != nil {
+		exchangeID, "r07", exchangeID, "r03"); err != nil {
 		t.Fatal(err)
 	}
 	archiveDir := filepath.Join(t.TempDir(), "traffic")
@@ -469,7 +470,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, exchangeID, 10, host, "GET", "/", "https://"+hos
 		t.Fatalf("archive snapshot=%+v", snapshot)
 	}
 	exported := snapshot.Exchanges[0]
-	if !exported.Rewritten || len(exported.RewriteRuleIDs) != 2 || exported.RewriteRuleIDs[0] != 3 || exported.RewriteRuleIDs[1] != 7 {
+	if !exported.Rewritten || len(exported.RewriteRuleIDs) != 2 || exported.RewriteRuleIDs[0] != "r03" || exported.RewriteRuleIDs[1] != "r07" {
 		t.Fatalf("exported rewrite metadata=%+v", exported)
 	}
 
@@ -483,7 +484,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,?)`, exchangeID, 10, host, "GET", "/", "https://"+hos
 		t.Fatalf("ImportArchive imported=%d err=%v", imported, err)
 	}
 	ruleIDs, err := importedStore.RewriteRuleIDsForExchange(exchangeID)
-	if err != nil || len(ruleIDs) != 2 || ruleIDs[0] != 3 || ruleIDs[1] != 7 {
+	if err != nil || len(ruleIDs) != 2 || ruleIDs[0] != "r03" || ruleIDs[1] != "r07" {
 		t.Fatalf("imported rewrite ids=%v err=%v", ruleIDs, err)
 	}
 	rows, total, err := importedStore.PageWithRewrite(PageQuery{RespMin: -1, RespMax: -1}, "rewritten", 0, 10)

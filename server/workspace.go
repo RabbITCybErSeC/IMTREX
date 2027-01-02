@@ -21,7 +21,7 @@ const (
 )
 
 var protectedWorkspaceRoots = []string{
-	"_ca", "_index", "_blobs", "_delete_staging", "archives", "keys",
+	"_ca", "_index", "_blobs", "_delete_staging", "archives", "keys", "pb_data",
 }
 
 func isProtectedWorkspacePath(clean string) bool {

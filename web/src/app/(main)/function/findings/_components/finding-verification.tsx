@@ -3,13 +3,7 @@
 import type { Finding } from "@/lib/types";
 import { cn } from "@/lib/utils";
 
-export const VERIFICATION_STATUSES = [
-  "verified",
-  "unverified",
-  "blocked",
-  "not_assessed",
-  "false_positive",
-] as const;
+export const VERIFICATION_STATUSES = ["verified", "unverified", "blocked", "not_assessed", "false_positive"] as const;
 
 export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
 
@@ -80,9 +74,9 @@ export function VerificationBadge({
   const normalized = status && VERIFICATION_STATUSES.includes(status as VerificationStatus) ? status : "unverified";
   return (
     <span
-      title={note || verificationStatusLabel(normalized, poeLevel)}
+      title={note ? note : verificationStatusLabel(normalized, poeLevel)}
       className={cn(
-        "inline-flex items-center rounded-md border px-2 py-0.5 text-xs font-medium whitespace-nowrap",
+        "inline-flex items-center whitespace-nowrap rounded-md border px-2 py-0.5 font-medium text-xs",
         VERIFICATION_CLASSES[normalized],
         className,
       )}

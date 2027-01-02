@@ -1,152 +1,102 @@
 package db
 
 import (
+	"database/sql"
+	"errors"
+	"fmt"
 	"sort"
-	"strconv"
+	"strings"
 	"time"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
-// LLMUsage is one lightweight LLM-call metering row — the always-on usage ledger,
-// distinct from llm_records (which stores full request/response bodies and is a
-// gated debug feature). One row per completion call, written on both success and
-// error, so token accounting is complete even for interrupted/failed runs. Carries
-// only the dimensions needed to slice token spend (model / profile / task / agent),
-// never any prompt or response content.
-type LLMUsage struct {
-	TaskID        string `json:"task_id"`        // task registry id (matches llm_records.task_id)
-	ExplorationID int64  `json:"exploration_id"` // exploration id parsed from the session (0 = unknown/non-task)
-	Worker        string `json:"worker"`         // agent lane: worker / planner / mainagent / goals
-	Model         string `json:"model"`
-	ProfileName   string `json:"profile_name"`
-	LatencyMs     int    `json:"latency_ms"`
-	InputTokens   int    `json:"input_tokens"`
-	OutputTokens  int    `json:"output_tokens"`
-	CacheRead     int    `json:"cache_read"`
-	CacheWrite    int    `json:"cache_write"`
-	Status        string `json:"status"` // ok | error
-}
-
-const llmUsageSchema = `
-CREATE TABLE IF NOT EXISTS llm_usage (
-    id             BIGSERIAL PRIMARY KEY,
-    ts             TIMESTAMPTZ NOT NULL DEFAULT now(),
-    task_id        TEXT,
-    exploration_id BIGINT,
-    worker         TEXT,
-    model          TEXT,
-    profile_name   TEXT,
-    latency_ms     INTEGER,
-    input_tokens   INTEGER NOT NULL DEFAULT 0,
-    output_tokens  INTEGER NOT NULL DEFAULT 0,
-    cache_read     INTEGER NOT NULL DEFAULT 0,
-    cache_write    INTEGER NOT NULL DEFAULT 0,
-    status         TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_llm_usage_task  ON llm_usage(task_id);
-CREATE INDEX IF NOT EXISTS idx_llm_usage_model ON llm_usage(task_id, model);
-CREATE INDEX IF NOT EXISTS idx_llm_usage_exp   ON llm_usage(exploration_id);
-`
-
-// EnsureLLMUsageTable creates the llm_usage metering table if it does not exist.
-func (d *DB) EnsureLLMUsageTable() error {
-	tx, err := d.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback() //nolint:errcheck
-	if err := coordinateWithSchemaMigration(tx); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(llmUsageSchema); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-// InsertLLMUsage appends one metering row. Best-effort: callers log and continue on
-// error (a lost metering row must never break the LLM call).
-func (d *DB) InsertLLMUsage(u *LLMUsage) error {
-	var expID any
-	if u.ExplorationID > 0 {
-		expID = u.ExplorationID
-	}
-	_, err := d.Exec(`
-INSERT INTO llm_usage(task_id, exploration_id, worker, model, profile_name, latency_ms, input_tokens, output_tokens, cache_read, cache_write, status)
-VALUES (NULLIF($1,''),$2,NULLIF($3,''),NULLIF($4,''),NULLIF($5,''),$6,$7,$8,$9,$10,$11)`,
-		u.TaskID, expID, u.Worker, u.Model, u.ProfileName,
-		u.LatencyMs, u.InputTokens, u.OutputTokens, u.CacheRead, u.CacheWrite, u.Status)
+func (store *Store) EnsureLLMUsageTable() error {
+	_, err := store.FindCollectionByNameOrId("llm_usage")
 	return err
 }
 
-// TokenByModel aggregates a task's LLM token usage grouped by model, most-used
-// first, from the always-on llm_usage ledger. taskID is the task registry id.
-// Accurate even with per-agent model bindings, pool rotation/failover, and
-// interrupted runs, since every call (success or error) is metered.
-func (d *DB) TokenByModel(taskID string) ([]ModelTokenStat, error) {
-	rows, err := d.Query(`
-SELECT COALESCE(NULLIF(model,''),'(unknown)') AS model, COUNT(*) AS calls,
-       COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
-       COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0)
+func (store *Store) EnsureLLMRecordsTable() error {
+	_, err := store.FindCollectionByNameOrId("llm_records")
+	return err
+}
+
+func (store *Store) InsertLLMUsage(usage *LLMUsage) error {
+	if usage == nil {
+		return nil
+	}
+	return store.withTransaction("insert llm usage", func(txApp core.App) error {
+		_, err := createRecord(txApp, "llm_usage", map[string]any{
+			"ts":             pbNow(),
+			"task_id":        usage.TaskID,
+			"exploration_id": usage.ExplorationID,
+			"worker":         usage.Worker,
+			"model":          usage.Model,
+			"profile_name":   usage.ProfileName,
+			"latency_ms":     usage.LatencyMs,
+			"input_tokens":   usage.InputTokens,
+			"output_tokens":  usage.OutputTokens,
+			"cache_read":     usage.CacheRead,
+			"cache_write":    usage.CacheWrite,
+			"status":         usage.Status,
+		})
+		return err
+	})
+}
+
+func (store *Store) TokenByModel(taskID string) ([]ModelTokenStat, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT COALESCE(NULLIF(model, ''), '(unknown)') AS model, COUNT(*) AS calls,
+       COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+       COALESCE(SUM(cache_read), 0), COALESCE(SUM(cache_write), 0)
 FROM llm_usage
-WHERE COALESCE(task_id,'') = $1
+WHERE COALESCE(task_id, '') = {:task}
 GROUP BY model
-ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC, model`, taskID)
+ORDER BY COALESCE(SUM(input_tokens), 0) + COALESCE(SUM(output_tokens), 0) DESC, model`).Bind(dbx.Params{"task": taskID}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := []ModelTokenStat{}
 	for rows.Next() {
-		var m ModelTokenStat
-		if err := rows.Scan(&m.Model, &m.Calls, &m.InputTokens, &m.OutputTokens,
-			&m.CacheReadTokens, &m.CacheWriteTokens); err != nil {
+		var stat ModelTokenStat
+		if err := rows.Scan(&stat.Model, &stat.Calls, &stat.InputTokens, &stat.OutputTokens, &stat.CacheReadTokens, &stat.CacheWriteTokens); err != nil {
 			return nil, err
 		}
-		out = append(out, m)
+		out = append(out, stat)
 	}
 	return out, rows.Err()
 }
 
-// ProfileUsage aggregates the whole ledger's token spend for one LLM profile
-// (global, all tasks). Powers the dashboard's per-profile token card (new source).
-type ProfileUsage struct {
-	ProfileName      string `json:"profile_name"`
-	Calls            int    `json:"calls"`
-	Tasks            int    `json:"tasks"`
-	InputTokens      int    `json:"input_tokens"`
-	OutputTokens     int    `json:"output_tokens"`
-	CacheReadTokens  int    `json:"cache_read_tokens"`
-	CacheWriteTokens int    `json:"cache_write_tokens"`
-}
-
-// UsageByProfile returns global token spend grouped by profile name, most-used
-// first. profile_name may be empty for calls made on env/non-persisted configs.
-func (d *DB) UsageByProfile() ([]ProfileUsage, error) {
-	rows, err := d.Query(`
-SELECT COALESCE(profile_name,'') AS profile_name, COUNT(*) AS calls,
-       COUNT(DISTINCT task_id) AS tasks,
-       COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
-       COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0)
+func (store *Store) UsageByProfile() ([]ProfileUsage, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT COALESCE(profile_name, '') AS profile_name, COUNT(*) AS calls,
+       COUNT(DISTINCT CASE WHEN COALESCE(task_id, '') <> '' THEN task_id END) AS tasks,
+       COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+       COALESCE(SUM(cache_read), 0), COALESCE(SUM(cache_write), 0)
 FROM llm_usage
 GROUP BY profile_name
-ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`)
+ORDER BY COALESCE(SUM(input_tokens), 0) + COALESCE(SUM(output_tokens), 0) DESC`).Rows()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []ProfileUsage{}
 	for rows.Next() {
-		var p ProfileUsage
-		if err := rows.Scan(&p.ProfileName, &p.Calls, &p.Tasks,
-			&p.InputTokens, &p.OutputTokens, &p.CacheReadTokens, &p.CacheWriteTokens); err != nil {
+		var usage ProfileUsage
+		if err := rows.Scan(&usage.ProfileName, &usage.Calls, &usage.Tasks,
+			&usage.InputTokens, &usage.OutputTokens, &usage.CacheReadTokens, &usage.CacheWriteTokens); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		out = append(out, p)
+		out = append(out, usage)
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, err
 	}
-	archived, err := d.archivedTaskAggregates()
+	rows.Close()
+	archived, err := store.archivedTaskAggregates()
 	if err != nil {
 		return nil, err
 	}
@@ -182,58 +132,48 @@ ORDER BY SUM(input_tokens) + SUM(output_tokens) DESC`)
 	return out, nil
 }
 
-// ProfileDayUsage is one (profile, UTC calendar day) token bucket for the daily
-// chart. Unlike the activity-based chart, ts is the real call time, so this is
-// actual per-day consumption rather than tokens bucketed by task creation date.
-type ProfileDayUsage struct {
-	ProfileName     string `json:"profile_name"`
-	Date            string `json:"date"` // YYYY-MM-DD (UTC)
-	InputTokens     int    `json:"input_tokens"`
-	OutputTokens    int    `json:"output_tokens"`
-	CacheReadTokens int    `json:"cache_read_tokens"`
-}
-
-// UsageDaily returns per-(profile, day) token buckets for the past `days` days
-// (default 365 when days<=0), so the dashboard can slice by profile + range.
-func (d *DB) UsageDaily(days int) ([]ProfileDayUsage, error) {
+func (store *Store) UsageDaily(days int) ([]ProfileDayUsage, error) {
 	if days <= 0 {
 		days = 365
 	}
-	rows, err := d.Query(`
-SELECT COALESCE(profile_name,'') AS profile_name,
-       to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
-       COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0), COALESCE(SUM(cache_read),0)
+	now := time.Now().UTC()
+	cutoffDate := now.AddDate(0, 0, -days).Format("2006-01-02")
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT COALESCE(profile_name, '') AS profile_name,
+       substr(ts, 1, 10) AS day,
+       COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0), COALESCE(SUM(cache_read), 0)
 FROM llm_usage
-WHERE ts >= now() - ($1 * interval '1 day')
+WHERE ts >= {:cutoff}
 GROUP BY profile_name, day
-ORDER BY day`, days)
+ORDER BY day`).Bind(dbx.Params{"cutoff": formatPBTime(now.AddDate(0, 0, -days))}).Rows()
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []ProfileDayUsage{}
 	for rows.Next() {
-		var p ProfileDayUsage
-		if err := rows.Scan(&p.ProfileName, &p.Date, &p.InputTokens, &p.OutputTokens, &p.CacheReadTokens); err != nil {
+		var usage ProfileDayUsage
+		if err := rows.Scan(&usage.ProfileName, &usage.Date, &usage.InputTokens, &usage.OutputTokens, &usage.CacheReadTokens); err != nil {
+			rows.Close()
 			return nil, err
 		}
-		out = append(out, p)
+		out = append(out, usage)
 	}
 	if err := rows.Err(); err != nil {
+		rows.Close()
 		return nil, err
 	}
-	archived, err := d.archivedTaskAggregates()
+	rows.Close()
+	archived, err := store.archivedTaskAggregates()
 	if err != nil {
 		return nil, err
 	}
-	cutoff := time.Now().UTC().AddDate(0, 0, -days).Format("2006-01-02")
 	byKey := make(map[string]ProfileDayUsage, len(out))
 	for _, current := range out {
 		byKey[current.ProfileName+"\x00"+current.Date] = current
 	}
 	for _, aggregate := range archived {
 		for _, cold := range aggregate.TokenDaily {
-			if cold.Date < cutoff {
+			if cold.Date < cutoffDate {
 				continue
 			}
 			key := cold.ProfileName + "\x00" + cold.Date
@@ -259,76 +199,284 @@ ORDER BY day`, days)
 	return out, nil
 }
 
-// JudgeDayUsage is one UTC-day token bucket for the intercept fallback judge,
-// for the config page's recent-spend sparkline.
-type JudgeDayUsage struct {
-	Date         string `json:"date"` // YYYY-MM-DD (UTC)
-	Calls        int    `json:"calls"`
-	InputTokens  int    `json:"input_tokens"`
-	OutputTokens int    `json:"output_tokens"`
-}
-
-// JudgeUsage is the cumulative token spend of the intercept fallback judge
-// (worker='judge' rows in the always-on ledger), plus a recent daily series.
-type JudgeUsage struct {
-	Calls            int             `json:"calls"`
-	InputTokens      int             `json:"input_tokens"`
-	OutputTokens     int             `json:"output_tokens"`
-	CacheReadTokens  int             `json:"cache_read_tokens"`
-	CacheWriteTokens int             `json:"cache_write_tokens"`
-	Daily            []JudgeDayUsage `json:"daily"`
-}
-
-// JudgeUsageStats returns the fallback judge's all-time token totals and a
-// per-day series over the past `days` days (default 30). Sourced from the
-// always-on llm_usage ledger, so it is accurate across pool rotation and
-// interrupted/failed judge calls. days only bounds the daily series; totals are
-// all-time.
-func (d *DB) JudgeUsageStats(days int) (JudgeUsage, error) {
+func (store *Store) JudgeUsageStats(days int) (JudgeUsage, error) {
 	if days <= 0 {
 		days = 30
 	}
-	var u JudgeUsage
-	err := d.QueryRow(`
-SELECT COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
-       COALESCE(SUM(cache_read),0), COALESCE(SUM(cache_write),0)
-FROM llm_usage
-WHERE worker = 'judge'`).Scan(&u.Calls, &u.InputTokens, &u.OutputTokens,
-		&u.CacheReadTokens, &u.CacheWriteTokens)
+	var usage JudgeUsage
+	err := store.NonconcurrentDB().NewQuery(`
+SELECT COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+       COALESCE(SUM(cache_read), 0), COALESCE(SUM(cache_write), 0)
+FROM llm_usage WHERE worker = 'judge'`).Row(
+		&usage.Calls, &usage.InputTokens, &usage.OutputTokens, &usage.CacheReadTokens, &usage.CacheWriteTokens,
+	)
 	if err != nil {
 		return JudgeUsage{}, err
 	}
-	rows, err := d.Query(`
-SELECT to_char(ts AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
-       COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0)
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT substr(ts, 1, 10) AS day,
+       COUNT(*), COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0)
 FROM llm_usage
-WHERE worker = 'judge' AND ts >= now() - ($1 * interval '1 day')
+WHERE worker = 'judge' AND ts >= {:cutoff}
 GROUP BY day
-ORDER BY day`, days)
+ORDER BY day`).Bind(dbx.Params{
+		"cutoff": formatPBTime(time.Now().UTC().AddDate(0, 0, -days)),
+	}).Rows()
 	if err != nil {
 		return JudgeUsage{}, err
 	}
 	defer rows.Close()
-	u.Daily = []JudgeDayUsage{}
+	usage.Daily = []JudgeDayUsage{}
 	for rows.Next() {
 		var day JudgeDayUsage
 		if err := rows.Scan(&day.Date, &day.Calls, &day.InputTokens, &day.OutputTokens); err != nil {
 			return JudgeUsage{}, err
 		}
-		u.Daily = append(u.Daily, day)
+		usage.Daily = append(usage.Daily, day)
 	}
 	if err := rows.Err(); err != nil {
 		return JudgeUsage{}, err
 	}
-	return u, nil
+	return usage, nil
 }
 
-// ParseExpID turns the exploration-id segment parsed from a session string into an
-// int64 (0 when empty/non-numeric, e.g. chat sessions keyed by conversation id).
-func ParseExpID(s string) int64 {
-	n, err := strconv.ParseInt(s, 10, 64)
-	if err != nil || n < 0 {
-		return 0
+func ParseExpID(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if len(trimmed) != core.DefaultIdLength {
+		return ""
 	}
-	return n
+	for _, character := range trimmed {
+		if (character < 'a' || character > 'z') && (character < '0' || character > '9') {
+			return ""
+		}
+	}
+	return trimmed
+}
+
+func (store *Store) InsertLLMRecord(record *LLMRecord) error {
+	if record == nil {
+		return nil
+	}
+	return store.withTransaction("insert llm record", func(txApp core.App) error {
+		_, err := createRecord(txApp, "llm_records", map[string]any{
+			"ts":            pbNow(),
+			"model":         record.Model,
+			"profile_name":  record.ProfileName,
+			"session_id":    record.SessionID,
+			"task_id":       record.TaskID,
+			"worker":        record.Worker,
+			"latency_ms":    record.LatencyMs,
+			"input_tokens":  record.InputTokens,
+			"output_tokens": record.OutputTokens,
+			"cache_read":    record.CacheRead,
+			"cache_write":   record.CacheWrite,
+			"status":        record.Status,
+			"error":         record.Error,
+			"request_body":  record.RequestBody,
+			"response_body": record.ResponseBody,
+			"raw_request":   record.RawRequest,
+			"raw_response":  record.RawResponse,
+		})
+		return err
+	})
+}
+
+func (store *Store) ListLLMRecords(model, session, task string, page, size int) ([]LLMRecord, int, error) {
+	if size <= 0 {
+		size = 50
+	}
+	if page < 0 {
+		page = 0
+	}
+	offset := page * size
+	params := dbx.Params{}
+	conditions := []string{"1 = 1"}
+	if model != "" {
+		params["model"] = model
+		conditions = append(conditions, "model = {:model}")
+	}
+	if session != "" {
+		params["session"] = "%" + strings.ToLower(session) + "%"
+		conditions = append(conditions, "LOWER(COALESCE(session_id, '')) LIKE {:session}")
+	}
+	if task != "" {
+		params["task"] = task
+		conditions = append(conditions, "COALESCE(task_id, '') = {:task}")
+	}
+	where := " WHERE " + strings.Join(conditions, " AND ")
+	var total int
+	if err := store.NonconcurrentDB().NewQuery(`SELECT COUNT(*) FROM llm_records` + where).Bind(params).Row(&total); err != nil {
+		return nil, 0, err
+	}
+	params["limit"] = size
+	params["offset"] = offset
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT id, COALESCE(ts, ''), COALESCE(model, ''), COALESCE(profile_name, ''), COALESCE(session_id, ''),
+       COALESCE(task_id, ''), COALESCE(worker, ''), latency_ms, input_tokens, output_tokens,
+       cache_read, cache_write, COALESCE(status, ''), COALESCE(error, '')
+FROM llm_records` + where + ` ORDER BY seq DESC LIMIT {:limit} OFFSET {:offset}`).Bind(params).Rows()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := []LLMRecord{}
+	for rows.Next() {
+		var record LLMRecord
+		var ts string
+		if err := rows.Scan(
+			&record.ID, &ts, &record.Model, &record.ProfileName, &record.SessionID,
+			&record.TaskID, &record.Worker, &record.LatencyMs, &record.InputTokens,
+			&record.OutputTokens, &record.CacheRead, &record.CacheWrite, &record.Status, &record.Error,
+		); err != nil {
+			return nil, 0, err
+		}
+		record.Ts = parsePBTime(ts)
+		out = append(out, record)
+	}
+	return out, total, rows.Err()
+}
+
+func (store *Store) LLMTasks() ([]LLMTask, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT task_id, COUNT(*) FROM llm_records
+WHERE COALESCE(task_id, '') <> '' GROUP BY task_id ORDER BY MAX(seq) DESC`).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []LLMTask{}
+	for rows.Next() {
+		var task LLMTask
+		if err := rows.Scan(&task.TaskID, &task.Count); err != nil {
+			return nil, err
+		}
+		out = append(out, task)
+	}
+	return out, rows.Err()
+}
+
+func (store *Store) DeleteLLMRecords(task string) (int64, error) {
+	var deleted int64
+	err := store.withTransaction("delete llm records", func(txApp core.App) error {
+		deleted = 0
+		rows, err := txApp.NonconcurrentDB().NewQuery(
+			`SELECT id FROM llm_records WHERE COALESCE(task_id, '') = {:task}`,
+		).Bind(dbx.Params{"task": task}).Rows()
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, id := range ids {
+			record, err := txApp.FindRecordById("llm_records", id)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if err := txApp.Delete(record); err != nil {
+				return err
+			}
+			deleted++
+		}
+		return nil
+	})
+	return deleted, err
+}
+
+func (store *Store) GetLLMRecord(id string) (*LLMRecord, error) {
+	var record LLMRecord
+	var ts string
+	err := store.NonconcurrentDB().NewQuery(`
+SELECT id, COALESCE(ts, ''), COALESCE(model, ''), COALESCE(profile_name, ''), COALESCE(session_id, ''),
+       COALESCE(task_id, ''), COALESCE(worker, ''), latency_ms, input_tokens, output_tokens,
+       cache_read, cache_write, COALESCE(status, ''), COALESCE(error, ''),
+       COALESCE(request_body, ''), COALESCE(response_body, ''), COALESCE(raw_request, ''), COALESCE(raw_response, '')
+FROM llm_records WHERE id = {:id}`).Bind(dbx.Params{"id": id}).Row(
+		&record.ID, &ts, &record.Model, &record.ProfileName, &record.SessionID,
+		&record.TaskID, &record.Worker, &record.LatencyMs, &record.InputTokens,
+		&record.OutputTokens, &record.CacheRead, &record.CacheWrite, &record.Status, &record.Error,
+		&record.RequestBody, &record.ResponseBody, &record.RawRequest, &record.RawResponse,
+	)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, fmt.Errorf("llm record %s not found: %w", id, err)
+		}
+		return nil, err
+	}
+	record.Ts = parsePBTime(ts)
+	return &record, nil
+}
+
+type LLMContextRecord struct {
+	ID                 string
+	TaskID             string
+	Role               string
+	Model              string
+	SystemStaticBytes  int
+	SystemDynamicBytes int
+	ToolsBytes         int
+	MessagesBytes      int
+	ToolResultBytes    int
+	LastMessageBytes   int
+	ToolCount          int
+	MessageCount       int
+	InputTokens        int
+	CacheReadTokens    int
+	CreatedAt          time.Time
+}
+
+func (store *Store) InsertLLMContext(record LLMContextRecord) error {
+	return store.withTransaction("insert llm context", func(txApp core.App) error {
+		_, err := createRecord(txApp, "llm_context", map[string]any{
+			"task_id": record.TaskID, "role": record.Role, "model": record.Model,
+			"system_static_bytes": record.SystemStaticBytes, "system_dynamic_bytes": record.SystemDynamicBytes,
+			"tools_bytes": record.ToolsBytes, "messages_bytes": record.MessagesBytes,
+			"tool_result_bytes": record.ToolResultBytes, "last_message_bytes": record.LastMessageBytes,
+			"tool_count": record.ToolCount, "message_count": record.MessageCount,
+			"input_tokens": record.InputTokens, "cache_read_tokens": record.CacheReadTokens,
+		})
+		return err
+	})
+}
+
+func (store *Store) ListLLMContextRecords() ([]LLMContextRecord, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT id, COALESCE(task_id, ''), COALESCE(role, ''), COALESCE(model, ''),
+       system_static_bytes, system_dynamic_bytes, tools_bytes, messages_bytes,
+       tool_result_bytes, last_message_bytes, tool_count, message_count,
+       input_tokens, cache_read_tokens, COALESCE(created, '')
+FROM llm_context ORDER BY rowid`).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []LLMContextRecord
+	for rows.Next() {
+		record := LLMContextRecord{}
+		var createdAt string
+		if err := rows.Scan(&record.ID, &record.TaskID, &record.Role, &record.Model,
+			&record.SystemStaticBytes, &record.SystemDynamicBytes, &record.ToolsBytes,
+			&record.MessagesBytes, &record.ToolResultBytes, &record.LastMessageBytes,
+			&record.ToolCount, &record.MessageCount, &record.InputTokens,
+			&record.CacheReadTokens, &createdAt); err != nil {
+			return nil, err
+		}
+		record.CreatedAt = parsePBTime(createdAt)
+		out = append(out, record)
+	}
+	return out, rows.Err()
 }

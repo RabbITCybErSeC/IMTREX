@@ -51,16 +51,16 @@ type MCPContainerManager struct {
 type taskContextKey struct{}
 
 // WithTaskID marks a context with the task that is assembling task-scoped MCP tools.
-func WithTaskID(ctx context.Context, taskID int64) context.Context {
+func WithTaskID(ctx context.Context, taskID string) context.Context {
 	return context.WithValue(ctx, taskContextKey{}, taskID)
 }
 
 // TaskIDFromContext returns the task id attached by WithTaskID, or 0.
-func TaskIDFromContext(ctx context.Context) int64 {
+func TaskIDFromContext(ctx context.Context) string {
 	if ctx == nil {
-		return 0
+		return ""
 	}
-	taskID, _ := ctx.Value(taskContextKey{}).(int64)
+	taskID, _ := ctx.Value(taskContextKey{}).(string)
 	return taskID
 }
 

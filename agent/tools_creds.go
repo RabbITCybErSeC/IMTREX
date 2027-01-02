@@ -8,16 +8,16 @@ import (
 	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 )
 
-func (t *ToolSet) credentialTaskID() int64 {
-	if t.taskID > 0 {
+func (t *ToolSet) credentialTaskID() string {
+	if t.taskID != "" {
 		return t.taskID
 	}
 	if t.ts != nil {
-		if taskID, err := t.ts.TaskID(); err == nil && taskID > 0 {
+		if taskID, err := t.ts.TaskID(); err == nil && taskID != "" {
 			return taskID
 		}
 	}
-	return 0
+	return ""
 }
 
 func (t *ToolSet) listTaskCredentials() actool.CoreTool {
@@ -26,7 +26,7 @@ func (t *ToolSet) listTaskCredentials() actool.CoreTool {
 		obj(map[string]any{}),
 		func(_ context.Context, _ json.RawMessage) (actool.Result, error) {
 			taskID := t.credentialTaskID()
-			if taskID <= 0 {
+			if taskID == "" {
 				return actool.Errorf("list_task_credentials needs a task id"), nil
 			}
 			credentials, err := t.ts.ListTaskCredentials(taskID)
@@ -63,7 +63,7 @@ func (t *ToolSet) saveTaskCredential() actool.CoreTool {
 		}, "label", "username", "password"),
 		func(_ context.Context, input json.RawMessage) (actool.Result, error) {
 			taskID := t.credentialTaskID()
-			if taskID <= 0 {
+			if taskID == "" {
 				return actool.Errorf("save_task_credential needs a task id"), nil
 			}
 			var credentialInput db.TaskCredentialInput

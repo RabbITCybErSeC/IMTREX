@@ -25,6 +25,7 @@ import (
 	"github.com/RabbITCybErSeC/IMTREX/intercept"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/permission"
 	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
+	"github.com/RabbITCybErSeC/IMTREX/internal/urlguard"
 )
 
 func (s *Server) targetGateForContext(ctx context.Context) (*intercept.TargetGate, intercept.TargetScope) {
@@ -35,7 +36,7 @@ func (s *Server) targetGateForContext(ctx context.Context) (*intercept.TargetGat
 		TaskID:         agent.RunInfoFrom(ctx).TaskID,
 		ConversationID: intercept.ConvIDFromContext(ctx),
 	}
-	if s == nil || s.m == nil || s.m.pg == nil || (scope.TaskID <= 0 && scope.ConversationID <= 0) {
+	if s == nil || s.m == nil || s.m.pg == nil || (scope.TaskID == "" && scope.ConversationID == "") {
 		return nil, scope
 	}
 	return intercept.NewTargetGate(s.m.pg, nil), scope
@@ -361,7 +362,7 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	if strings.TrimSpace(rawURL) == "" {
 		return actool.Errorf("the http url is empty"), nil
 	}
-	if err := validateHTTPToolURL(spec.URL, rawURL, len(spec.Headers) > 0); err != nil {
+	if err := urlguard.ValidateHTTPToolURL(spec.URL, rawURL, len(spec.Headers) > 0); err != nil {
 		return actool.Errorf(err.Error()), nil
 	}
 	gate, scope := s.targetGateForContext(ctx)
@@ -406,7 +407,7 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 	}
 	client := &http.Client{
 		Timeout:       timeoutOr(spec.TimeoutMs, 30000),
-		CheckRedirect: CheckSameOriginRedirect,
+		CheckRedirect: urlguard.CheckSameOriginRedirect,
 	}
 	tr := s.httpProxyTransport(spec)
 	if gate != nil {
@@ -420,7 +421,7 @@ func (s *Server) runHTTPTool(ctx context.Context, execRaw json.RawMessage, param
 			if err := gate.CheckRedirect(scope, req, via); err != nil {
 				return err
 			}
-			return CheckSameOriginRedirect(req, via)
+			return urlguard.CheckSameOriginRedirect(req, via)
 		}
 	} else if tr != nil {
 		client.Transport = tr

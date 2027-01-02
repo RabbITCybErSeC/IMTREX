@@ -15,10 +15,33 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
       - name: go test -race
-        run: go test -race -p 1 ./...
+        run: go test -race ./...
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Biome check
+        run: npm run check
+      - name: Frontend unit tests
+        run: node --test src/lib/*.test.mjs
+      - name: Build static export
+        run: npm run build:static
+      - name: Build static mock export
+        run: NEXT_PUBLIC_MOCK=1 npm run build:static
 
   govulncheck:
     runs-on: ubuntu-latest
@@ -26,7 +49,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
       - name: Install govulncheck
         run: go install golang.org/x/vuln/cmd/govulncheck@latest
@@ -40,7 +63,7 @@ jobs:
       - name: Install shellcheck
         run: sudo apt-get update && sudo apt-get install -y shellcheck
       - name: Lint shell scripts
-        run: shellcheck -S warning install.sh update.sh start.sh reset-password.sh build.sh scripts/*.sh
+        run: shellcheck -S warning install.sh update.sh start.sh reset-password.sh build.sh dev.sh scripts/*.sh
 
   cross-compile:
     runs-on: ubuntu-latest
@@ -54,7 +77,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.26"
+          go-version: "1.27"
           cache: true
       - name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
         env:

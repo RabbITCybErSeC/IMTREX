@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -17,7 +16,7 @@ const maxChatMentions = 10
 
 // The visible token survives drafts, uploads, retries and conversation history.
 // Labels are only for display: the server trusts only the type and numeric ID.
-var chatMentionPattern = regexp.MustCompile(`@\[(Finding|Asset|Company|Endpoint|IP|App|Subdomain|Domain|Service)#([0-9]+)(?: [^\]\r\n]*)?\]`)
+var chatMentionPattern = regexp.MustCompile(`@\[(Finding|Asset|Company|Endpoint|IP|App|Subdomain|Domain|Service)#([a-z0-9]{15})(?: [^\]\r\n]*)?\]`)
 var chatMentionKinds = map[string]string{
 	"Finding": "finding", "Asset": "asset", "Company": "company", "Endpoint": "endpoint",
 	"IP": "ip", "App": "app", "Domain": "root_domain", "Subdomain": "subdomain", "Service": "service",
@@ -25,7 +24,7 @@ var chatMentionKinds = map[string]string{
 
 type chatMentionRef struct {
 	Kind string
-	ID   int64
+	ID   string
 	Name string
 }
 
@@ -37,12 +36,12 @@ func parseChatMentions(message string) ([]chatMentionRef, error) {
 	var refs []chatMentionRef
 	seen := map[string]bool{}
 	for _, m := range chatMentionPattern.FindAllStringSubmatch(message, -1) {
-		id, err := strconv.ParseInt(m[2], 10, 64)
-		if err != nil || id <= 0 {
+		id := m[2]
+		if id == "" {
 			return nil, &chatMentionInputError{"the reference ID is invalid, please select it again"}
 		}
 		kind := chatMentionKinds[m[1]]
-		key := kind + ":" + strconv.FormatInt(id, 10)
+		key := kind + ":" + id
 		if seen[key] {
 			continue
 		}
@@ -88,7 +87,7 @@ func composeChatMentionMessage(pg *db.DB, message string) (string, error) {
 			return "", err
 		}
 		if data == nil {
-			return "", &chatMentionInputError{fmt.Sprintf("the referenced %s #%d does not exist or its type does not match; remove it and select again", ref.Name, ref.ID)}
+			return "", &chatMentionInputError{fmt.Sprintf("the referenced %s #%s does not exist or its type does not match; remove it and select again", ref.Name, ref.ID)}
 		}
 		blob, err := json.Marshal(data)
 		if err != nil {
@@ -105,7 +104,7 @@ func composeChatMentionMessage(pg *db.DB, message string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		fmt.Fprintf(&b, "\n%s #%d:\n%s\n", ref.Name, ref.ID, blob)
+		fmt.Fprintf(&b, "\n%s #%s:\n%s\n", ref.Name, ref.ID, blob)
 		if b.Len() > 384<<10 {
 			return "", &chatMentionInputError{"the referenced content is too large, please reference fewer records and retry"}
 		}
@@ -136,7 +135,7 @@ func loadChatMention(pg *db.DB, ref chatMentionRef) (any, error) {
 		}
 		return map[string]any{"company": c, "scope": scope}, nil
 	default:
-		assets, err := pg.Assets().GetByIDs([]int64{ref.ID})
+		assets, err := pg.Assets().GetByIDs([]string{ref.ID})
 		if err != nil || len(assets) == 0 {
 			return nil, err
 		}

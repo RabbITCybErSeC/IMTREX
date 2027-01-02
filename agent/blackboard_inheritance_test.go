@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 )
 
 func callReadJSON(t *testing.T, tool actool.CoreTool, input string) any {
@@ -27,7 +27,6 @@ func callReadJSON(t *testing.T, tool actool.CoreTool, input string) any {
 
 func TestGraphOverviewExpandsAssociatedCompanyScope(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 
 	companies := d.Companies()
 	companyID, _, err := companies.UpsertCompany(fmt.Sprintf("overview-scope-%d", time.Now().UnixNano()), "")
@@ -36,12 +35,12 @@ func TestGraphOverviewExpandsAssociatedCompanyScope(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = companies.DeleteCompany(companyID) })
 
-	domain := fmt.Sprintf("overview-scope-%d.invalid", companyID)
-	ip := fmt.Sprintf("2001:db8:%x::42", companyID%0xffff)
-	cidr := fmt.Sprintf("2001:db8:%x:1::/64", companyID%0xffff)
+	domain := fmt.Sprintf("overview-scope-%s.invalid", companyID)
+	ip := "2001:db8:1::42"
+	cidr := "2001:db8:1::/64"
 	// An ICP filing number is a Chinese regulatory identifier, so this fixture stays in its real form.
-	icp := fmt.Sprintf("京 ICP 备 %d 号", companyID)
-	keyword := fmt.Sprintf("Scope Company %d", companyID)
+	icp := fmt.Sprintf("京 ICP 备 %s 号", companyID)
+	keyword := fmt.Sprintf("Scope Company %s", companyID)
 	inputs := []db.ScopeInput{
 		{Kind: "domain", Value: domain},
 		{Kind: "ip", Value: ip},
@@ -58,10 +57,10 @@ func TestGraphOverviewExpandsAssociatedCompanyScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = assets.DeleteByIDs([]int64{assetID}) })
+	t.Cleanup(func() { _, _ = assets.DeleteByIDs([]string{assetID}) })
 
 	task, err := d.CreateTaskWithOptions("company context", "read configured scope", db.TaskCreateOptions{
-		CompanyIDs: []int64{companyID},
+		CompanyIDs: []string{companyID},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -112,13 +111,13 @@ func TestGraphOverviewExpandsAssociatedCompanyScope(t *testing.T) {
 		t.Fatalf("company asset missing from untested backlog: %#v", untested)
 	}
 	byTask := callReadJSON(t, tools.listAssets(), fmt.Sprintf(
-		`{"dsl":"task_id==%d","type":"root_domain","limit":10}`, task.ID,
+		`{"dsl":"task_id==%s","type":"root_domain","limit":10}`, task.ID,
 	))
 	if !strings.Contains(fmt.Sprint(byTask), domain) {
 		t.Fatalf("company asset missing from task-scoped agent query: %#v", byTask)
 	}
 	byCompany := callReadJSON(t, tools.listAssets(), fmt.Sprintf(
-		`{"dsl":"company_id==%d","type":"root_domain","limit":10}`, companyID,
+		`{"dsl":"company_id==%s","type":"root_domain","limit":10}`, companyID,
 	))
 	if !strings.Contains(fmt.Sprint(byCompany), domain) {
 		t.Fatalf("company asset missing from company-scoped agent query: %#v", byCompany)
@@ -138,7 +137,7 @@ func TestGraphOverviewExpandsAssociatedCompanyScope(t *testing.T) {
 
 	coverageDisabled := false
 	disabledTask, err := d.CreateTaskWithOptions("company context without coverage", "still expose company assets", db.TaskCreateOptions{
-		CompanyIDs: []int64{companyID}, CoverageEnabled: &coverageDisabled,
+		CompanyIDs: []string{companyID}, CoverageEnabled: &coverageDisabled,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -175,28 +174,27 @@ func TestGraphOverviewExpandsAssociatedCompanyScope(t *testing.T) {
 	}
 }
 
-func companiesName(t *testing.T, companies *db.CompanyStore, companyID int64) string {
+func companiesName(t *testing.T, companies *db.CompanyStore, companyID string) string {
 	t.Helper()
 	company, err := companies.GetCompany(companyID)
 	if err != nil || company == nil {
-		t.Fatalf("company %d: company=%+v err=%v", companyID, company, err)
+		t.Fatalf("company %s: company=%+v err=%v", companyID, company, err)
 	}
 	return company.Name
 }
 
 func TestBlackboardToolsReadDirectSources(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 
 	grand, err := d.CreateTask("grand", "grand goal", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	source, err := d.CreateTaskWithOptions("source", "source goal", db.TaskCreateOptions{SourceTaskIDs: []int64{grand.ID}})
+	source, err := d.CreateTaskWithOptions("source", "source goal", db.TaskCreateOptions{SourceTaskIDs: []string{grand.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	current, err := d.CreateTaskWithOptions("current", "current goal", db.TaskCreateOptions{SourceTaskIDs: []int64{source.ID}})
+	current, err := d.CreateTaskWithOptions("current", "current goal", db.TaskCreateOptions{SourceTaskIDs: []string{source.ID}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,13 +244,13 @@ func TestBlackboardToolsReadDirectSources(t *testing.T) {
 		}
 	}
 	assets := d.Assets()
-	host := fmt.Sprintf("overview-host-%d.invalid", source.ID)
+	host := fmt.Sprintf("overview-host-%s.invalid", source.ID)
 	assetID, err := assets.UpsertRootDomain(db.UpsertRootDomainReq{Domain: host, TaskID: source.ID})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = assets.DeleteByIDs([]int64{assetID}) })
-	if _, err := sourceStore.AddNode(db.KindFact, map[string]any{"summary": "source host anchor"}, 0, "confirmed", "worker", []int64{assetID}); err != nil {
+	t.Cleanup(func() { _, _ = assets.DeleteByIDs([]string{assetID}) })
+	if _, err := sourceStore.AddNode(db.KindFact, map[string]any{"summary": "source host anchor"}, 0, "confirmed", "worker", []string{assetID}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -319,9 +317,9 @@ func TestBlackboardToolsReadDirectSources(t *testing.T) {
 	seenSource, seenGrand := false, false
 	for _, raw := range facts {
 		item := raw.(map[string]any)
-		id := int64(item["id"].(float64))
+		id, _ := item["id"].(string)
 		if id == sourceFact {
-			seenSource = item["inherited"] == true && int64(item["source_task_id"].(float64)) == source.ID
+			seenSource = item["inherited"] == true && fmt.Sprint(item["source_task_id"]) == source.ID
 		}
 		seenGrand = seenGrand || id == grandFact
 	}
@@ -334,23 +332,23 @@ func TestBlackboardToolsReadDirectSources(t *testing.T) {
 		t.Fatalf("list_findings: %#v", findings)
 	}
 	finding := findings[0].(map[string]any)
-	if finding["inherited"] != true || int64(finding["task_id"].(float64)) != source.ID || int64(finding["intent_id"].(float64)) != sourceIntent {
+	if finding["inherited"] != true || fmt.Sprint(finding["task_id"]) != source.ID || fmt.Sprint(finding["intent_id"]) != sourceIntent {
 		t.Fatalf("inherited finding provenance: %#v", finding)
 	}
 
 	detailInput, _ := json.Marshal(map[string]any{"id": sourceFact})
 	detail := callReadJSON(t, tools.nodeDetail(), string(detailInput)).(map[string]any)
-	if detail["inherited"] != true || int64(detail["source_task_id"].(float64)) != source.ID {
+	if detail["inherited"] != true || fmt.Sprint(detail["source_task_id"]) != source.ID {
 		t.Fatalf("inherited node detail: %#v", detail)
 	}
 
 	traceInput, _ := json.Marshal(map[string]any{"intent_id": sourceIntent})
 	trace := callReadJSON(t, tools.getWorkerTrace(), string(traceInput)).(map[string]any)
-	if trace["inherited"] != true || int64(trace["source_task_id"].(float64)) != source.ID {
+	if trace["inherited"] != true || fmt.Sprint(trace["source_task_id"]) != source.ID {
 		t.Fatalf("inherited trace: %#v", trace)
 	}
 	steps := trace["steps"].([]any)
-	if len(steps) != 1 || int64(steps[0].(map[string]any)["step_id"].(float64)) != stepID {
+	if len(steps) != 1 || fmt.Sprint(steps[0].(map[string]any)["step_id"]) != stepID {
 		t.Fatalf("inherited trace steps: %#v", steps)
 	}
 	output := callReadJSON(t, tools.getWorkerOutput(), string(traceInput)).(map[string]any)
@@ -370,7 +368,6 @@ func TestBlackboardToolsReadDirectSources(t *testing.T) {
 // model which ids it deferred, after de-duplicating and dropping invalid ids.
 func TestGetWorkerTraceStepIDsDegradeGracefully(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 
 	task, err := d.CreateTask("trace-cap", "goal", nil, 0, 0)
 	if err != nil {
@@ -383,7 +380,7 @@ func TestGetWorkerTraceStepIDsDegradeGracefully(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var stepIDs []int64
+	var stepIDs []string
 	for i := range 6 {
 		sid, err := store.AppendActivity(db.Activity{
 			NodeID: &intent, Worker: "w", Kind: "result", Tool: "HTTP",
@@ -400,7 +397,7 @@ func TestGetWorkerTraceStepIDsDegradeGracefully(t *testing.T) {
 
 	// Request 7 ids: a duplicate of the first, an invalid 0, then all 6 real ids.
 	// After dedup/cleanup that is 6 valid ids — one over the cap.
-	requested := []int64{stepIDs[0], stepIDs[0], 0, stepIDs[1], stepIDs[2], stepIDs[3], stepIDs[4], stepIDs[5]}
+	requested := []string{stepIDs[0], stepIDs[0], "", stepIDs[1], stepIDs[2], stepIDs[3], stepIDs[4], stepIDs[5]}
 	input, _ := json.Marshal(map[string]any{"intent_id": intent, "step_ids": requested})
 	res := callReadJSON(t, tools.getWorkerTrace(), string(input)).(map[string]any)
 
@@ -409,15 +406,15 @@ func TestGetWorkerTraceStepIDsDegradeGracefully(t *testing.T) {
 		t.Fatalf("returned_step_ids=%v, want the first 5", res["returned_step_ids"])
 	}
 	// First 5 distinct valid ids, in request order.
-	wantReturned := []int64{stepIDs[0], stepIDs[1], stepIDs[2], stepIDs[3], stepIDs[4]}
+	wantReturned := []string{stepIDs[0], stepIDs[1], stepIDs[2], stepIDs[3], stepIDs[4]}
 	for i, raw := range returned {
-		if int64(raw.(float64)) != wantReturned[i] {
-			t.Fatalf("returned[%d]=%v, want %d", i, raw, wantReturned[i])
+		if fmt.Sprint(raw) != wantReturned[i] {
+			t.Fatalf("returned[%d]=%v, want %s", i, raw, wantReturned[i])
 		}
 	}
 	omitted, _ := res["omitted_step_ids"].([]any)
-	if len(omitted) != 1 || int64(omitted[0].(float64)) != stepIDs[5] {
-		t.Fatalf("omitted_step_ids=%v, want [%d]", res["omitted_step_ids"], stepIDs[5])
+	if len(omitted) != 1 || fmt.Sprint(omitted[0]) != stepIDs[5] {
+		t.Fatalf("omitted_step_ids=%v, want [%s]", res["omitted_step_ids"], stepIDs[5])
 	}
 	if notice, _ := res["notice"].(string); notice == "" {
 		t.Fatalf("notice missing — model would not know a step was deferred")

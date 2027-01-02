@@ -87,7 +87,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-command -v go >/dev/null 2>&1 || die "Go not found (this project requires Go 1.26 or newer)"
+command -v go >/dev/null 2>&1 || die "Go not found (this project requires Go 1.27 or newer)"
 
 IMTREX_GOSUMDB="${IMTREX_GOSUMDB:-sum.golang.org}"
 if [ -z "${IMTREX_BUILD_VERSION:-}" ]; then

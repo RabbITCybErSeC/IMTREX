@@ -88,14 +88,14 @@ func TestRecoverArchiveHostDeleteStageRollsBackBeforePostgresCommit(t *testing.T
 	if err := os.WriteFile(filepath.Join(legacyDir, "request.http"), []byte("request"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	stage, err := tr.StageDeleteHostsExactForArchive([]string{host}, 17, 42)
+	stage, err := tr.StageDeleteHostsExactForArchive([]string{host}, "17", "42")
 	if err != nil {
 		t.Fatal(err)
 	}
 	simulateTrafficStageProcessExit(t, stage)
-	if err := tr.RecoverHostDeleteStages(func(id, taskID int64) (bool, error) {
-		if id != 17 || taskID != 42 {
-			t.Fatalf("archive id=%d task=%d, want 17/42", id, taskID)
+	if err := tr.RecoverHostDeleteStages(func(id, taskID string) (bool, error) {
+		if id != "17" || taskID != "42" {
+			t.Fatalf("archive id=%s task=%s, want 17/42", id, taskID)
 		}
 		return false, nil
 	}); err != nil {
@@ -123,12 +123,12 @@ func TestRecoverArchiveHostDeleteStageCompletesAfterPostgresCommit(t *testing.T)
 	if err := os.MkdirAll(legacyDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	stage, err := tr.StageDeleteHostsExactForArchive([]string{host}, 18, 43)
+	stage, err := tr.StageDeleteHostsExactForArchive([]string{host}, "18", "43")
 	if err != nil {
 		t.Fatal(err)
 	}
 	simulateTrafficStageProcessExit(t, stage)
-	if err := tr.RecoverHostDeleteStages(func(id, taskID int64) (bool, error) { return id == 18 && taskID == 43, nil }); err != nil {
+	if err := tr.RecoverHostDeleteStages(func(id, taskID string) (bool, error) { return id == "18" && taskID == "43", nil }); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(legacyDir); !os.IsNotExist(err) {

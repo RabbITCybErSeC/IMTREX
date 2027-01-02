@@ -46,7 +46,7 @@ func (items *CompanyScopeInputs) UnmarshalJSON(data []byte) error {
 
 // Company represents a company record returned by company APIs.
 type Company struct {
-	ID        int64   `json:"id"`
+	ID        string  `json:"id"`
 	Name      string  `json:"name"`
 	NKey      string  `json:"nkey"`
 	Logo      *string `json:"logo,omitempty"`
@@ -56,8 +56,8 @@ type Company struct {
 
 // CompanyScopeRule represents one normalized company scope rule.
 type CompanyScopeRule struct {
-	ID        int64  `json:"id"`
-	CompanyID int64  `json:"company_id"`
+	ID        string `json:"id"`
+	CompanyID string `json:"company_id"`
 	Kind      string `json:"kind"`
 	Domain    string `json:"domain,omitempty"`
 	Net       string `json:"net,omitempty"`
@@ -88,7 +88,7 @@ type CreateCompanyRequest struct {
 
 // CreateCompanyResult is the response payload for POST /api/companies.
 type CreateCompanyResult struct {
-	ID           int64    `json:"id"`
+	ID           string   `json:"id"`
 	Created      bool     `json:"created"`
 	ScopeAdded   int      `json:"scope_added"`
 	ScopeSkipped int      `json:"scope_skipped"`
@@ -131,10 +131,10 @@ type PortService struct {
 
 // Asset represents a row in the unified assets table.
 type Asset struct {
-	ID                int64            `json:"id"`
+	ID                string           `json:"id"`
 	Type              string           `json:"type"`
-	CompanyID         *int64           `json:"company_id,omitempty"`
-	TaskIDs           []int64          `json:"task_ids"`
+	CompanyID         *string          `json:"company_id,omitempty"`
+	TaskIDs           []string         `json:"task_ids"`
 	Domain            string           `json:"domain,omitempty"`
 	RootDomain        string           `json:"root_domain,omitempty"`
 	IP                string           `json:"ip,omitempty"`
@@ -165,16 +165,16 @@ type Asset struct {
 	LastSeen          string           `json:"last_seen"`
 	TaskSource        string           `json:"task_source,omitempty"`
 	TaskSourceSummary string           `json:"task_source_summary,omitempty"`
-	TaskSourceNodeID  *int64           `json:"task_source_node_id,omitempty"`
+	TaskSourceNodeID  *string          `json:"task_source_node_id,omitempty"`
 }
 
 // AssetListQuery filters and pages GET /api/assets.
 type AssetListQuery struct {
 	Type           string
 	DSL            string
-	CompanyID      int64
+	CompanyID      string
 	CompanyInvalid bool
-	TaskID         int64
+	TaskID         string
 	Limit          int
 	Offset         int
 }
@@ -188,7 +188,7 @@ type AssetListResult struct {
 
 // DeleteAssetsRequest is the request payload for DELETE /api/assets.
 type DeleteAssetsRequest struct {
-	IDs []int64 `json:"ids"`
+	IDs []string `json:"ids"`
 }
 
 // InsertAssetItem is one element in POST /api/assets.
@@ -222,14 +222,14 @@ type InsertAssetItem struct {
 
 // InsertAssetsRequest is the request payload for POST /api/assets.
 type InsertAssetsRequest struct {
-	TaskID int64             `json:"task_id"`
+	TaskID string            `json:"task_id"`
 	Assets []InsertAssetItem `json:"assets"`
 }
 
 // InsertAssetResult records one successfully upserted asset in POST /api/assets.
 type InsertAssetResult struct {
 	Index int    `json:"index"`
-	ID    int64  `json:"id"`
+	ID    string `json:"id"`
 	Type  string `json:"type"`
 }
 
@@ -263,8 +263,8 @@ type ScopeSentryDatasourceRequest struct {
 
 // ScopeSentryDatasourceResult is the response payload for POST /api/sync/scopesentry/datasource.
 type ScopeSentryDatasourceResult struct {
-	ID      int64 `json:"id"`
-	Enabled bool  `json:"enabled"`
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
 }
 
 // ScopeSentryListQuery holds pagination and search parameters for ScopeSentry lists.
@@ -305,15 +305,15 @@ type ScopeSentrySyncResult struct {
 // AssetService defines domain operations for assets, companies, and ScopeSentry sync.
 type AssetService interface {
 	ListAssets(ctx context.Context, query AssetListQuery) (AssetListResult, error)
-	AssetCounts(ctx context.Context, taskID int64) (map[string]int, error)
+	AssetCounts(ctx context.Context, taskID string) (map[string]int, error)
 	InsertAssets(ctx context.Context, request InsertAssetsRequest) (InsertAssetsResult, error)
-	DeleteAssets(ctx context.Context, ids []int64) (int64, error)
+	DeleteAssets(ctx context.Context, ids []string) (int64, error)
 
 	ListCompanies(ctx context.Context) ([]*CompanyWithScope, error)
 	CreateCompany(ctx context.Context, request CreateCompanyRequest) (CreateCompanyResult, error)
-	GetCompany(ctx context.Context, companyID int64) (CompanyDetail, error)
-	DeleteCompany(ctx context.Context, companyID int64, deleteAssets bool) (DeleteCompanyResult, error)
-	UpdateCompanyScope(ctx context.Context, companyID int64, request UpdateCompanyScopeRequest) (UpdateCompanyScopeResult, error)
+	GetCompany(ctx context.Context, companyID string) (CompanyDetail, error)
+	DeleteCompany(ctx context.Context, companyID string, deleteAssets bool) (DeleteCompanyResult, error)
+	UpdateCompanyScope(ctx context.Context, companyID string, request UpdateCompanyScopeRequest) (UpdateCompanyScopeResult, error)
 	ReattributeCompanies(ctx context.Context) error
 
 	ScopeSentryStatus(ctx context.Context) (ScopeSentryStatus, error)
@@ -325,7 +325,7 @@ type AssetService interface {
 
 // AssetCompanyCountsService extends AssetService with company-filtered asset counts.
 type AssetCompanyCountsService interface {
-	AssetCountsForCompany(ctx context.Context, companyID, taskID int64) (map[string]int, error)
+	AssetCountsForCompany(ctx context.Context, companyID, taskID string) (map[string]int, error)
 }
 
 // AssetHandler serves asset, company, and ScopeSentry sync HTTP endpoints.
@@ -349,11 +349,6 @@ func (handler *AssetHandler) RegisterRoutes(engine *gin.Engine) {
 	engine.POST("/api/assets", handler.insertAssets)
 	engine.DELETE("/api/assets", handler.deleteAssets)
 
-	engine.GET("/api/companies", handler.listCompanies)
-	engine.POST("/api/companies", handler.createCompany)
-	engine.GET("/api/companies/:id", handler.getCompany)
-	engine.DELETE("/api/companies/:id", handler.deleteCompany)
-	engine.POST("/api/companies/:id/scope", handler.updateCompanyScope)
 	engine.POST("/api/companies/reattribute", handler.reattributeCompanies)
 
 	engine.GET("/api/sync/scopesentry/status", handler.scopeSentryStatus)
@@ -375,7 +370,7 @@ func (handler *AssetHandler) listAssets(ginCtx *gin.Context) {
 		})
 		return
 	}
-	taskID, _ := strconv.ParseInt(ginCtx.Query("task_id"), 10, 64)
+	taskID := ginCtx.Query("task_id")
 
 	result, err := handler.service.ListAssets(ginCtx.Request.Context(), AssetListQuery{
 		Type:           ginCtx.Query("type"),
@@ -394,7 +389,7 @@ func (handler *AssetHandler) listAssets(ginCtx *gin.Context) {
 }
 
 func (handler *AssetHandler) assetCounts(ginCtx *gin.Context) {
-	taskID, _ := strconv.ParseInt(ginCtx.Query("task_id"), 10, 64)
+	taskID := ginCtx.Query("task_id")
 	company := parseCompanyQuery(ginCtx)
 	if company.Provided {
 		if !company.Valid {
@@ -478,11 +473,7 @@ func (handler *AssetHandler) createCompany(ginCtx *gin.Context) {
 }
 
 func (handler *AssetHandler) getCompany(ginCtx *gin.Context) {
-	companyID, err := strconv.ParseInt(ginCtx.Param("id"), 10, 64)
-	if err != nil {
-		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "invalid id"})
-		return
-	}
+	companyID := ginCtx.Param("id")
 	detail, err := handler.service.GetCompany(ginCtx.Request.Context(), companyID)
 	if err != nil {
 		WriteError(ginCtx, err)
@@ -492,11 +483,7 @@ func (handler *AssetHandler) getCompany(ginCtx *gin.Context) {
 }
 
 func (handler *AssetHandler) deleteCompany(ginCtx *gin.Context) {
-	companyID, err := strconv.ParseInt(ginCtx.Param("id"), 10, 64)
-	if err != nil {
-		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "invalid id"})
-		return
-	}
+	companyID := ginCtx.Param("id")
 	var request DeleteCompanyRequest
 	if err := BindJSON(ginCtx, handler.maxMutationBodySize, &request, AllowEmptyBody()); err != nil {
 		WriteError(ginCtx, err)
@@ -511,11 +498,7 @@ func (handler *AssetHandler) deleteCompany(ginCtx *gin.Context) {
 }
 
 func (handler *AssetHandler) updateCompanyScope(ginCtx *gin.Context) {
-	companyID, err := strconv.ParseInt(ginCtx.Param("id"), 10, 64)
-	if err != nil {
-		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "invalid company id"})
-		return
-	}
+	companyID := ginCtx.Param("id")
 	var request UpdateCompanyScopeRequest
 	if err := BindJSON(ginCtx, handler.maxMutationBodySize, &request); err != nil {
 		WriteError(ginCtx, err)

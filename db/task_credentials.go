@@ -1,24 +1,15 @@
 package db
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
-	"time"
 	"unicode/utf8"
-)
 
-type TaskCredential struct {
-	ID        int64     `json:"id"`
-	TaskID    int64     `json:"task_id"`
-	Label     string    `json:"label"`
-	Username  string    `json:"username"`
-	Password  string    `json:"password"`
-	Role      string    `json:"role"`
-	Notes     string    `json:"notes"`
-	Source    string    `json:"source"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
+)
 
 const (
 	maxTaskCredentialLabelRunes    = 200
@@ -27,15 +18,6 @@ const (
 	maxTaskCredentialRoleRunes     = 100
 	maxTaskCredentialNotesRunes    = 4000
 )
-
-type TaskCredentialInput struct {
-	Label    string `json:"label"`
-	Username string `json:"username"`
-	Password string `json:"password"`
-	Role     string `json:"role"`
-	Notes    string `json:"notes"`
-	Source   string `json:"source,omitempty"`
-}
 
 func normalizeTaskCredentialInput(input TaskCredentialInput) (TaskCredentialInput, error) {
 	input.Label = strings.TrimSpace(input.Label)
@@ -76,96 +58,107 @@ func normalizeTaskCredentialInput(input TaskCredentialInput) (TaskCredentialInpu
 	return input, nil
 }
 
-func (d *DB) CreateTaskCredential(taskID int64, input TaskCredentialInput) (*TaskCredential, error) {
-	if taskID <= 0 {
+func (store *Store) CreateTaskCredential(taskID string, input TaskCredentialInput) (*TaskCredential, error) {
+	if strings.TrimSpace(taskID) == "" {
 		return nil, fmt.Errorf("a task id is required")
 	}
 	normalized, err := normalizeTaskCredentialInput(input)
 	if err != nil {
 		return nil, err
 	}
-	sealed, err := d.sealText(normalized.Password, taskCredentialPasswordAAD)
-	if err != nil {
-		return nil, err
-	}
 	credential := &TaskCredential{
-		TaskID:   taskID,
-		Label:    normalized.Label,
-		Username: normalized.Username,
-		Password: normalized.Password,
-		Role:     normalized.Role,
-		Notes:    normalized.Notes,
-		Source:   normalized.Source,
+		TaskID: taskID, Label: normalized.Label, Username: normalized.Username,
+		Password: normalized.Password, Role: normalized.Role, Notes: normalized.Notes,
+		Source: normalized.Source,
 	}
-	err = d.QueryRow(`
-INSERT INTO task_credentials(task_id, label, username, password_enc, role, notes, source)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
-RETURNING id, created_at, updated_at`,
-		credential.TaskID, credential.Label, credential.Username, sealed,
-		credential.Role, credential.Notes, credential.Source).
-		Scan(&credential.ID, &credential.CreatedAt, &credential.UpdatedAt)
+	err = store.withTransaction("create task credential", func(txApp core.App) error {
+		record, err := createRecord(txApp, "task_credentials", map[string]any{
+			"task_id": taskID, "label": normalized.Label, "username": normalized.Username,
+			"password_enc": normalized.Password, "role": normalized.Role,
+			"notes": normalized.Notes, "source": normalized.Source,
+		})
+		if err != nil {
+			return err
+		}
+		credential.ID = record.Id
+		credential.CreatedAt = parsePBTime(record.GetString("created"))
+		credential.UpdatedAt = parsePBTime(record.GetString("updated"))
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
 	return credential, nil
 }
 
-func (d *DB) AddTaskCredential(taskID int64, input TaskCredentialInput) (*TaskCredential, error) {
-	return d.CreateTaskCredential(taskID, input)
+func (store *Store) AddTaskCredential(taskID string, input TaskCredentialInput) (*TaskCredential, error) {
+	return store.CreateTaskCredential(taskID, input)
 }
 
-func (d *DB) ListTaskCredentials(taskID int64) ([]*TaskCredential, error) {
-	rows, err := d.Query(`
-SELECT id, task_id, label, username, password_enc, role, notes, source, created_at, updated_at
-FROM task_credentials
-WHERE task_id = $1
-ORDER BY id`, taskID)
+func (store *Store) ListTaskCredentials(taskID string) ([]*TaskCredential, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT id, task_id, COALESCE(label, ''), COALESCE(username, ''), COALESCE(password_enc, ''),
+       COALESCE(role, ''), COALESCE(notes, ''), COALESCE(source, ''), COALESCE(created, ''), COALESCE(updated, '')
+FROM task_credentials WHERE task_id = {:task} ORDER BY rowid`).
+		Bind(dbx.Params{"task": taskID}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	credentials := []*TaskCredential{}
 	for rows.Next() {
-		var credential TaskCredential
-		var sealedPassword string
-		if err := rows.Scan(
-			&credential.ID, &credential.TaskID, &credential.Label, &credential.Username,
-			&sealedPassword, &credential.Role, &credential.Notes, &credential.Source,
-			&credential.CreatedAt, &credential.UpdatedAt,
-		); err != nil {
+		credential := TaskCredential{}
+		var sealedPassword, created, updated string
+		if err := rows.Scan(&credential.ID, &credential.TaskID, &credential.Label, &credential.Username,
+			&sealedPassword, &credential.Role, &credential.Notes, &credential.Source, &created, &updated); err != nil {
 			return nil, err
 		}
-		password, err := d.openText(sealedPassword, taskCredentialPasswordAAD)
+		password, err := store.openText(sealedPassword, taskCredentialPasswordAAD)
 		if err != nil {
-			return nil, fmt.Errorf("decrypt task credential %d: %w", credential.ID, err)
+			return nil, fmt.Errorf("decrypt task credential %s: %w", credential.ID, err)
 		}
 		credential.Password = password
+		credential.CreatedAt = parsePBTime(created)
+		credential.UpdatedAt = parsePBTime(updated)
 		credentials = append(credentials, &credential)
 	}
 	return credentials, rows.Err()
 }
 
-func (d *DB) DeleteTaskCredential(taskID, credentialID int64) (bool, error) {
-	result, err := d.Exec(`DELETE FROM task_credentials WHERE id = $1 AND task_id = $2`, credentialID, taskID)
-	if err != nil {
-		return false, err
-	}
-	rows, err := result.RowsAffected()
-	return rows > 0, err
+func (store *Store) DeleteTaskCredential(taskID, credentialID string) (bool, error) {
+	deleted := false
+	err := store.withTransaction("delete task credential", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("task_credentials", credentialID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if record.GetString("task_id") != taskID {
+			return nil
+		}
+		if err := txApp.Delete(record); err != nil {
+			return err
+		}
+		deleted = true
+		return nil
+	})
+	return deleted, err
 }
 
-func (s *ExplorationStore) CreateTaskCredential(taskID int64, input TaskCredentialInput) (*TaskCredential, error) {
-	return s.db.CreateTaskCredential(taskID, input)
+func (exploration *ExplorationStore) CreateTaskCredential(taskID string, input TaskCredentialInput) (*TaskCredential, error) {
+	return exploration.store.CreateTaskCredential(taskID, input)
 }
 
-func (s *ExplorationStore) AddTaskCredential(taskID int64, input TaskCredentialInput) (*TaskCredential, error) {
-	return s.db.AddTaskCredential(taskID, input)
+func (exploration *ExplorationStore) AddTaskCredential(taskID string, input TaskCredentialInput) (*TaskCredential, error) {
+	return exploration.store.AddTaskCredential(taskID, input)
 }
 
-func (s *ExplorationStore) ListTaskCredentials(taskID int64) ([]*TaskCredential, error) {
-	return s.db.ListTaskCredentials(taskID)
+func (exploration *ExplorationStore) ListTaskCredentials(taskID string) ([]*TaskCredential, error) {
+	return exploration.store.ListTaskCredentials(taskID)
 }
 
-func (s *ExplorationStore) DeleteTaskCredential(taskID, credentialID int64) (bool, error) {
-	return s.db.DeleteTaskCredential(taskID, credentialID)
+func (exploration *ExplorationStore) DeleteTaskCredential(taskID, credentialID string) (bool, error) {
+	return exploration.store.DeleteTaskCredential(taskID, credentialID)
 }

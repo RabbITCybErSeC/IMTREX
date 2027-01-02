@@ -1,85 +1,95 @@
 package db
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
-	"time"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
-// Constraint is one operator-authored operation constraint for a task: kind=allow
-// (permitted operations) or kind=deny (forbidden operations), free-text. Stored in
-// task_constraints, keyed by exploration_id (cascades with the exploration).
-type Constraint struct {
-	ID        int64     `json:"id"`
-	Kind      string    `json:"kind"` // allow | deny
-	Text      string    `json:"text"`
-	Origin    string    `json:"origin,omitempty"` // goals | human | system
-	CreatedAt time.Time `json:"created_at"`
-}
-
-// ListConstraints returns this exploration's constraints, allow before deny, oldest
-// first within each group (stable render order for the prompt block + UI).
-func (s *ExplorationStore) ListConstraints() ([]Constraint, error) {
-	rows, err := s.db.Query(`
-SELECT id, kind, text, COALESCE(origin,''), created_at
-FROM task_constraints WHERE exploration_id=$1
-ORDER BY (kind='deny'), id`, s.expID)
+func (exploration *ExplorationStore) ListConstraints() ([]Constraint, error) {
+	rows, err := exploration.store.NonconcurrentDB().NewQuery(`
+SELECT id, kind, COALESCE(text, ''), COALESCE(origin, ''), COALESCE(created, '')
+FROM task_constraints WHERE exploration_id = {:exp}
+ORDER BY CASE WHEN kind = 'deny' THEN 1 ELSE 0 END, created, rowid`).Bind(dbx.Params{"exp": exploration.explorationID}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []Constraint
 	for rows.Next() {
-		var c Constraint
-		if err := rows.Scan(&c.ID, &c.Kind, &c.Text, &c.Origin, &c.CreatedAt); err != nil {
+		var item Constraint
+		var createdAt string
+		if err := rows.Scan(&item.ID, &item.Kind, &item.Text, &item.Origin, &createdAt); err != nil {
 			return nil, err
 		}
-		out = append(out, c)
+		item.CreatedAt = parsePBTime(createdAt)
+		out = append(out, item)
 	}
 	return out, rows.Err()
 }
 
-// AddConstraint inserts one constraint (kind must be allow|deny) and returns its id.
-func (s *ExplorationStore) AddConstraint(kind, text, origin string) (int64, error) {
+func (exploration *ExplorationStore) AddConstraint(kind, text, origin string) (string, error) {
 	if kind != "allow" && kind != "deny" {
-		return 0, fmt.Errorf("kind must be allow or deny")
+		return "", fmt.Errorf("kind must be allow or deny")
 	}
 	if origin == "" {
 		origin = "system"
 	}
-	var id int64
-	err := s.db.QueryRow(`
-INSERT INTO task_constraints(exploration_id, kind, text, origin)
-VALUES ($1, $2, $3, $4) RETURNING id`, s.expID, kind, text, origin).Scan(&id)
+	var id string
+	err := exploration.store.withTransaction("add task constraint", func(txApp core.App) error {
+		record, err := createRecord(txApp, "task_constraints", map[string]any{
+			"exploration_id": exploration.explorationID,
+			"kind":           kind,
+			"text":           text,
+			"origin":         origin,
+		})
+		if err != nil {
+			return err
+		}
+		id = record.Id
+		return nil
+	})
 	return id, err
 }
 
-// UpdateConstraint rewrites a constraint's kind + text; scoped to this exploration.
-// Returns an error if no such constraint exists.
-func (s *ExplorationStore) UpdateConstraint(id int64, kind, text string) error {
+func (exploration *ExplorationStore) UpdateConstraint(id, kind, text string) error {
 	if kind != "allow" && kind != "deny" {
 		return fmt.Errorf("kind must be allow or deny")
 	}
-	res, err := s.db.Exec(`
-UPDATE task_constraints SET kind=$1, text=$2, updated_at=now()
-WHERE id=$3 AND exploration_id=$4`, kind, text, id, s.expID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("the constraint does not exist")
-	}
-	return nil
+	return exploration.store.withTransaction("update task constraint", func(txApp core.App) error {
+		record, err := txApp.FindFirstRecordByFilter(
+			"task_constraints",
+			"id = {:id} && exploration_id = {:exp}",
+			dbx.Params{"id": id, "exp": exploration.explorationID},
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("the constraint does not exist")
+		}
+		if err != nil {
+			return err
+		}
+		record.Set("kind", kind)
+		record.Set("text", text)
+		return txApp.Save(record)
+	})
 }
 
-// DeleteConstraint removes a constraint; scoped to this exploration. Returns an
-// error if no such constraint exists.
-func (s *ExplorationStore) DeleteConstraint(id int64) error {
-	res, err := s.db.Exec(`DELETE FROM task_constraints WHERE id=$1 AND exploration_id=$2`, id, s.expID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("the constraint does not exist")
-	}
-	return nil
+func (exploration *ExplorationStore) DeleteConstraint(id string) error {
+	return exploration.store.withTransaction("delete task constraint", func(txApp core.App) error {
+		record, err := txApp.FindFirstRecordByFilter(
+			"task_constraints",
+			"id = {:id} && exploration_id = {:exp}",
+			dbx.Params{"id": id, "exp": exploration.explorationID},
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("the constraint does not exist")
+		}
+		if err != nil {
+			return err
+		}
+		return txApp.Delete(record)
+	})
 }

@@ -11,7 +11,7 @@ import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent } from "@/components/ui/card";
 import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger } from "@/components/ui/select";
-import { api } from "@/lib/api";
+import { api, watchTaskRecords } from "@/lib/api";
 import { useStoredSortPreference } from "@/lib/sort-preference";
 import { statusMeta } from "@/lib/status";
 import type { Finding, FindingStatus } from "@/lib/types";
@@ -71,7 +71,7 @@ function Row({
                 </Badge>
               )}
             </div>
-            <span className="truncate text-xs text-muted-foreground">{f.summary}</span>
+            <span className="truncate text-muted-foreground text-xs">{f.summary}</span>
           </div>
         </button>
         <Badge variant="outline">{f.traffic_count ?? 0} traffic evidence entries</Badge>
@@ -86,7 +86,7 @@ function Row({
                 {a.label}
               </code>
             ))}
-            {f.assets.length > 2 && <span className="text-xs text-muted-foreground">+{f.assets.length - 2}</span>}
+            {f.assets.length > 2 && <span className="text-muted-foreground text-xs">+{f.assets.length - 2}</span>}
           </div>
         )}
         {f.finding_id && !f.inherited ? (
@@ -107,7 +107,7 @@ function Row({
         ) : (
           <StatusBadge domain="finding" value={f.status} dot />
         )}
-        <span className="hidden shrink-0 text-xs text-muted-foreground md:block">
+        <span className="hidden shrink-0 text-muted-foreground text-xs md:block">
           {new Date(f.ts).toLocaleString("zh-CN")}
         </span>
         {f.finding_id && (
@@ -117,7 +117,7 @@ function Row({
                 ? `/function/findings/detail?id=${f.finding_id}&context_task=${contextTaskId}`
                 : `/function/findings/detail?id=${f.finding_id}`
             }
-            className="text-muted-foreground hover:text-primary inline-flex shrink-0 items-center gap-0.5 text-xs"
+            className="inline-flex shrink-0 items-center gap-0.5 text-muted-foreground text-xs hover:text-primary"
             title="View the finding detail"
           >
             Detail
@@ -127,8 +127,8 @@ function Row({
       </div>
       {open && (
         <div className="bg-muted/30 px-4 pb-4 pl-11">
-          <div className="mb-1 text-xs font-medium text-muted-foreground">Evidence / PoC</div>
-          <pre className="overflow-auto rounded-md border bg-background p-3 font-mono text-xs whitespace-pre-wrap">
+          <div className="mb-1 font-medium text-muted-foreground text-xs">Evidence / PoC</div>
+          <pre className="overflow-auto whitespace-pre-wrap rounded-md border bg-background p-3 font-mono text-xs">
             {f.evidence}
           </pre>
         </div>
@@ -148,6 +148,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
 
   React.useEffect(() => {
     let active = true;
+    let stop: (() => void) | undefined;
     const load = () => {
       api
         .findings(taskId)
@@ -159,10 +160,19 @@ export function FindingsTab({ taskId }: { taskId: string }) {
         });
     };
     load();
-    const t = setInterval(load, 3000);
+    watchTaskRecords(taskId, (kind) => {
+      if (active && (kind === "findings" || kind === "task")) load();
+    })
+      .then((cleanup) => {
+        if (active) stop = cleanup;
+        else cleanup();
+      })
+      .catch(() => {
+        // Keep the initial snapshot when realtime is unavailable.
+      });
     return () => {
       active = false;
-      clearInterval(t);
+      stop?.();
     };
   }, [taskId]);
 
@@ -175,7 +185,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
       toast.success(`Marked as "${statusMeta("finding", next).label}"`);
     } catch (e) {
       setFindings((cur) => cur.map((x) => (x.id === f.id ? { ...x, status: prev } : x)));
-      toast.error("Update failed: " + (e as Error).message);
+      toast.error(`Update failed: ${(e as Error).message}`);
     }
   }, []);
 
@@ -190,7 +200,7 @@ export function FindingsTab({ taskId }: { taskId: string }) {
   return (
     <Card className="overflow-hidden py-0">
       <CardContent className="px-0">
-        <div className="flex items-center border-b px-4 py-2 text-xs text-muted-foreground">
+        <div className="flex items-center border-b px-4 py-2 text-muted-foreground text-xs">
           <span className="min-w-0 flex-1">Finding</span>
           <button
             type="button"
@@ -215,7 +225,9 @@ export function FindingsTab({ taskId }: { taskId: string }) {
           <Row key={f.id} f={f} contextTaskId={taskId} onStatus={onStatus} />
         ))}
         {items.length === 0 && (
-          <p className="px-4 py-8 text-center text-sm text-muted-foreground">Neither this task nor its directly linked tasks has a confirmed finding yet.</p>
+          <p className="px-4 py-8 text-center text-muted-foreground text-sm">
+            Neither this task nor its directly linked tasks has a confirmed finding yet.
+          </p>
         )}
       </CardContent>
     </Card>

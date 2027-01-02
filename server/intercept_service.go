@@ -2,10 +2,8 @@ package server
 
 import (
 	"context"
-	"database/sql"
-	"encoding/json"
 	"errors"
-	"strconv"
+	"strings"
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/intercept"
@@ -59,7 +57,7 @@ func (service *interceptService) CreateRule(req api.InterceptRuleRequest) (any, 
 	return rule, nil
 }
 
-func (service *interceptService) UpdateRule(id int64, req api.InterceptRuleRequest) (any, error) {
+func (service *interceptService) UpdateRule(id string, req api.InterceptRuleRequest) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -81,7 +79,7 @@ func (service *interceptService) UpdateRule(id int64, req api.InterceptRuleReque
 	return rule, nil
 }
 
-func (service *interceptService) DeleteRule(id int64) error {
+func (service *interceptService) DeleteRule(id string) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
@@ -93,7 +91,7 @@ func (service *interceptService) DeleteRule(id int64) error {
 	return nil
 }
 
-func (service *interceptService) ToggleRule(id int64, enabled bool) error {
+func (service *interceptService) ToggleRule(id string, enabled bool) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
@@ -120,7 +118,7 @@ func (service *interceptService) ListPending() (any, error) {
 	return pending, nil
 }
 
-func (service *interceptService) GetPending(id int64) (any, error) {
+func (service *interceptService) GetPending(id string) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -135,11 +133,11 @@ func (service *interceptService) GetPending(id int64) (any, error) {
 	return pending, nil
 }
 
-func (service *interceptService) DecidePending(id int64, decision string) error {
+func (service *interceptService) DecidePending(id string, decision string) error {
 	return service.decidePendingWithNote(id, decision, "")
 }
 
-func (service *interceptService) decidePendingWithNote(id int64, decision, note string) error {
+func (service *interceptService) decidePendingWithNote(id string, decision, note string) error {
 	if decision != "allowed" && decision != "denied" {
 		return &api.ServiceError{Kind: api.ErrValidation, Message: "decision must be allowed or denied"}
 	}
@@ -152,8 +150,8 @@ func (service *interceptService) decidePendingWithNote(id int64, decision, note 
 	return nil
 }
 
-func (service *interceptService) DecidePendingBatch(ids []int64, decision, note string) (api.BatchApprovalResult, error) {
-	result := api.BatchApprovalResult{Settled: []int64{}, Failed: []api.BatchApprovalFailure{}}
+func (service *interceptService) DecidePendingBatch(ids []string, decision, note string) (api.BatchApprovalResult, error) {
+	result := api.BatchApprovalResult{Settled: []string{}, Failed: []api.BatchApprovalFailure{}}
 	status := "denied"
 	if decision == "allow" {
 		status = "allowed"
@@ -204,7 +202,7 @@ func (service *interceptService) ListHistory(query api.InterceptListQuery) (api.
 	}, nil
 }
 
-func (service *interceptService) GetHistoryDetail(id int64) (any, error) {
+func (service *interceptService) GetHistoryDetail(id string) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -219,7 +217,7 @@ func (service *interceptService) GetHistoryDetail(id int64) (any, error) {
 	return detail, nil
 }
 
-func (service *interceptService) GetHistoryExecution(id int64, conversationQuery string) (map[string]any, error) {
+func (service *interceptService) GetHistoryExecution(id string, conversationQuery string) (map[string]any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -236,7 +234,7 @@ func (service *interceptService) GetHistoryExecution(id int64, conversationQuery
 	}
 	if target == nil {
 		// Conversation deletion cascades approval rows; inspect the optional query ID to report 410 Gone when appropriate.
-		if convID, parseErr := strconv.ParseInt(conversationQuery, 10, 64); parseErr == nil && convID > 0 {
+		if convID := strings.TrimSpace(conversationQuery); convID != "" {
 			conv, getErr := pg.GetConversation(convID)
 			if getErr != nil {
 				return nil, &api.ServiceError{Cause: getErr}
@@ -386,7 +384,7 @@ func (service *interceptService) CreateAssetRule(req api.AssetInterceptRuleReque
 	return rule, nil
 }
 
-func (service *interceptService) UpdateAssetRule(id int64, req api.AssetInterceptRuleRequest) (any, error) {
+func (service *interceptService) UpdateAssetRule(id string, req api.AssetInterceptRuleRequest) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -407,7 +405,7 @@ func (service *interceptService) UpdateAssetRule(id int64, req api.AssetIntercep
 	return rule, nil
 }
 
-func (service *interceptService) DeleteAssetRule(id int64) error {
+func (service *interceptService) DeleteAssetRule(id string) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
@@ -418,7 +416,7 @@ func (service *interceptService) DeleteAssetRule(id int64) error {
 	return nil
 }
 
-func (service *interceptService) ToggleAssetRule(id int64, enabled bool) error {
+func (service *interceptService) ToggleAssetRule(id string, enabled bool) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
@@ -429,7 +427,7 @@ func (service *interceptService) ToggleAssetRule(id int64, enabled bool) error {
 	return nil
 }
 
-func (service *interceptService) ListTaskRules(taskID int64) (any, error) {
+func (service *interceptService) ListTaskRules(taskID string) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -444,7 +442,7 @@ func (service *interceptService) ListTaskRules(taskID int64) (any, error) {
 	return rules, nil
 }
 
-func (service *interceptService) CreateTaskRule(taskID int64, req api.TaskInterceptRuleRequest) (any, error) {
+func (service *interceptService) CreateTaskRule(taskID string, req api.TaskInterceptRuleRequest) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -466,7 +464,7 @@ func (service *interceptService) CreateTaskRule(taskID int64, req api.TaskInterc
 	return rule, nil
 }
 
-func (service *interceptService) UpdateTaskRule(taskID int64, ruleID int64, req api.TaskInterceptRuleRequest) (any, error) {
+func (service *interceptService) UpdateTaskRule(taskID string, ruleID string, req api.TaskInterceptRuleRequest) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -488,7 +486,7 @@ func (service *interceptService) UpdateTaskRule(taskID int64, ruleID int64, req 
 	return rule, nil
 }
 
-func (service *interceptService) DeleteTaskRule(taskID int64, ruleID int64) (bool, error) {
+func (service *interceptService) DeleteTaskRule(taskID string, ruleID string) (bool, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return false, err
@@ -500,7 +498,7 @@ func (service *interceptService) DeleteTaskRule(taskID int64, ruleID int64) (boo
 	return deleted, nil
 }
 
-func (service *interceptService) ToggleTaskRule(taskID int64, ruleID int64, enabled bool) error {
+func (service *interceptService) ToggleTaskRule(taskID string, ruleID string, enabled bool) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
@@ -526,36 +524,17 @@ func (service *interceptService) TargetGatePosture() (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := pg.QueryContext(context.Background(), `
-SELECT t.id, COALESCE(t.name, ''), COALESCE(t.description, ''), COALESCE(t.status, ''),
-       t.target_gate, t.target_gate_opt_out,
-       CASE WHEN t.target_gate IS NOT NULL THEN t.target_gate
-            ELSE EXISTS (SELECT 1 FROM task_scope ts WHERE ts.task_id = t.id) AND NOT t.target_gate_opt_out
-       END AS effective,
-       COALESCE(t.turbo, false)
-FROM tasks t
-WHERE t.deleted_at IS NULL
-  AND COALESCE(t.status, '') NOT IN ('done', 'failed', 'timeout')
-ORDER BY t.id`)
+	rows, err := pg.TargetGatePostureTasks(context.Background())
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
-	defer rows.Close()
 	gateOffTasks := []targetGatePostureTask{}
 	optedOutTasks := []targetGatePostureTask{}
 	turboUnfinishedTasks := 0
-	for rows.Next() {
-		var id int64
-		var task targetGatePostureTask
-		var configured sql.NullBool
-		var turbo bool
-		if err := rows.Scan(&id, &task.Name, &task.Description, &task.Status, &configured, &task.TargetGateOptOut, &task.Effective, &turbo); err != nil {
-			return nil, &api.ServiceError{Cause: err}
-		}
-		task.ID = strconv.FormatInt(id, 10)
-		if configured.Valid {
-			value := configured.Bool
-			task.TargetGate = &value
+	for _, row := range rows {
+		task := targetGatePostureTask{
+			ID: row.ID, Name: row.Name, Description: row.Description, Status: row.Status,
+			TargetGate: row.TargetGate, TargetGateOptOut: row.OptOut, Effective: row.Effective,
 		}
 		if !task.Effective {
 			gateOffTasks = append(gateOffTasks, task)
@@ -563,12 +542,9 @@ ORDER BY t.id`)
 		if task.TargetGateOptOut {
 			optedOutTasks = append(optedOutTasks, task)
 		}
-		if turbo {
+		if row.Turbo {
 			turboUnfinishedTasks++
 		}
-	}
-	if err := rows.Err(); err != nil {
-		return nil, &api.ServiceError{Cause: err}
 	}
 	return map[string]any{
 		"gate_off":               len(gateOffTasks),
@@ -588,11 +564,7 @@ func (service *interceptService) ListTaskTargetPins(taskID string) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	id, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil || id <= 0 {
-		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "bad task id"}
-	}
-	task, err := pg.GetTask(id)
+	task, err := pg.GetTask(taskID)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
@@ -600,14 +572,14 @@ func (service *interceptService) ListTaskTargetPins(taskID string) (any, error) 
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
 	}
 	ctx := context.Background()
-	pins, err := listTaskTargetPins(ctx, pg, "task", strconv.FormatInt(id, 10))
+	pins, err := pg.ListTargetPins(ctx, "task", taskID, false)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
 	if pins == nil {
 		pins = []db.TargetPin{}
 	}
-	state, err := pg.TaskTargetGateState(ctx, id)
+	state, err := pg.TaskTargetGateState(ctx, taskID)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
@@ -621,56 +593,22 @@ func (service *interceptService) ListTaskTargetPins(taskID string) (any, error) 
 	}, nil
 }
 
-func listTaskTargetPins(ctx context.Context, pg *db.DB, scopeType string, scopeID string) ([]db.TargetPin, error) {
-	rows, err := pg.QueryContext(ctx, `
-SELECT id, scope_type, scope_id, target_key, host, port,
-       COALESCE(array_to_json(pinned_ips), '[]')::text, name_only_effective, created_by, revoked_at, created_at
-FROM target_pins
-WHERE scope_type = $1 AND scope_id = $2
-ORDER BY id`, scopeType, scopeID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []db.TargetPin{}
-	for rows.Next() {
-		var pin db.TargetPin
-		var pinnedIPsJSON string
-		if err := rows.Scan(&pin.ID, &pin.ScopeType, &pin.ScopeID, &pin.TargetKey, &pin.Host, &pin.Port,
-			&pinnedIPsJSON, &pin.NameOnlyEffective, &pin.CreatedBy, &pin.RevokedAt, &pin.CreatedAt); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal([]byte(pinnedIPsJSON), &pin.PinnedIPs); err != nil {
-			return nil, err
-		}
-		if pin.PinnedIPs == nil {
-			pin.PinnedIPs = []string{}
-		}
-		out = append(out, pin)
-	}
-	return out, rows.Err()
-}
-
-func (service *interceptService) RevokeTaskTargetPin(taskID string, pinID int64) (any, error) {
+func (service *interceptService) RevokeTaskTargetPin(taskID string, pinID string) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
 	}
-	if pinID <= 0 {
+	if pinID == "" {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "bad target pin id"}
 	}
-	id, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil || id <= 0 {
-		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "bad task id"}
-	}
-	task, err := pg.GetTask(id)
+	task, err := pg.GetTask(taskID)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
 	if task == nil {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "task not found"}
 	}
-	revoked, err := pg.RevokeTargetPin(context.Background(), "task", strconv.FormatInt(id, 10), pinID)
+	revoked, err := pg.RevokeTargetPin(context.Background(), "task", taskID, pinID)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
@@ -685,11 +623,7 @@ func (service *interceptService) SetTaskTargetGate(taskID string, req api.TaskTa
 	if err != nil {
 		return nil, err
 	}
-	id, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil || id <= 0 {
-		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "bad task id"}
-	}
-	task, err := pg.GetTask(id)
+	task, err := pg.GetTask(taskID)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
@@ -702,22 +636,22 @@ func (service *interceptService) SetTaskTargetGate(taskID string, req api.TaskTa
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "target_gate must be auto, true or false"}
 	}
 	ctx := context.Background()
-	oldState, err := pg.TaskTargetGateState(ctx, id)
+	oldState, err := pg.TaskTargetGateState(ctx, taskID)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
 	oldMode := targetGateModeFromState(oldState)
-	if err := pg.SetTaskTargetGateMode(ctx, id, req.Mode); err != nil {
+	if err := pg.SetTaskTargetGateMode(ctx, taskID, req.Mode); err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
-	state, err := pg.TaskTargetGateState(ctx, id)
+	state, err := pg.TaskTargetGateState(ctx, taskID)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
 	newMode := targetGateModeFromState(state)
 	released := int64(0)
 	if !state.Effective {
-		if count, closeErr := pg.ClosePendingTargetApprovals(ctx, strconv.FormatInt(id, 10), "target gate switched off; retry the tool call"); closeErr == nil {
+		if count, closeErr := pg.ClosePendingTargetApprovals(ctx, taskID, "target gate switched off; retry the tool call"); closeErr == nil {
 			released = count
 		}
 	}
@@ -725,7 +659,7 @@ func (service *interceptService) SetTaskTargetGate(taskID string, req api.TaskTa
 		recordTargetGateActivity(service.server, taskID, oldMode, newMode, req.OperatorUsername, req.ClientIP)
 	}
 	return map[string]any{
-		"id":                  strconv.FormatInt(id, 10),
+		"id":                  taskID,
 		"mode":                newMode,
 		"target_gate":         state.Configured,
 		"target_gate_opt_out": state.OptOut,
@@ -739,11 +673,7 @@ func (service *interceptService) SetTaskTurbo(taskID string, req api.TaskTurboRe
 	if err != nil {
 		return nil, err
 	}
-	id, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil || id <= 0 {
-		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "bad task id"}
-	}
-	previous, found, err := pg.SetTaskTurbo(context.Background(), id, req.Turbo)
+	previous, found, err := pg.SetTaskTurbo(context.Background(), taskID, req.Turbo)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
@@ -754,7 +684,7 @@ func (service *interceptService) SetTaskTurbo(taskID string, req api.TaskTurboRe
 		recordTaskTurboActivity(service.server, taskID, previous, req.Turbo, req.OperatorUsername, req.ClientIP)
 	}
 	return map[string]any{
-		"id":       strconv.FormatInt(id, 10),
+		"id":       taskID,
 		"turbo":    req.Turbo,
 		"previous": previous,
 	}, nil

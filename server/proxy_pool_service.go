@@ -56,7 +56,7 @@ type proxyPoolService struct {
 
 type proxyPoolCheckKey struct {
 	server *Server
-	id     int64
+	id     string
 }
 
 var (
@@ -123,7 +123,7 @@ func (service *proxyPoolService) CreateProxyPool(ctx context.Context, req api.Pr
 	return entry, nil
 }
 
-func (service *proxyPoolService) UpdateProxyPool(ctx context.Context, id int64, req api.ProxyPoolRequest) (any, error) {
+func (service *proxyPoolService) UpdateProxyPool(ctx context.Context, id string, req api.ProxyPoolRequest) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -148,7 +148,7 @@ func (service *proxyPoolService) UpdateProxyPool(ctx context.Context, id int64, 
 	return entry, nil
 }
 
-func (service *proxyPoolService) DeleteProxyPool(ctx context.Context, id int64) error {
+func (service *proxyPoolService) DeleteProxyPool(ctx context.Context, id string) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
@@ -159,7 +159,7 @@ func (service *proxyPoolService) DeleteProxyPool(ctx context.Context, id int64) 
 	return nil
 }
 
-func (service *proxyPoolService) ActivateProxyPool(ctx context.Context, id int64) (any, error) {
+func (service *proxyPoolService) ActivateProxyPool(ctx context.Context, id string) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -171,7 +171,7 @@ func (service *proxyPoolService) ActivateProxyPool(ctx context.Context, id int64
 	return applyActivatedProxy(service.server, entry.Address), nil
 }
 
-func (service *proxyPoolService) CheckProxyPool(ctx context.Context, id int64) (any, error) {
+func (service *proxyPoolService) CheckProxyPool(ctx context.Context, id string) (any, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -198,7 +198,7 @@ func (service *proxyPoolService) CheckProxyPool(ctx context.Context, id int64) (
 	return result, nil
 }
 
-func (service *proxyPoolService) beginCheck(id int64) bool {
+func (service *proxyPoolService) beginCheck(id string) bool {
 	key := proxyPoolCheckKey{server: service.server, id: id}
 	proxyPoolChecksMu.Lock()
 	defer proxyPoolChecksMu.Unlock()
@@ -209,7 +209,7 @@ func (service *proxyPoolService) beginCheck(id int64) bool {
 	return true
 }
 
-func (service *proxyPoolService) endCheck(id int64) {
+func (service *proxyPoolService) endCheck(id string) {
 	key := proxyPoolCheckKey{server: service.server, id: id}
 	proxyPoolChecksMu.Lock()
 	delete(proxyPoolChecks, key)

@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 	"github.com/RabbITCybErSeC/IMTREX/notify"
 )
 
@@ -20,29 +22,11 @@ var (
 	ErrEvidenceNotFound = errors.New("the traffic evidence does not exist")
 )
 
-// This lock covers the evidence filesystem as well as its SQL references. All
-// processes sharing the database use it, including readers, exports and GC.
-const findingEvidenceLockKey int64 = 7337741004
-
-func (d *DB) WithEvidenceTx(ctx context.Context, fn func(*sql.Tx) error) error {
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
+func (store *Store) WithEvidenceTx(ctx context.Context, fn func(txApp core.App) error) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if _, err = tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, findingEvidenceLockKey); err != nil {
-		return err
-	}
-	if err = fn(tx); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-type TrafficRef struct {
-	TrafficID string `json:"traffic_id"`
-	Role      string `json:"role"`
-	Note      string `json:"note"`
+	return store.withTransaction("evidence transaction", fn)
 }
 
 func NormalizeTrafficRefs(refs []TrafficRef) ([]TrafficRef, error) {
@@ -71,60 +55,14 @@ func ValidTrafficRole(role string) bool {
 	return role == "baseline" || role == "proof" || role == "verification" || role == "supporting"
 }
 
-type TrafficEvidenceSnapshot struct {
-	ID              string    `json:"id"`
-	SourceTrafficID string    `json:"source_traffic_id"`
-	CapturedAt      int64     `json:"captured_at"`
-	URL             string    `json:"url"`
-	Method          string    `json:"method"`
-	Status          int       `json:"status"`
-	ContentType     string    `json:"content_type"`
-	ReqHead         string    `json:"req_head,omitempty"`
-	RespHead        string    `json:"resp_head,omitempty"`
-	ReqHash         string    `json:"req_hash"`
-	RespHash        string    `json:"resp_hash"`
-	ReqLen          int64     `json:"req_len"`
-	RespLen         int64     `json:"resp_len"`
-	CreatedAt       time.Time `json:"created_at"`
-}
-
-type FindingTrafficBinding struct {
-	ID         int64                   `json:"id,string"`
-	FindingID  int64                   `json:"finding_id,string"`
-	SnapshotID string                  `json:"snapshot_id"`
-	Role       string                  `json:"role"`
-	Note       string                  `json:"note"`
-	Position   int                     `json:"position"`
-	CreatedAt  time.Time               `json:"created_at"`
-	Snapshot   TrafficEvidenceSnapshot `json:"snapshot"`
-}
-
-type FindingTraffic struct {
-	FindingID     int64                   `json:"finding_id,string"`
-	Version       int64                   `json:"version"`
-	ReportVersion int64                   `json:"report_version"`
-	Bindings      []FindingTrafficBinding `json:"bindings"`
-}
-
-type PreparedTrafficEvidence struct {
-	Ref      TrafficRef
-	Snapshot TrafficEvidenceSnapshot
-}
-
-// Normalize makes the snapshot's text columns safe for PostgreSQL. URL and the
-// head blocks come straight off the wire, so a target answering with a non-UTF-8
-// header (a GBK `Content-Disposition: filename=…`, a NUL byte) would otherwise
-// abort the INSERT and roll back the whole finding — losing a confirmed finding
-// over a malformed response header. Applied before hashing so the ID always
-// matches the bytes that actually land in the table.
-func (s TrafficEvidenceSnapshot) Normalize() TrafficEvidenceSnapshot {
-	s.SourceTrafficID = utf8Clean(s.SourceTrafficID)
-	s.URL = utf8Clean(s.URL)
-	s.Method = utf8Clean(s.Method)
-	s.ContentType = utf8Clean(s.ContentType)
-	s.ReqHead = utf8Clean(s.ReqHead)
-	s.RespHead = utf8Clean(s.RespHead)
-	return s
+func (snapshot TrafficEvidenceSnapshot) Normalize() TrafficEvidenceSnapshot {
+	snapshot.SourceTrafficID = cleanUTF8(snapshot.SourceTrafficID)
+	snapshot.URL = cleanUTF8(snapshot.URL)
+	snapshot.Method = cleanUTF8(snapshot.Method)
+	snapshot.ContentType = cleanUTF8(snapshot.ContentType)
+	snapshot.ReqHead = cleanUTF8(snapshot.ReqHead)
+	snapshot.RespHead = cleanUTF8(snapshot.RespHead)
+	return snapshot
 }
 
 func TrafficSnapshotID(snapshot TrafficEvidenceSnapshot) string {
@@ -136,342 +74,517 @@ func TrafficSnapshotID(snapshot TrafficEvidenceSnapshot) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// LockTaskEvidenceTx serializes writes with archive queueing (which locks the
-// same task row). Once queued, its snapshot must not acquire new evidence.
-func LockTaskEvidenceTx(tx *sql.Tx, taskID int64) error {
-	if taskID == 0 {
+func LockTaskEvidenceTx(ctx context.Context, txApp core.App, taskID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if strings.TrimSpace(taskID) == "" {
 		return nil
 	}
-	var deleted sql.NullTime
-	if err := tx.QueryRow(`SELECT deleted_at FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&deleted); err != nil {
+	record, err := txApp.FindRecordById("tasks", taskID)
+	if err != nil {
 		return err
 	}
-	if deleted.Valid {
+	if record.GetString("deleted_at") != "" {
 		return ErrTaskArchiveState
 	}
-	var state string
-	err := tx.QueryRow(`SELECT state FROM task_archives WHERE task_id=$1`, taskID).Scan(&state)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+	archives, err := findByField(txApp, "task_archives", "task_id", taskID)
+	if err != nil {
 		return err
 	}
-	if err == nil && state != ArchiveFailed {
+	if archives != nil && archives.GetString("state") != ArchiveFailed {
 		return ErrTaskArchiveState
 	}
 	return nil
 }
 
-func LockFindingEvidenceTx(tx *sql.Tx, findingID int64, version *int64) error {
-	var taskID sql.NullInt64
-	if err := tx.QueryRow(`SELECT task_id FROM findings WHERE id=$1`, findingID).Scan(&taskID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrFindingNotFound
-		}
+func LockFindingEvidenceTx(ctx context.Context, txApp core.App, findingID string, version *int64) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := LockTaskEvidenceTx(tx, taskID.Int64); err != nil {
+	record, err := txApp.FindRecordById("findings", findingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrFindingNotFound
+	}
+	if err != nil {
 		return err
 	}
-	var current int64
-	if err := tx.QueryRow(`SELECT evidence_version FROM findings WHERE id=$1 FOR UPDATE`, findingID).Scan(&current); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrFindingNotFound
-		}
+	if err := LockTaskEvidenceTx(ctx, txApp, record.GetString("task_id")); err != nil {
 		return err
 	}
-	if version != nil && *version != current {
+	if version != nil && *version != int64(record.GetInt("evidence_version")) {
 		return ErrEvidenceConflict
 	}
 	return nil
 }
 
-func InsertEvidenceSnapshotTx(tx *sql.Tx, s TrafficEvidenceSnapshot) error {
-	if s.ID != TrafficSnapshotID(s) {
+func InsertEvidenceSnapshotTx(txApp core.App, snapshot TrafficEvidenceSnapshot) error {
+	if snapshot.ID != TrafficSnapshotID(snapshot) {
 		return errors.New("the evidence snapshot metadata hash does not match")
 	}
-	// The ID was computed over the normalized form; store those same bytes.
-	id := s.ID
-	s = s.Normalize()
-	s.ID = id
-	if s.CreatedAt.IsZero() {
-		s.CreatedAt = time.Now().UTC()
+	id := snapshot.ID
+	snapshot = snapshot.Normalize()
+	snapshot.ID = id
+	existing, err := findByField(txApp, "traffic_evidence_snapshots", "snapshot_id", id)
+	if err != nil {
+		return err
 	}
-	_, err := tx.Exec(`INSERT INTO traffic_evidence_snapshots
-(id,source_traffic_id,captured_at,url,method,status,content_type,req_head,resp_head,req_hash,resp_hash,req_len,resp_len,created_at)
-VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) ON CONFLICT(id) DO NOTHING`,
-		s.ID, s.SourceTrafficID, s.CapturedAt, s.URL, s.Method, s.Status, s.ContentType, s.ReqHead, s.RespHead, s.ReqHash, s.RespHash, s.ReqLen, s.RespLen, s.CreatedAt)
+	if existing != nil {
+		if existing.GetString("unreferenced_at") != "" {
+			existing.Set("unreferenced_at", "")
+			return txApp.Save(existing)
+		}
+		return nil
+	}
+	_, err = createRecord(txApp, "traffic_evidence_snapshots", map[string]any{
+		"snapshot_id": id, "source_traffic_id": snapshot.SourceTrafficID,
+		"captured_at": snapshot.CapturedAt, "url": snapshot.URL, "method": snapshot.Method,
+		"status": snapshot.Status, "content_type": snapshot.ContentType,
+		"req_head": snapshot.ReqHead, "resp_head": snapshot.RespHead,
+		"req_hash": snapshot.ReqHash, "resp_hash": snapshot.RespHash,
+		"req_len": snapshot.ReqLen, "resp_len": snapshot.RespLen,
+	})
 	return err
 }
 
-func AddFindingTrafficTx(tx *sql.Tx, findingID int64, prepared []PreparedTrafficEvidence) error {
-	var position int
-	if err := tx.QueryRow(`SELECT COALESCE(MAX(position)+1,0) FROM finding_traffic_bindings WHERE finding_id=$1`, findingID).Scan(&position); err != nil {
-		return err
+func AddFindingTrafficTx(txApp core.App, findingID string, prepared []PreparedTrafficEvidence) error {
+	if len(prepared) == 0 {
+		return nil
 	}
+	var maxPosition int
+	_ = txApp.NonconcurrentDB().NewQuery(
+		`SELECT COALESCE(MAX(position), -1) FROM finding_traffic_bindings WHERE finding_id = {:finding}`,
+	).Bind(dbx.Params{"finding": findingID}).Row(&maxPosition)
+	position := maxPosition + 1
 	changed := false
 	for _, item := range prepared {
-		if err := InsertEvidenceSnapshotTx(tx, item.Snapshot); err != nil {
+		if err := InsertEvidenceSnapshotTx(txApp, item.Snapshot); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(`UPDATE traffic_evidence_snapshots SET unreferenced_at=NULL WHERE id=$1`, item.Snapshot.ID); err != nil {
-			return err
-		}
-		res, err := tx.Exec(`INSERT INTO finding_traffic_bindings(finding_id,snapshot_id,role,note,position)
-VALUES($1,$2,$3,$4,$5) ON CONFLICT(finding_id,snapshot_id) DO NOTHING`, findingID, item.Snapshot.ID, item.Ref.Role, item.Ref.Note, position)
+		snapshotRecord, err := findByField(txApp, "traffic_evidence_snapshots", "snapshot_id", item.Snapshot.ID)
 		if err != nil {
 			return err
 		}
-		n, err := res.RowsAffected()
+		if snapshotRecord == nil {
+			return fmt.Errorf("evidence snapshot %s not found after insert", item.Snapshot.ID)
+		}
+		existing, err := findByFilter(txApp, "finding_traffic_bindings",
+			"finding_id = {:finding} && snapshot_id = {:snapshot}",
+			dbx.Params{"finding": findingID, "snapshot": snapshotRecord.Id})
 		if err != nil {
 			return err
 		}
-		if n > 0 {
-			changed = true
-			position++
+		if existing != nil {
+			continue
 		}
+		if _, err := createRecord(txApp, "finding_traffic_bindings", map[string]any{
+			"finding_id": findingID, "snapshot_id": snapshotRecord.Id,
+			"role": item.Ref.Role, "note": item.Ref.Note, "position": position,
+		}); err != nil {
+			return err
+		}
+		position++
+		changed = true
 	}
 	if changed {
-		return bumpEvidenceVersionTx(tx, findingID)
+		return bumpEvidenceVersionTx(txApp, findingID)
 	}
 	return nil
 }
 
-func bumpEvidenceVersionTx(tx *sql.Tx, findingID int64) error {
-	_, err := tx.Exec(`UPDATE findings SET evidence_version=evidence_version+1 WHERE id=$1`, findingID)
-	return err
+func bumpEvidenceVersionTx(txApp core.App, findingID string) error {
+	record, err := txApp.FindRecordById("findings", findingID)
+	if err != nil {
+		return err
+	}
+	record.Set("evidence_version", record.GetInt("evidence_version")+1)
+	return txApp.Save(record)
 }
 
-func FindingTrafficTx(tx *sql.Tx, findingID int64) (*FindingTraffic, error) {
+func FindingTrafficTx(txApp core.App, findingID string) (*FindingTraffic, error) {
 	out := &FindingTraffic{FindingID: findingID, Bindings: []FindingTrafficBinding{}}
-	if err := tx.QueryRow(`SELECT evidence_version,report_evidence_version FROM findings WHERE id=$1`, findingID).Scan(&out.Version, &out.ReportVersion); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrFindingNotFound
-		}
+	finding, err := txApp.FindRecordById("findings", findingID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrFindingNotFound
+	}
+	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(`SELECT b.id,b.finding_id,b.snapshot_id,b.role,b.note,b.position,b.created_at,to_jsonb(s)
-FROM finding_traffic_bindings b JOIN traffic_evidence_snapshots s ON s.id=b.snapshot_id WHERE b.finding_id=$1 ORDER BY b.position,b.id`, findingID)
+	out.Version = int64(finding.GetInt("evidence_version"))
+	out.ReportVersion = int64(finding.GetInt("report_evidence_version"))
+	rows, err := txApp.NonconcurrentDB().NewQuery(`
+SELECT b.id, b.finding_id, COALESCE(s.snapshot_id, ''), COALESCE(b.role, ''), COALESCE(b.note, ''),
+       COALESCE(b.position, 0), COALESCE(b.created, ''),
+       COALESCE(s.snapshot_id, ''), COALESCE(s.source_traffic_id, ''), COALESCE(s.captured_at, 0),
+       COALESCE(s.url, ''), COALESCE(s.method, ''), COALESCE(s.status, 0), COALESCE(s.content_type, ''),
+       COALESCE(s.req_head, ''), COALESCE(s.resp_head, ''), COALESCE(s.req_hash, ''),
+       COALESCE(s.resp_hash, ''), COALESCE(s.req_len, 0), COALESCE(s.resp_len, 0), COALESCE(s.created, '')
+FROM finding_traffic_bindings b
+JOIN traffic_evidence_snapshots s ON s.id = b.snapshot_id
+WHERE b.finding_id = {:finding}
+ORDER BY b.position, b.rowid`).Bind(dbx.Params{"finding": findingID}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var b FindingTrafficBinding
-		var raw []byte
-		if err := rows.Scan(&b.ID, &b.FindingID, &b.SnapshotID, &b.Role, &b.Note, &b.Position, &b.CreatedAt, &raw); err != nil {
+		binding := FindingTrafficBinding{}
+		var snapshot TrafficEvidenceSnapshot
+		var bindingCreated, snapshotHash, snapshotCreated string
+		if err := rows.Scan(&binding.ID, &binding.FindingID, &snapshotHash, &binding.Role, &binding.Note,
+			&binding.Position, &bindingCreated, &snapshot.ID, &snapshot.SourceTrafficID,
+			&snapshot.CapturedAt, &snapshot.URL, &snapshot.Method, &snapshot.Status, &snapshot.ContentType,
+			&snapshot.ReqHead, &snapshot.RespHead, &snapshot.ReqHash, &snapshot.RespHash,
+			&snapshot.ReqLen, &snapshot.RespLen, &snapshotCreated); err != nil {
 			return nil, err
 		}
-		if err := json.Unmarshal(raw, &b.Snapshot); err != nil {
-			return nil, err
-		}
-		out.Bindings = append(out.Bindings, b)
+		binding.SnapshotID = snapshotHash
+		binding.CreatedAt = parsePBTime(bindingCreated)
+		snapshot.ID = snapshotHash
+		snapshot.CreatedAt = parsePBTime(snapshotCreated)
+		binding.Snapshot = snapshot
+		binding.FindingID = findingID
+		out.Bindings = append(out.Bindings, binding)
 	}
 	return out, rows.Err()
 }
 
-func (d *DB) GetFindingTraffic(ctx context.Context, findingID int64) (out *FindingTraffic, err error) {
-	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error { var e error; out, e = FindingTrafficTx(tx, findingID); return e })
-	return
+func (store *Store) GetFindingTraffic(ctx context.Context, findingID string) (*FindingTraffic, error) {
+	var out *FindingTraffic
+	err := store.WithEvidenceTx(ctx, func(txApp core.App) error {
+		var err error
+		out, err = FindingTrafficTx(txApp, findingID)
+		return err
+	})
+	return out, err
 }
 
-func (d *DB) EditFindingTraffic(ctx context.Context, findingID, bindingID, version int64, role, note *string, remove bool, order []int64) error {
+func (store *Store) EditFindingTraffic(ctx context.Context, findingID, bindingID string, version int64, role, note *string, remove bool, order []string) error {
 	if role != nil && !ValidTrafficRole(*role) {
 		return errors.New("invalid traffic role")
 	}
-	return d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
-		if err := LockFindingEvidenceTx(tx, findingID, &version); err != nil {
+	return store.WithEvidenceTx(ctx, func(txApp core.App) error {
+		if err := LockFindingEvidenceTx(ctx, txApp, findingID, &version); err != nil {
 			return err
 		}
 		if order != nil {
-			current, err := FindingTrafficTx(tx, findingID)
+			current, err := FindingTrafficTx(txApp, findingID)
 			if err != nil {
 				return err
 			}
 			if len(order) != len(current.Bindings) {
 				return ErrEvidenceConflict
 			}
-			ids := map[int64]bool{}
-			for _, b := range current.Bindings {
-				ids[b.ID] = true
+			byID := map[string]bool{}
+			for _, binding := range current.Bindings {
+				byID[binding.ID] = true
 			}
 			for position, id := range order {
-				if !ids[id] {
+				if !byID[id] {
 					return ErrEvidenceConflict
 				}
-				delete(ids, id)
-				if _, err := tx.Exec(`UPDATE finding_traffic_bindings SET position=$1 WHERE finding_id=$2 AND id=$3`, position, findingID, id); err != nil {
+				delete(byID, id)
+				record, err := txApp.FindRecordById("finding_traffic_bindings", id)
+				if err != nil {
+					return err
+				}
+				record.Set("position", position)
+				if err := txApp.Save(record); err != nil {
 					return err
 				}
 			}
 		} else {
-			var res sql.Result
-			var err error
-			if remove {
-				res, err = tx.Exec(`DELETE FROM finding_traffic_bindings WHERE finding_id=$1 AND id=$2`, findingID, bindingID)
-			} else {
-				res, err = tx.Exec(`UPDATE finding_traffic_bindings SET role=COALESCE($3,role),note=COALESCE($4,note) WHERE finding_id=$1 AND id=$2`, findingID, bindingID, role, note)
-			}
-			if err != nil {
-				return err
-			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if n == 0 {
+			record, err := txApp.FindRecordById("finding_traffic_bindings", bindingID)
+			if errors.Is(err, sql.ErrNoRows) {
 				return ErrEvidenceNotFound
 			}
+			if err != nil {
+				return err
+			}
+			if record.GetString("finding_id") != findingID {
+				return ErrEvidenceNotFound
+			}
+			if remove {
+				if err := txApp.Delete(record); err != nil {
+					return err
+				}
+			} else {
+				if role != nil {
+					record.Set("role", *role)
+				}
+				if note != nil {
+					record.Set("note", *note)
+				}
+				if err := txApp.Save(record); err != nil {
+					return err
+				}
+			}
 		}
-		return bumpEvidenceVersionTx(tx, findingID)
+		return bumpEvidenceVersionTx(txApp, findingID)
 	})
 }
 
-type RecordFindingInput struct {
-	TaskID, ExplorationID, IntentID                      int64
-	VulnClass, Name, Severity, Summary, Evidence, Worker string
-	AssetIDs                                             []int64
-}
-
-type RecordedFinding struct {
-	FindingID int64           `json:"finding_id,string"`
-	NodeID    int64           `json:"finding_node_id,string"`
-	Traffic   *FindingTraffic `json:"traffic"`
-}
-
-// ctx is the context of this transaction, passed in by the caller (rather than taking
-// context.Background() internally): a notification event added inside the transaction should be bound by the caller's cancellation and timeout too.
-func RecordFindingTx(ctx context.Context, tx *sql.Tx, in RecordFindingInput, prepared []PreparedTrafficEvidence) (*RecordedFinding, error) {
-	if err := LockTaskEvidenceTx(tx, in.TaskID); err != nil {
+func RecordFindingTx(ctx context.Context, txApp core.App, in RecordFindingInput, prepared []PreparedTrafficEvidence) (*RecordedFinding, error) {
+	if err := LockTaskEvidenceTx(ctx, txApp, in.TaskID); err != nil {
 		return nil, err
 	}
-	if in.TaskID > 0 {
-		var expID int64
-		if err := tx.QueryRow(`SELECT exploration_id FROM tasks WHERE id=$1`, in.TaskID).Scan(&expID); err != nil {
+	if in.TaskID != "" {
+		task, err := txApp.FindRecordById("tasks", in.TaskID)
+		if err != nil {
 			return nil, err
 		}
-		if expID != in.ExplorationID {
+		if task.GetString("exploration_id") != in.ExplorationID {
 			return nil, errors.New("the finding's task does not match the exploration record")
 		}
 	}
-	if in.IntentID > 0 {
-		var ok bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM exploration_nodes WHERE id=$1 AND exploration_id=$2 AND kind='intent')`, in.IntentID, in.ExplorationID).Scan(&ok); err != nil {
+	if in.IntentID != "" {
+		intent, err := findByFilter(txApp, "exploration_nodes",
+			"id = {:id} && exploration_id = {:exploration} && kind = 'intent'",
+			dbx.Params{"id": in.IntentID, "exploration": in.ExplorationID})
+		if err != nil {
 			return nil, err
 		}
-		if !ok {
+		if intent == nil {
 			return nil, errors.New("intent_id must be an intent of this task (linked task intents are read-only)")
 		}
 	}
-	payload, _ := json.Marshal(map[string]any{"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary, "evidence": map[string]any{"by": in.Worker, "poc": in.Evidence}})
-	out := &RecordedFinding{}
-	if err := tx.QueryRow(`INSERT INTO exploration_nodes(exploration_id,kind,payload,priority,state,origin)
-VALUES($1,'finding',$2,9,'confirmed',$3) RETURNING id`, in.ExplorationID, string(payload), in.Worker).Scan(&out.NodeID); err != nil {
-		return nil, err
-	}
-	for _, asset := range in.AssetIDs {
-		if _, err := tx.Exec(`INSERT INTO exploration_anchors(node_id,asset_id) VALUES($1,$2) ON CONFLICT DO NOTHING`, out.NodeID, asset); err != nil {
-			return nil, err
-		}
-	}
-	if in.IntentID > 0 {
-		if _, err := tx.Exec(`INSERT INTO exploration_edges(exploration_id,src_id,rel,dst_id) VALUES($1,$2,$3,$4)`, in.ExplorationID, in.IntentID, RelYields, out.NodeID); err != nil {
-			return nil, err
-		}
-	}
-	assets := in.AssetIDs
-	if assets == nil {
-		assets = []int64{}
-	}
-	raw, _ := json.Marshal(assets)
-	if err := tx.QueryRow(`INSERT INTO findings(task_id,node_id,vulnclass,name,severity,summary,evidence,worker,asset_ids)
-VALUES(NULLIF($1,0),$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, in.TaskID, out.NodeID, in.VulnClass, in.Name, in.Severity, in.Summary, in.Evidence, in.Worker, string(raw)).Scan(&out.FindingID); err != nil {
-		return nil, err
-	}
-	// Register a notification event in the **same transaction**: committing then guarantees "the
-	// finding is stored" and "a delivery task exists" are atomically consistent, with no window where
-	// the commit succeeds but nothing was enqueued and the message is lost forever.
-	// A failure here is isolated on a savepoint and does not affect the finding write (see the function comment), so the return value is ignored.
-	RecordNotificationEventTx(ctx, tx, notify.EventFindingCreated, out.FindingID, notify.Snapshot{
-		Kind:      notify.EventFindingCreated,
-		FindingID: out.FindingID,
-		TaskID:    in.TaskID,
-		VulnClass: in.VulnClass,
-		Name:      in.Name,
-		Severity:  in.Severity,
-		Summary:   in.Summary,
-		AssetIDs:  assets,
+	payload, _ := json.Marshal(map[string]any{
+		"vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity, "summary": in.Summary,
+		"evidence": map[string]any{"by": in.Worker, "poc": in.Evidence},
 	})
-	if err := AddFindingTrafficTx(tx, out.FindingID, prepared); err != nil {
+	nodeRecord, err := createRecord(txApp, "exploration_nodes", map[string]any{
+		"exploration_id": in.ExplorationID, "kind": KindFinding, "payload": string(payload),
+		"priority": 9, "state": "confirmed", "origin": in.Worker,
+	})
+	if err != nil {
 		return nil, err
 	}
-	var err error
-	out.Traffic, err = FindingTrafficTx(tx, out.FindingID)
+	out := &RecordedFinding{NodeID: nodeRecord.Id}
+	for _, assetID := range in.AssetIDs {
+		if strings.TrimSpace(assetID) == "" {
+			continue
+		}
+		if err := saveExplorationAnchor(txApp, out.NodeID, assetID); err != nil {
+			return nil, err
+		}
+	}
+	if in.IntentID != "" {
+		if err := saveExplorationEdge(txApp, in.ExplorationID, in.IntentID, RelYields, out.NodeID); err != nil {
+			return nil, err
+		}
+	}
+	assetIDs := in.AssetIDs
+	if assetIDs == nil {
+		assetIDs = []string{}
+	}
+	fields := map[string]any{
+		"node_id": out.NodeID, "vulnclass": in.VulnClass, "name": in.Name, "severity": in.Severity,
+		"summary": in.Summary, "evidence": in.Evidence, "worker": in.Worker, "asset_ids": assetIDs,
+		"status": FindingPending, "evidence_version": 0, "report_evidence_version": 0, "poe_level": 0,
+		"verification_status": VerificationUnverified, "verification_note": "",
+		"counterevidence": "", "confidence_rationale": "", "report_state": ReportStateNone,
+	}
+	if in.TaskID != "" {
+		fields["task_id"] = in.TaskID
+	}
+	findingRecord, err := createRecord(txApp, "findings", fields)
+	if err != nil {
+		return nil, err
+	}
+	out.FindingID = findingRecord.Id
+	recordNotificationEvent(txApp, notify.EventFindingCreated, out.FindingID, notify.Snapshot{
+		Kind: notify.EventFindingCreated, FindingID: out.FindingID, TaskID: in.TaskID,
+		VulnClass: in.VulnClass, Name: in.Name, Severity: in.Severity, Summary: in.Summary,
+		AssetIDs: assetIDs,
+	})
+	if err := AddFindingTrafficTx(txApp, out.FindingID, prepared); err != nil {
+		return nil, err
+	}
+	out.Traffic, err = FindingTrafficTx(txApp, out.FindingID)
 	return out, err
 }
 
-// RecordFinding is the atomic legacy/no-recorder path used by tools and tests.
-func (s *ExplorationStore) RecordFinding(ctx context.Context, in RecordFindingInput) (out *RecordedFinding, err error) {
-	in.ExplorationID = s.expID
-	err = s.db.WithEvidenceTx(ctx, func(tx *sql.Tx) error { var e error; out, e = RecordFindingTx(ctx, tx, in, nil); return e })
+func (exploration *ExplorationStore) RecordFinding(ctx context.Context, in RecordFindingInput) (out *RecordedFinding, err error) {
+	in.ExplorationID = exploration.explorationID
+	err = exploration.store.WithEvidenceTx(ctx, func(txApp core.App) error {
+		var recordErr error
+		out, recordErr = RecordFindingTx(ctx, txApp, in, nil)
+		return recordErr
+	})
 	return
 }
 
-func (d *DB) FindingIDByNodeID(nodeID int64) (id int64, err error) {
-	err = d.QueryRow(`SELECT id FROM findings WHERE node_id=$1`, nodeID).Scan(&id)
-	return
+func (store *Store) FindingIDByNodeID(nodeID string) (string, error) {
+	var id string
+	err := store.NonconcurrentDB().NewQuery(
+		`SELECT id FROM findings WHERE node_id = {:node}`,
+	).Bind(dbx.Params{"node": nodeID}).Row(&id)
+	return id, err
 }
 
-// PopulateFindingTrafficIDs only enriches already-visible nodes. It performs no
-// discovery or ID guessing, and leaves the legacy node ID unchanged.
-func (s *ExplorationStore) PopulateFindingTrafficIDs(nodes []*Node) error {
-	byID := map[int64]*Node{}
-	var args []any
-	var placeholders []string
-	for _, n := range nodes {
-		if n == nil || n.Kind != KindFinding || byID[n.ID] != nil {
+func (exploration *ExplorationStore) PopulateFindingTrafficIDs(nodes []*Node) error {
+	byNodeID := map[string]*Node{}
+	var ids []string
+	for _, node := range nodes {
+		if node == nil || node.Kind != KindFinding || byNodeID[node.ID] != nil {
 			continue
 		}
-		byID[n.ID] = n
-		args = append(args, n.ID)
-		placeholders = append(placeholders, fmt.Sprintf("$%d", len(args)))
+		byNodeID[node.ID] = node
+		ids = append(ids, node.ID)
 	}
-	if len(args) == 0 {
+	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := s.db.Query(`SELECT f.id,f.node_id,(SELECT count(*) FROM finding_traffic_bindings b WHERE b.finding_id=f.id) FROM findings f WHERE f.node_id IN (`+strings.Join(placeholders, ",")+`)`, args...)
+	params := dbx.Params{}
+	placeholders := make([]string, len(ids))
+	for index, id := range ids {
+		name := fmt.Sprintf("id%d", index)
+		params[name] = id
+		placeholders[index] = "{:" + name + "}"
+	}
+	rows, err := exploration.store.NonconcurrentDB().NewQuery(`
+SELECT f.id, f.node_id, (SELECT COUNT(*) FROM finding_traffic_bindings b WHERE b.finding_id = f.id)
+FROM findings f WHERE f.node_id IN (` + strings.Join(placeholders, ",") + `)`).Bind(params).Rows()
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var findingID, nodeID int64
+		var findingID, nodeID string
 		var count int
 		if err := rows.Scan(&findingID, &nodeID, &count); err != nil {
 			return err
 		}
-		n := byID[nodeID]
-		n.FindingID, n.FindingNodeID, n.TrafficCount = findingID, nodeID, count
+		if node := byNodeID[nodeID]; node != nil {
+			node.FindingID, node.FindingNodeID, node.TrafficCount = findingID, nodeID, count
+		}
 	}
 	return rows.Err()
 }
 
-func (d *DB) SetFindingReportVersionByNodeID(ctx context.Context, nodeID int64, report string, version *int64) (n int64, err error) {
-	err = d.WithEvidenceTx(ctx, func(tx *sql.Tx) error {
-		var id int64
-		if err := tx.QueryRow(`SELECT id FROM findings WHERE node_id=$1`, nodeID).Scan(&id); err != nil {
-			if errors.Is(err, sql.ErrNoRows) {
-				return nil
-			}
-			return err
-		}
-		if err := LockFindingEvidenceTx(tx, id, version); err != nil {
-			return err
-		}
-		res, err := tx.Exec(`UPDATE findings SET report=$2,report_evidence_version=COALESCE($3::bigint,CASE WHEN evidence_version=0 THEN 0 ELSE -1 END) WHERE id=$1`, id, report, version)
+func (store *Store) SetFindingReportVersionByNodeID(ctx context.Context, nodeID, report string, version *int64) (int64, error) {
+	updated := false
+	err := store.WithEvidenceTx(ctx, func(txApp core.App) error {
+		updated = false
+		finding, err := findByField(txApp, "findings", "node_id", nodeID)
 		if err != nil {
 			return err
 		}
-		n, err = res.RowsAffected()
-		return err
+		if finding == nil {
+			return nil
+		}
+		if err := LockFindingEvidenceTx(ctx, txApp, finding.Id, version); err != nil {
+			return err
+		}
+		finding.Set("report", report)
+		switch {
+		case version != nil:
+			finding.Set("report_evidence_version", *version)
+		case finding.GetInt("evidence_version") == 0:
+			finding.Set("report_evidence_version", 0)
+		default:
+			finding.Set("report_evidence_version", -1)
+		}
+		if err := txApp.Save(finding); err != nil {
+			return err
+		}
+		updated = true
+		return nil
 	})
-	return
+	if err != nil {
+		return 0, err
+	}
+	if updated {
+		return 1, nil
+	}
+	return 0, nil
+}
+
+func (store *Store) CollectEvidenceSnapshots(ctx context.Context, now time.Time) (map[string]bool, error) {
+	hashes := map[string]bool{}
+	err := store.WithEvidenceTx(ctx, func(txApp core.App) error {
+		rows, err := txApp.NonconcurrentDB().NewQuery(`
+SELECT id, COALESCE(snapshot_id, '') FROM traffic_evidence_snapshots`).Rows()
+		if err != nil {
+			return err
+		}
+		type snapshotRow struct{ id, hash string }
+		var snapshots []snapshotRow
+		for rows.Next() {
+			item := snapshotRow{}
+			if err := rows.Scan(&item.id, &item.hash); err != nil {
+				rows.Close()
+				return err
+			}
+			snapshots = append(snapshots, item)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		bindings, err := txApp.NonconcurrentDB().NewQuery(
+			`SELECT DISTINCT COALESCE(snapshot_id, '') FROM finding_traffic_bindings`,
+		).Rows()
+		if err != nil {
+			return err
+		}
+		referenced := map[string]bool{}
+		for bindings.Next() {
+			var id string
+			if err := bindings.Scan(&id); err != nil {
+				bindings.Close()
+				return err
+			}
+			referenced[id] = true
+		}
+		if err := bindings.Err(); err != nil {
+			bindings.Close()
+			return err
+		}
+		bindings.Close()
+		for _, snapshot := range snapshots {
+			record, err := txApp.FindRecordById("traffic_evidence_snapshots", snapshot.id)
+			if err != nil {
+				return err
+			}
+			if !referenced[snapshot.id] {
+				if record.GetString("unreferenced_at") == "" {
+					record.Set("unreferenced_at", formatPBTime(now))
+					if err := txApp.Save(record); err != nil {
+						return err
+					}
+				}
+				unreferenced := parsePBTime(record.GetString("unreferenced_at"))
+				if !unreferenced.IsZero() && unreferenced.Before(now.Add(-24*time.Hour)) {
+					if err := txApp.Delete(record); err != nil {
+						return err
+					}
+					continue
+				}
+			}
+			hashes[snapshot.hash] = true
+		}
+		rows, err = txApp.NonconcurrentDB().NewQuery(`
+SELECT COALESCE(req_hash, '') FROM traffic_evidence_snapshots
+UNION SELECT COALESCE(resp_hash, '') FROM traffic_evidence_snapshots`).Rows()
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var hash string
+			if err := rows.Scan(&hash); err != nil {
+				rows.Close()
+				return err
+			}
+			hashes[hash] = true
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		return nil
+	})
+	return hashes, err
 }

@@ -46,14 +46,14 @@ type TrafficHookDryRunRequest struct {
 // and bounded dry-run execution.
 type TrafficHookService interface {
 	ListTrafficHooks(ctx context.Context) (any, error)
-	GetTrafficHook(ctx context.Context, id int64) (any, error)
+	GetTrafficHook(ctx context.Context, id string) (any, error)
 	CreateTrafficHook(ctx context.Context, request TrafficHookRequest) (any, error)
-	UpdateTrafficHook(ctx context.Context, id int64, request TrafficHookRequest) (any, error)
-	DeleteTrafficHook(ctx context.Context, id int64) error
-	ToggleTrafficHook(ctx context.Context, id int64, enabled *bool) (any, error)
-	ListTrafficHookVersions(ctx context.Context, id int64) (any, error)
-	RollbackTrafficHook(ctx context.Context, id int64, version int) (any, error)
-	DryRunTrafficHook(ctx context.Context, id int64, request TrafficHookDryRunRequest) (any, error)
+	UpdateTrafficHook(ctx context.Context, id string, request TrafficHookRequest) (any, error)
+	DeleteTrafficHook(ctx context.Context, id string) error
+	ToggleTrafficHook(ctx context.Context, id string, enabled *bool) (any, error)
+	ListTrafficHookVersions(ctx context.Context, id string) (any, error)
+	RollbackTrafficHook(ctx context.Context, id string, version int) (any, error)
+	DryRunTrafficHook(ctx context.Context, id string, request TrafficHookDryRunRequest) (any, error)
 }
 
 type TrafficHookHandler struct {
@@ -89,7 +89,7 @@ func (handler *TrafficHookHandler) listHooks(ginCtx *gin.Context) {
 }
 
 func (handler *TrafficHookHandler) getHook(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid traffic hook id")
+	id, ok := parsePathID(ginCtx, "id", "invalid traffic hook id")
 	if !ok {
 		return
 	}
@@ -116,7 +116,7 @@ func (handler *TrafficHookHandler) createHook(ginCtx *gin.Context) {
 }
 
 func (handler *TrafficHookHandler) updateHook(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid traffic hook id")
+	id, ok := parsePathID(ginCtx, "id", "invalid traffic hook id")
 	if !ok {
 		return
 	}
@@ -134,7 +134,7 @@ func (handler *TrafficHookHandler) updateHook(ginCtx *gin.Context) {
 }
 
 func (handler *TrafficHookHandler) deleteHook(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid traffic hook id")
+	id, ok := parsePathID(ginCtx, "id", "invalid traffic hook id")
 	if !ok {
 		return
 	}
@@ -146,7 +146,7 @@ func (handler *TrafficHookHandler) deleteHook(ginCtx *gin.Context) {
 }
 
 func (handler *TrafficHookHandler) toggleHook(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid traffic hook id")
+	id, ok := parsePathID(ginCtx, "id", "invalid traffic hook id")
 	if !ok {
 		return
 	}
@@ -164,7 +164,7 @@ func (handler *TrafficHookHandler) toggleHook(ginCtx *gin.Context) {
 }
 
 func (handler *TrafficHookHandler) listVersions(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid traffic hook id")
+	id, ok := parsePathID(ginCtx, "id", "invalid traffic hook id")
 	if !ok {
 		return
 	}
@@ -177,7 +177,7 @@ func (handler *TrafficHookHandler) listVersions(ginCtx *gin.Context) {
 }
 
 func (handler *TrafficHookHandler) rollbackHook(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid traffic hook id")
+	id, ok := parsePathID(ginCtx, "id", "invalid traffic hook id")
 	if !ok {
 		return
 	}
@@ -203,7 +203,7 @@ func (handler *TrafficHookHandler) rollbackHook(ginCtx *gin.Context) {
 }
 
 func (handler *TrafficHookHandler) rollbackHookVersion(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid traffic hook id")
+	id, ok := parsePathID(ginCtx, "id", "invalid traffic hook id")
 	if !ok {
 		return
 	}
@@ -220,7 +220,7 @@ func (handler *TrafficHookHandler) rollbackHookVersion(ginCtx *gin.Context) {
 }
 
 func (handler *TrafficHookHandler) dryRunHook(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid traffic hook id")
+	id, ok := parsePathID(ginCtx, "id", "invalid traffic hook id")
 	if !ok {
 		return
 	}

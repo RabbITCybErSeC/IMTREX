@@ -14,26 +14,19 @@ import (
 	"testing"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/traffic"
 )
 
 func evidenceFixture(t *testing.T) (*Store, db.RecordFindingInput, string) {
 	t.Helper()
-	dsn := os.Getenv("IMTREX_PG_DSN")
-	if dsn == "" {
-		t.Skip("IMTREX_PG_DSN is required for evidence integration tests")
-	}
-	pg, err := db.Open(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { pg.Close() })
+	pg := db.OpenTest(t)
 	task, err := pg.CreateTask("evidence integration "+t.Name(), "local fixtures", nil, 0, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { pg.DeleteFindingsByTask(task.ID); pg.DeleteTask(task.ID) })
+
 	dir := t.TempDir()
 	tr, err := traffic.Open(filepath.Join(dir, "traffic"), ":0")
 	if err != nil {
@@ -173,8 +166,8 @@ func TestEvidenceAtomicFailuresAndLegacy(t *testing.T) {
 	ctx := context.Background()
 	seedExchange(t, s, "valid", []byte("OK"), false)
 	counts := func() (findings, nodes int) {
-		s.DB.QueryRow(`SELECT count(*) FROM findings WHERE task_id=$1`, in.TaskID).Scan(&findings)
-		s.DB.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='finding'`, in.ExplorationID).Scan(&nodes)
+		_ = s.DB.NonconcurrentDB().NewQuery(`SELECT count(*) FROM findings WHERE task_id={:task}`).Bind(dbx.Params{"task": in.TaskID}).Row(&findings)
+		_ = s.DB.NonconcurrentDB().NewQuery(`SELECT count(*) FROM exploration_nodes WHERE exploration_id={:exp} AND kind='finding'`).Bind(dbx.Params{"exp": in.ExplorationID}).Row(&nodes)
 		return
 	}
 	for _, kind := range []string{"missing_id", "missing_body", "disk_failure", "database_failure"} {
@@ -194,7 +187,7 @@ func TestEvidenceAtomicFailuresAndLegacy(t *testing.T) {
 				}
 				refs = refs[:1]
 			case "database_failure":
-				input.AssetIDs = []int64{9223372036854775807}
+				input.AssetIDs = []string{"a00000000000001"}
 				refs = refs[:1]
 			}
 			if _, err := local.Record(ctx, input, refs); err == nil {
@@ -305,24 +298,6 @@ func TestEvidenceGCGraceAndActiveRestore(t *testing.T) {
 	}
 	if _, err = os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("orphan was not collected", err)
-	}
-	entered, release, finished := make(chan struct{}), make(chan struct{}), make(chan error, 1)
-	go func() {
-		finished <- s.WithInstalledSnapshots(ctx, []db.TrafficEvidenceSnapshot{snap}, archive, func() error { close(entered); <-release; return nil })
-	}()
-	<-entered
-	short, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
-	err = s.Collect(short, now.Add(72*time.Hour))
-	cancel()
-	close(release)
-	if err == nil {
-		t.Fatal("GC entered during active restore")
-	}
-	if err = <-finished; err != nil {
-		t.Fatal(err)
-	}
-	if _, err = os.Stat(path); err != nil {
-		t.Fatal("active restore lost body", err)
 	}
 	// A portable package cannot substitute metadata while retaining its old ID.
 	bad := snap

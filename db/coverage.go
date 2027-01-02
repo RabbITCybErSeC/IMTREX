@@ -5,130 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
-// CoverageEntry is one row of the Coverage Ledger (task_coverage): a surface x
-// risk class assessment recorded by a worker.
-type CoverageEntry struct {
-	ID        int64     `json:"id"`
-	TaskID    int64     `json:"task_id"`
-	AssetID   *int64    `json:"asset_id,omitempty"`
-	Surface   string    `json:"surface"`
-	RiskClass string    `json:"risk_class"`
-	Status    string    `json:"status"`
-	Notes     string    `json:"notes"`
-	UpdatedBy string    `json:"updated_by"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+type scopedCoverageAsset struct {
+	ID      string
+	Surface string
 }
 
-// FrontierCell is one surface x risk area x actor cell of the Coverage Mode
-// (Active SLAM) frontier matrix.
-type FrontierCell struct {
-	ID        int64     `json:"id"`
-	TaskID    int64     `json:"task_id"`
-	AssetID   int64     `json:"asset_id"`
-	Surface   string    `json:"surface"`
-	RiskArea  string    `json:"risk_area"`
-	Actor     string    `json:"actor"`
-	Status    string    `json:"status"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
-// CoverageSummary aggregates the ledger, gaps, unexamined risk classes, and the
-// Coverage Mode frontier matrix for one task.
-type CoverageSummary struct {
-	TaskID             int64           `json:"task_id"`
-	TaskMode           string          `json:"task_mode"`
-	Entries            []CoverageEntry `json:"entries"`
-	Total              int             `json:"total"`
-	Examined           int             `json:"examined"`
-	RuledOut           int             `json:"ruled_out"`
-	Open               int             `json:"open"`
-	Vulnerable         int             `json:"vulnerable"`
-	Waived             int             `json:"waived"`
-	OutOfScope         int             `json:"out_of_scope"`
-	Gaps               []CoverageEntry `json:"gaps"`
-	UnexaminedClasses  []string        `json:"unexamined_classes"`
-	CompletenessPct    float64         `json:"completeness_pct"`
-	Frontier           []FrontierCell  `json:"frontier"`
-	FrontierTotal      int             `json:"frontier_total"`
-	FrontierOpen       int             `json:"frontier_open"`
-	FrontierInProgress int             `json:"frontier_in_progress"`
-	FrontierVerified   int             `json:"frontier_verified"`
-	FrontierVulnerable int             `json:"frontier_vulnerable"`
-	FrontierOutOfScope int             `json:"frontier_out_of_scope"`
-	FrontierWaived     int             `json:"frontier_waived"`
-	CoverageComplete   bool            `json:"coverage_complete"`
-}
-
-// CoverageEntryInput is one ledger record supplied to RecordCoverageEntry.
-type CoverageEntryInput struct {
-	TaskID    int64
-	AssetID   *int64
-	Surface   string
-	RiskClass string
-	Status    string
-	Notes     string
-	UpdatedBy string
-}
-
-// CoverageFrontierOptions overrides the default risk classes and actors used
-// when materializing the Coverage Mode frontier matrix.
-type CoverageFrontierOptions struct {
-	RiskClasses []string
-	Actors      []string
-}
-
-const (
-	TaskModeGoal     = "goal"
-	TaskModeCoverage = "coverage"
-
-	CoverageStatusExamined   = "examined"
-	CoverageStatusRuledOut   = "ruled_out"
-	CoverageStatusOpen       = "open"
-	CoverageStatusVulnerable = "vulnerable"
-	CoverageStatusWaived     = "waived"
-	CoverageStatusOutOfScope = "out_of_scope"
-
-	FrontierStatusOpen       = "open"
-	FrontierStatusInProgress = "in_progress"
-	FrontierStatusVerified   = "verified"
-	FrontierStatusVulnerable = "vulnerable"
-	FrontierStatusOutOfScope = "out_of_scope"
-	FrontierStatusWaived     = "waived"
-)
-
-var ErrCoverageInvalid = errors.New("invalid coverage entry")
-
-// DefaultCoverageRiskClasses are the risk classes materialized across every
-// in-scope asset and actor for a Coverage Mode task.
-var DefaultCoverageRiskClasses = []string{
-	"injection",
-	"cross_site_scripting",
-	"authentication",
-	"authorization",
-	"session_management",
-	"input_validation",
-	"file_upload",
-	"ssrf",
-	"deserialization",
-	"business_logic",
-	"information_disclosure",
-}
-
-// DefaultCoverageActors are the actor perspectives materialized for each
-// surface x risk area cell.
-var DefaultCoverageActors = []string{"unauthenticated", "authenticated", "admin"}
-
-// TaskMode returns tasks.task_mode for a live task ("goal" when absent).
-func (d *DB) TaskMode(taskID int64) (string, error) {
-	if taskID <= 0 {
+func (store *Store) TaskMode(taskID string) (string, error) {
+	if taskID == "" {
 		return TaskModeGoal, nil
 	}
 	var mode string
-	err := d.QueryRow(`SELECT COALESCE(task_mode,'goal') FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&mode)
+	err := store.NonconcurrentDB().NewQuery(
+		`SELECT COALESCE(task_mode, '') FROM tasks WHERE id = {:id} AND deleted_at = ''`,
+	).Bind(dbx.Params{"id": taskID}).Row(&mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TaskModeGoal, nil
 	}
@@ -142,11 +36,9 @@ func (d *DB) TaskMode(taskID int64) (string, error) {
 	return mode, nil
 }
 
-// SetTaskMode switches a task between goal mode and Coverage Mode. Entering
-// coverage materializes the frontier matrix idempotently.
-func (d *DB) SetTaskMode(taskID int64, mode string) error {
-	if taskID <= 0 {
-		return fmt.Errorf("%w: task id must be positive", ErrCoverageInvalid)
+func (store *Store) SetTaskMode(taskID, mode string) error {
+	if taskID == "" {
+		return fmt.Errorf("%w: task id must be non-empty", ErrCoverageInvalid)
 	}
 	mode = strings.ToLower(strings.TrimSpace(mode))
 	if mode == "" {
@@ -155,40 +47,61 @@ func (d *DB) SetTaskMode(taskID int64, mode string) error {
 	if mode != TaskModeGoal && mode != TaskModeCoverage {
 		return fmt.Errorf("%w: task_mode must be goal or coverage (got %q)", ErrCoverageInvalid, mode)
 	}
-	result, err := d.Exec(`UPDATE tasks SET task_mode=$2 WHERE id=$1 AND deleted_at IS NULL`, taskID, mode)
+	err := store.withTransaction("set task mode", func(txApp core.App) error {
+		record, err := txApp.FindFirstRecordByFilter(
+			"tasks",
+			"id = {:id} && deleted_at = ''",
+			dbx.Params{"id": taskID},
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("task %s not found", taskID)
+		}
+		if err != nil {
+			return err
+		}
+		record.Set("task_mode", mode)
+		return txApp.Save(record)
+	})
 	if err != nil {
 		return err
 	}
-	if rows, _ := result.RowsAffected(); rows == 0 {
-		return fmt.Errorf("task %d not found", taskID)
-	}
 	if mode == TaskModeCoverage {
-		_, err = d.EnsureCoverageFrontier(taskID)
+		_, err = store.EnsureCoverageFrontier(taskID)
 		return err
 	}
 	return nil
 }
 
-// EnsureCoverageFrontier materializes coverage_frontier cells only for tasks in
-// coverage mode. Goal mode tasks are untouched.
-func (d *DB) EnsureCoverageFrontier(taskID int64, options ...CoverageFrontierOptions) (int64, error) {
-	if taskID <= 0 {
+func (store *Store) EnsureCoverageFrontier(taskID string, options ...CoverageFrontierOptions) (int64, error) {
+	if taskID == "" {
 		return 0, nil
 	}
-	mode, err := d.TaskMode(taskID)
+	mode, err := store.TaskMode(taskID)
 	if err != nil {
 		return 0, err
 	}
 	if mode != TaskModeCoverage {
 		return 0, nil
 	}
-	return d.MaterializeCoverageFrontier(taskID, options...)
+	return store.MaterializeCoverageFrontier(taskID, options...)
 }
 
-// MaterializeCoverageFrontier inserts the in-scope assets x risk classes x
-// actors matrix idempotently. Existing cells keep their status.
-func (d *DB) MaterializeCoverageFrontier(taskID int64, options ...CoverageFrontierOptions) (int64, error) {
-	if taskID <= 0 {
+func normalizeCoverageValues(values []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		value = strings.ToLower(strings.TrimSpace(value))
+		if value == "" || seen[value] {
+			continue
+		}
+		seen[value] = true
+		out = append(out, value)
+	}
+	return out
+}
+
+func (store *Store) MaterializeCoverageFrontier(taskID string, options ...CoverageFrontierOptions) (int64, error) {
+	if taskID == "" {
 		return 0, nil
 	}
 	riskClasses := DefaultCoverageRiskClasses
@@ -206,69 +119,91 @@ func (d *DB) MaterializeCoverageFrontier(taskID int64, options ...CoverageFronti
 	if len(riskClasses) == 0 || len(actors) == 0 {
 		return 0, nil
 	}
-	result, err := d.Exec(`
-WITH scoped_asset AS (
-  SELECT DISTINCT asset.id,
-         COALESCE(NULLIF(asset.url,''), NULLIF(asset.domain,''), NULLIF(asset.ip,''),
-                  NULLIF(asset.app_name,''), NULLIF(asset.root_domain,''),
-                  NULLIF(asset.service_name,''), 'asset-' || asset.id::text) AS surface
-  FROM assets asset
-  WHERE $1 = ANY(asset.task_ids)
-     OR EXISTS (
-       SELECT 1
-       FROM task_scope scope
-       WHERE scope.task_id=$1 AND (
-              (scope.kind='company'     AND asset.company_id = scope.company_id)
-           OR (scope.kind='root_domain' AND asset.root_domain = scope.domain)
-           OR (scope.kind='subdomain'   AND asset.domain = scope.domain)
-           OR (scope.kind IN ('ip','cidr') AND (
-                 scope.net >>= try_inet(asset.ip) OR scope.net >>= try_inet(asset.domain)
-              ))
-           OR (scope.kind='icp' AND (
-                 lower(regexp_replace(COALESCE(asset.icp,''), '[[:space:]]+', '', 'g')) = scope.value
-              OR lower(regexp_replace(COALESCE(asset.app_icp,''), '[[:space:]]+', '', 'g')) = scope.value
-              ))
-       )
-     )
-),
-risk_area AS (
-  SELECT DISTINCT entry.risk_area FROM unnest($2::text[]) AS entry(risk_area)
-),
-actor_value AS (
-  SELECT DISTINCT entry.actor FROM unnest($3::text[]) AS entry(actor)
-)
-INSERT INTO coverage_frontier(task_id, asset_id, surface, risk_area, actor)
-SELECT $1, scoped_asset.id, scoped_asset.surface, risk_area.risk_area, actor_value.actor
-FROM scoped_asset
-CROSS JOIN risk_area
-CROSS JOIN actor_value
-ON CONFLICT (task_id, asset_id, risk_area, actor) DO NOTHING`, taskID, riskClasses, actors)
-	if err != nil {
-		return 0, err
-	}
-	inserted, _ := result.RowsAffected()
-	return inserted, nil
-}
-
-func normalizeCoverageValues(values []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(values))
-	for _, value := range values {
-		value = strings.ToLower(strings.TrimSpace(value))
-		if value == "" || seen[value] {
-			continue
+	var inserted int64
+	err := store.withTransaction("materialize coverage frontier", func(txApp core.App) error {
+		inserted = 0
+		rows, err := txApp.NonconcurrentDB().NewQuery(`
+SELECT DISTINCT asset.id,
+       COALESCE(NULLIF(asset.url, ''), NULLIF(asset.domain, ''), NULLIF(asset.ip, ''),
+                NULLIF(asset.app_name, ''), NULLIF(asset.root_domain, ''),
+                NULLIF(asset.service_name, ''), 'asset-' || asset.id)
+FROM assets asset
+WHERE EXISTS (
+        SELECT 1 FROM json_each(CASE WHEN json_valid(asset.task_ids) THEN asset.task_ids ELSE '[]' END)
+        WHERE json_each.value = {:task}
+      )
+   OR EXISTS (
+        SELECT 1 FROM task_scope scope
+        WHERE scope.task_id = {:task} AND ` + taskScopeMatchSQL("asset", "scope") + `
+      )
+ORDER BY asset.id`).Bind(dbx.Params{"task": taskID}).Rows()
+		if err != nil {
+			return err
 		}
-		seen[value] = true
-		out = append(out, value)
-	}
-	return out
+		var scoped []scopedCoverageAsset
+		for rows.Next() {
+			var asset scopedCoverageAsset
+			if err := rows.Scan(&asset.ID, &asset.Surface); err != nil {
+				rows.Close()
+				return err
+			}
+			scoped = append(scoped, asset)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		existing := map[string]bool{}
+		cellRows, err := txApp.NonconcurrentDB().NewQuery(
+			`SELECT asset_id, risk_area, actor FROM coverage_frontier WHERE task_id = {:task}`,
+		).Bind(dbx.Params{"task": taskID}).Rows()
+		if err != nil {
+			return err
+		}
+		for cellRows.Next() {
+			var assetID, riskArea, actor string
+			if err := cellRows.Scan(&assetID, &riskArea, &actor); err != nil {
+				cellRows.Close()
+				return err
+			}
+			existing[assetID+"\x00"+riskArea+"\x00"+actor] = true
+		}
+		if err := cellRows.Err(); err != nil {
+			cellRows.Close()
+			return err
+		}
+		cellRows.Close()
+
+		for _, asset := range scoped {
+			for _, riskArea := range riskClasses {
+				for _, actor := range actors {
+					if existing[asset.ID+"\x00"+riskArea+"\x00"+actor] {
+						continue
+					}
+					if _, err := createRecord(txApp, "coverage_frontier", map[string]any{
+						"task_id":   taskID,
+						"asset_id":  asset.ID,
+						"surface":   asset.Surface,
+						"risk_area": riskArea,
+						"actor":     actor,
+						"status":    FrontierStatusOpen,
+					}); err != nil {
+						return err
+					}
+					inserted++
+				}
+			}
+		}
+		return nil
+	})
+	return inserted, err
 }
 
-// RecordCoverageEntry appends one Coverage Ledger row and advances matching
-// coverage_frontier cells to the equivalent frontier status.
-func (d *DB) RecordCoverageEntry(input CoverageEntryInput) (*CoverageEntry, error) {
-	if input.TaskID <= 0 {
-		return nil, fmt.Errorf("%w: task_id must be positive", ErrCoverageInvalid)
+func (store *Store) RecordCoverageEntry(input CoverageEntryInput) (*CoverageEntry, error) {
+	if input.TaskID == "" {
+		return nil, fmt.Errorf("%w: task_id must be non-empty", ErrCoverageInvalid)
 	}
 	surface := strings.TrimSpace(input.Surface)
 	if surface == "" {
@@ -282,52 +217,87 @@ func (d *DB) RecordCoverageEntry(input CoverageEntryInput) (*CoverageEntry, erro
 	if err != nil {
 		return nil, err
 	}
-	if input.AssetID != nil && *input.AssetID <= 0 {
-		return nil, fmt.Errorf("%w: asset_id must be positive", ErrCoverageInvalid)
+	if input.AssetID != nil && strings.TrimSpace(*input.AssetID) == "" {
+		return nil, fmt.Errorf("%w: asset_id must be non-empty", ErrCoverageInvalid)
 	}
 	updatedBy := strings.TrimSpace(input.UpdatedBy)
 	if updatedBy == "" {
 		updatedBy = "worker"
 	}
-	if _, err := d.EnsureCoverageFrontier(input.TaskID); err != nil {
+	if _, err := store.EnsureCoverageFrontier(input.TaskID); err != nil {
 		return nil, err
 	}
-
-	tx, err := d.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-	var entry CoverageEntry
-	var assetID sql.NullInt64
-	if err := tx.QueryRow(`
-INSERT INTO task_coverage(task_id, asset_id, surface, risk_class, status, notes, updated_by)
-VALUES ($1,$2,$3,$4,$5,$6,$7)
-RETURNING id, task_id, asset_id, surface, risk_class, status, notes, updated_by, created_at, updated_at`,
-		input.TaskID, input.AssetID, surface, riskClass, status, strings.TrimSpace(input.Notes), updatedBy).
-		Scan(&entry.ID, &entry.TaskID, &assetID, &entry.Surface, &entry.RiskClass, &entry.Status,
-			&entry.Notes, &entry.UpdatedBy, &entry.CreatedAt, &entry.UpdatedAt); err != nil {
-		return nil, err
-	}
-	if assetID.Valid {
-		id := assetID.Int64
-		entry.AssetID = &id
-	}
-	frontierStatus := frontierStatusForCoverage(status)
-	var assetValue any
+	assetID := ""
 	if input.AssetID != nil {
-		assetValue = *input.AssetID
+		assetID = *input.AssetID
 	}
-	if _, err := tx.Exec(`
-UPDATE coverage_frontier
-SET status=$5, updated_at=now()
-WHERE task_id=$1 AND lower(risk_area)=lower($2)
-  AND (($3::bigint IS NOT NULL AND asset_id=$3) OR ($3::bigint IS NULL AND surface=$4))
-  AND status IN ('open','in_progress')`,
-		input.TaskID, riskClass, assetValue, surface, frontierStatus); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
+	var entry CoverageEntry
+	err = store.withTransaction("record coverage entry", func(txApp core.App) error {
+		record, err := createRecord(txApp, "task_coverage", map[string]any{
+			"task_id":    input.TaskID,
+			"asset_id":   assetID,
+			"surface":    surface,
+			"risk_class": riskClass,
+			"status":     status,
+			"notes":      strings.TrimSpace(input.Notes),
+			"updated_by": updatedBy,
+		})
+		if err != nil {
+			return err
+		}
+		entry = CoverageEntry{
+			ID:        record.Id,
+			TaskID:    input.TaskID,
+			Surface:   surface,
+			RiskClass: riskClass,
+			Status:    status,
+			Notes:     strings.TrimSpace(input.Notes),
+			UpdatedBy: updatedBy,
+			CreatedAt: record.GetDateTime("created").Time(),
+			UpdatedAt: record.GetDateTime("updated").Time(),
+		}
+		if assetID != "" {
+			value := assetID
+			entry.AssetID = &value
+		}
+		frontierStatus := frontierStatusForCoverage(status)
+		rows, err := txApp.NonconcurrentDB().NewQuery(`
+SELECT id FROM coverage_frontier
+WHERE task_id = {:task} AND LOWER(risk_area) = LOWER({:risk})
+  AND (({:asset} <> '' AND asset_id = {:asset}) OR ({:asset} = '' AND surface = {:surface}))
+  AND status IN ('open','in_progress')`).Bind(dbx.Params{
+			"task": input.TaskID, "risk": riskClass, "asset": assetID, "surface": surface,
+		}).Rows()
+		if err != nil {
+			return err
+		}
+		var cellIDs []string
+		for rows.Next() {
+			var cellID string
+			if err := rows.Scan(&cellID); err != nil {
+				rows.Close()
+				return err
+			}
+			cellIDs = append(cellIDs, cellID)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, cellID := range cellIDs {
+			cell, err := txApp.FindRecordById("coverage_frontier", cellID)
+			if err != nil {
+				return err
+			}
+			cell.Set("status", frontierStatus)
+			if err := txApp.Save(cell); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
 	return &entry, nil
@@ -368,75 +338,95 @@ func frontierStatusForCoverage(status string) string {
 	}
 }
 
-// SetFrontierCellStatus updates one cell of a task's frontier matrix.
-func (d *DB) SetFrontierCellStatus(taskID, cellID int64, status string) (bool, error) {
-	if taskID <= 0 || cellID <= 0 {
-		return false, fmt.Errorf("%w: task id and cell id must be positive", ErrCoverageInvalid)
+func (store *Store) SetFrontierCellStatus(taskID, cellID, status string) (bool, error) {
+	if taskID == "" || cellID == "" {
+		return false, fmt.Errorf("%w: task id and cell id must be non-empty", ErrCoverageInvalid)
 	}
 	normalized, err := normalizeFrontierStatus(status)
 	if err != nil {
 		return false, err
 	}
-	result, err := d.Exec(`UPDATE coverage_frontier SET status=$3, updated_at=now() WHERE id=$2 AND task_id=$1`, taskID, cellID, normalized)
-	if err != nil {
-		return false, err
-	}
-	rows, _ := result.RowsAffected()
-	return rows > 0, nil
+	changed := false
+	err = store.withTransaction("set frontier cell status", func(txApp core.App) error {
+		changed = false
+		record, err := txApp.FindFirstRecordByFilter(
+			"coverage_frontier",
+			"id = {:id} && task_id = {:task}",
+			dbx.Params{"id": cellID, "task": taskID},
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		record.Set("status", normalized)
+		if err := txApp.Save(record); err != nil {
+			return err
+		}
+		changed = true
+		return nil
+	})
+	return changed, err
 }
 
-// ListCoverageEntries returns one task's ledger entries newest first.
-func (d *DB) ListCoverageEntries(taskID int64) ([]CoverageEntry, error) {
-	rows, err := d.Query(`
-SELECT id, task_id, asset_id, surface, risk_class, status, notes, updated_by, created_at, updated_at
-FROM task_coverage WHERE task_id=$1 ORDER BY id DESC`, taskID)
+func (store *Store) ListCoverageEntries(taskID string) ([]CoverageEntry, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT id, task_id, COALESCE(asset_id, ''), surface, risk_class, status,
+       COALESCE(notes, ''), COALESCE(updated_by, ''), COALESCE(created, ''), COALESCE(updated, '')
+FROM task_coverage WHERE task_id = {:task}
+ORDER BY created DESC, rowid DESC`).Bind(dbx.Params{"task": taskID}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	entries := []CoverageEntry{}
+	out := []CoverageEntry{}
 	for rows.Next() {
 		var entry CoverageEntry
-		var assetID sql.NullInt64
-		if err := rows.Scan(&entry.ID, &entry.TaskID, &assetID, &entry.Surface, &entry.RiskClass,
-			&entry.Status, &entry.Notes, &entry.UpdatedBy, &entry.CreatedAt, &entry.UpdatedAt); err != nil {
+		var assetID, createdAt, updatedAt string
+		if err := rows.Scan(
+			&entry.ID, &entry.TaskID, &assetID, &entry.Surface, &entry.RiskClass,
+			&entry.Status, &entry.Notes, &entry.UpdatedBy, &createdAt, &updatedAt,
+		); err != nil {
 			return nil, err
 		}
-		if assetID.Valid {
-			id := assetID.Int64
-			entry.AssetID = &id
+		if assetID != "" {
+			value := assetID
+			entry.AssetID = &value
 		}
-		entries = append(entries, entry)
+		entry.CreatedAt = parsePBTime(createdAt)
+		entry.UpdatedAt = parsePBTime(updatedAt)
+		out = append(out, entry)
 	}
-	return entries, rows.Err()
+	return out, rows.Err()
 }
 
-// ListCoverageFrontier returns one task's frontier cells in stable matrix order.
-func (d *DB) ListCoverageFrontier(taskID int64) ([]FrontierCell, error) {
-	rows, err := d.Query(`
-SELECT id, task_id, asset_id, surface, risk_area, actor, status, updated_at
-FROM coverage_frontier WHERE task_id=$1
-ORDER BY asset_id, risk_area, actor, id`, taskID)
+func (store *Store) ListCoverageFrontier(taskID string) ([]FrontierCell, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT id, task_id, COALESCE(asset_id, ''), surface, risk_area, actor, status, COALESCE(updated, '')
+FROM coverage_frontier WHERE task_id = {:task}
+ORDER BY asset_id, risk_area, actor, rowid`).Bind(dbx.Params{"task": taskID}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	cells := []FrontierCell{}
+	out := []FrontierCell{}
 	for rows.Next() {
 		var cell FrontierCell
-		if err := rows.Scan(&cell.ID, &cell.TaskID, &cell.AssetID, &cell.Surface, &cell.RiskArea,
-			&cell.Actor, &cell.Status, &cell.UpdatedAt); err != nil {
+		var updatedAt string
+		if err := rows.Scan(
+			&cell.ID, &cell.TaskID, &cell.AssetID, &cell.Surface, &cell.RiskArea,
+			&cell.Actor, &cell.Status, &updatedAt,
+		); err != nil {
 			return nil, err
 		}
-		cells = append(cells, cell)
+		cell.UpdatedAt = parsePBTime(updatedAt)
+		out = append(out, cell)
 	}
-	return cells, rows.Err()
+	return out, rows.Err()
 }
 
-// CoverageSummary reads the ledger and frontier for one task in a fixed number
-// of batched queries (no per-entry or per-asset round trips). In coverage mode
-// it materializes missing cells first.
-func (d *DB) CoverageSummary(taskID int64) (*CoverageSummary, error) {
+func (store *Store) CoverageSummary(taskID string) (*CoverageSummary, error) {
 	summary := &CoverageSummary{
 		TaskID:            taskID,
 		TaskMode:          TaskModeGoal,
@@ -445,20 +435,20 @@ func (d *DB) CoverageSummary(taskID int64) (*CoverageSummary, error) {
 		UnexaminedClasses: []string{},
 		Frontier:          []FrontierCell{},
 	}
-	if taskID <= 0 {
+	if taskID == "" {
 		return summary, nil
 	}
-	mode, err := d.TaskMode(taskID)
+	mode, err := store.TaskMode(taskID)
 	if err != nil {
 		return nil, err
 	}
 	summary.TaskMode = mode
 	if mode == TaskModeCoverage {
-		if _, err := d.EnsureCoverageFrontier(taskID); err != nil {
+		if _, err := store.EnsureCoverageFrontier(taskID); err != nil {
 			return nil, err
 		}
 	}
-	entries, err := d.ListCoverageEntries(taskID)
+	entries, err := store.ListCoverageEntries(taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -489,7 +479,7 @@ func (d *DB) CoverageSummary(taskID int64) (*CoverageSummary, error) {
 			summary.UnexaminedClasses = append(summary.UnexaminedClasses, strings.ToLower(riskClass))
 		}
 	}
-	cells, err := d.ListCoverageFrontier(taskID)
+	cells, err := store.ListCoverageFrontier(taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -522,57 +512,57 @@ func (d *DB) CoverageSummary(taskID int64) (*CoverageSummary, error) {
 	return summary, nil
 }
 
-// CoverageCompletionBlocked reports whether a coverage-mode task still has
-// open or in_progress frontier cells. Goal-mode tasks are never blocked.
-func (d *DB) CoverageCompletionBlocked(taskID int64) (bool, error) {
-	if taskID <= 0 {
+func (store *Store) CoverageCompletionBlocked(taskID string) (bool, error) {
+	if taskID == "" {
 		return false, nil
 	}
-	mode, err := d.TaskMode(taskID)
+	mode, err := store.TaskMode(taskID)
 	if err != nil {
 		return false, err
 	}
 	if mode != TaskModeCoverage {
 		return false, nil
 	}
-	if _, err := d.EnsureCoverageFrontier(taskID); err != nil {
+	if _, err := store.EnsureCoverageFrontier(taskID); err != nil {
 		return false, err
 	}
 	var open int
-	if err := d.QueryRow(`SELECT COUNT(*) FROM coverage_frontier WHERE task_id=$1 AND status IN ('open','in_progress')`, taskID).Scan(&open); err != nil {
+	if err := store.NonconcurrentDB().NewQuery(
+		`SELECT COUNT(*) FROM coverage_frontier WHERE task_id = {:task} AND status IN ('open','in_progress')`,
+	).Bind(dbx.Params{"task": taskID}).Row(&open); err != nil {
 		return false, err
 	}
 	return open > 0, nil
 }
 
-func (s *ExplorationStore) TaskMode(taskID int64) (string, error) {
-	return s.db.TaskMode(taskID)
+func (exploration *ExplorationStore) TaskMode(taskID string) (string, error) {
+	return exploration.store.TaskMode(taskID)
 }
 
-func (s *ExplorationStore) CoverageSummary(taskID int64) (*CoverageSummary, error) {
-	return s.db.CoverageSummary(taskID)
+func (exploration *ExplorationStore) CoverageSummary(taskID string) (*CoverageSummary, error) {
+	return exploration.store.CoverageSummary(taskID)
 }
 
-func (s *ExplorationStore) RecordCoverageEntry(input CoverageEntryInput) (*CoverageEntry, error) {
-	return s.db.RecordCoverageEntry(input)
+func (exploration *ExplorationStore) RecordCoverageEntry(input CoverageEntryInput) (*CoverageEntry, error) {
+	return exploration.store.RecordCoverageEntry(input)
 }
 
-func (s *ExplorationStore) EnsureCoverageFrontier(taskID int64, options ...CoverageFrontierOptions) (int64, error) {
-	return s.db.EnsureCoverageFrontier(taskID, options...)
+func (exploration *ExplorationStore) EnsureCoverageFrontier(taskID string, options ...CoverageFrontierOptions) (int64, error) {
+	return exploration.store.EnsureCoverageFrontier(taskID, options...)
 }
 
-func (s *ExplorationStore) CoverageCompletionBlocked(taskID int64) (bool, error) {
-	return s.db.CoverageCompletionBlocked(taskID)
+func (exploration *ExplorationStore) CoverageCompletionBlocked(taskID string) (bool, error) {
+	return exploration.store.CoverageCompletionBlocked(taskID)
 }
 
-func (s *AssetStore) CoverageSummary(taskID int64) (*CoverageSummary, error) {
-	return s.db.CoverageSummary(taskID)
+func (assets *AssetStore) CoverageSummary(taskID string) (*CoverageSummary, error) {
+	return assets.store.CoverageSummary(taskID)
 }
 
-func (s *AssetStore) MaterializeCoverageFrontier(taskID int64, options ...CoverageFrontierOptions) (int64, error) {
-	return s.db.MaterializeCoverageFrontier(taskID, options...)
+func (assets *AssetStore) MaterializeCoverageFrontier(taskID string, options ...CoverageFrontierOptions) (int64, error) {
+	return assets.store.MaterializeCoverageFrontier(taskID, options...)
 }
 
-func (s *AssetStore) EnsureCoverageFrontier(taskID int64, options ...CoverageFrontierOptions) (int64, error) {
-	return s.db.EnsureCoverageFrontier(taskID, options...)
+func (assets *AssetStore) EnsureCoverageFrontier(taskID string, options ...CoverageFrontierOptions) (int64, error) {
+	return assets.store.EnsureCoverageFrontier(taskID, options...)
 }

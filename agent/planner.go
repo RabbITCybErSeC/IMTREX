@@ -25,33 +25,33 @@ type Planner struct {
 	findingRecorder   FindingRecorder
 	prov              llm.Provider
 	model             string
-	tx                *transcript.Store                      // raw LLM conversation persistence (nil = off)
-	window            int                                    // context window in tokens (for compaction)
-	windowFn          func() int                             // optional dynamic task-chain minimum
-	maxTurns          int                                    // max agent turns per run (0 = unlimited)
-	killWork          func(intentID int64) error             // engine callback to terminate a running work (nil = off)
-	steerWork         func(intentID int64, msg string) error // engine callback to steer a running work mid-run (nil = off)
-	proxyAddr         string                                 // recording proxy for WebFetch (empty = direct)
-	proxyCACert       string                                 // recording proxy's CA cert path (HTTPS verify)
-	webSearch         WebSearchOpts                          // web_search tool backend selection (off by default)
-	workDir           string                                 // shared work dir (surfaced in prompt as artifact-output target)
-	injectConstraints func() bool                            // resolver: inject task operation constraints into system prompt? (nil = yes)
-	nonStreamingFn    func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
-	noaEnabledFn      func() bool                            // resolver: use experimental noa compaction? (nil = off)
-	maxTokensFn       func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
-	compactor         *Compactor                             // cold-node compaction (§7); nil = disabled
-	guard             *guard.Guard                           // optional intercept-rule hooks (nil = no platform deny rules)
+	tx                *transcript.Store                       // raw LLM conversation persistence (nil = off)
+	window            int                                     // context window in tokens (for compaction)
+	windowFn          func() int                              // optional dynamic task-chain minimum
+	maxTurns          int                                     // max agent turns per run (0 = unlimited)
+	killWork          func(intentID string) error             // engine callback to terminate a running work (nil = off)
+	steerWork         func(intentID string, msg string) error // engine callback to steer a running work mid-run (nil = off)
+	proxyAddr         string                                  // recording proxy for WebFetch (empty = direct)
+	proxyCACert       string                                  // recording proxy's CA cert path (HTTPS verify)
+	webSearch         WebSearchOpts                           // web_search tool backend selection (off by default)
+	workDir           string                                  // shared work dir (surfaced in prompt as artifact-output target)
+	injectConstraints func() bool                             // resolver: inject task operation constraints into system prompt? (nil = yes)
+	nonStreamingFn    func() bool                             // resolver: use non-streaming (Complete) path? (nil = streaming)
+	noaEnabledFn      func() bool                             // resolver: use experimental noa compaction? (nil = off)
+	maxTokensFn       func() int                              // resolver: per-reply output cap (nil/0 = send no cap)
+	compactor         *Compactor                              // cold-node compaction (§7); nil = disabled
+	guard             *guard.Guard                            // optional intercept-rule hooks (nil = no platform deny rules)
 
 	// todos keeps ONE plan-scratchpad per task (keyed by exploration id) so the
 	// planner's multi-step plan survives across wake-ups — each Plan() is a fresh
 	// session, but the shared store lets it record a serial exploit chain once and
 	// dispatch it step-by-step over rounds instead of front-loading it in parallel.
 	todoMu sync.Mutex
-	todos  map[int64]*actool.TodoStore
+	todos  map[string]*actool.TodoStore
 }
 
 func NewPlanner(prov llm.Provider, model, workDir string, tx *transcript.Store, window, maxTurns int) *Planner {
-	return &Planner{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, todos: map[int64]*actool.TodoStore{}}
+	return &Planner{prov: prov, model: model, workDir: workDir, tx: tx, window: window, maxTurns: maxTurns, todos: map[string]*actool.TodoStore{}}
 }
 
 func (p *Planner) SetCompactionWindowResolver(fn func() int) { p.windowFn = fn }
@@ -111,7 +111,7 @@ func (p *Planner) wantConstraints() bool { return p.injectConstraints == nil || 
 
 // todoFor returns the task's persistent planning todo store, creating it on first
 // use. Shared across all of this task's planner wake-ups.
-func (p *Planner) todoFor(expID int64) *actool.TodoStore {
+func (p *Planner) todoFor(expID string) *actool.TodoStore {
 	p.todoMu.Lock()
 	defer p.todoMu.Unlock()
 	s := p.todos[expID]
@@ -124,11 +124,11 @@ func (p *Planner) todoFor(expID int64) *actool.TodoStore {
 
 // SetKillWork wires the engine's per-work terminate callback so the planner's
 // kill_work tool can stop a single running worker.
-func (p *Planner) SetKillWork(fn func(intentID int64) error) { p.killWork = fn }
+func (p *Planner) SetKillWork(fn func(intentID string) error) { p.killWork = fn }
 
 // SetSteerWork wires the engine's per-work steering callback so the planner's
 // steer_work tool can inject a mid-run course-correction into a running worker.
-func (p *Planner) SetSteerWork(fn func(intentID int64, msg string) error) { p.steerWork = fn }
+func (p *Planner) SetSteerWork(fn func(intentID string, msg string) error) { p.steerWork = fn }
 
 // renderPlannerTodos formats the persistent planning todo for injection into the
 // wake-up prompt (empty when there are no todos yet — first wake-up).
@@ -165,7 +165,7 @@ func renderPlannerTodos(items []actool.Todo) string {
 //	            stopped (not deleted) and the reason is attached to it as a fact.
 type TriggerEvent struct {
 	Kind     string
-	IntentID int64
+	IntentID string
 	Detail   string
 	Summary  string   // Kind=="cancelled" only: the intent summary captured before deletion (the node no longer exists after a hard delete and cannot be looked up)
 	Goals    []string // Kind=="goal" only: the goal texts added by this set_goals call (one or more)
@@ -203,16 +203,16 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 		case "goal_edited":
 			b.WriteString(fmt.Sprintf("\n- The human edited a goal, from %q to %q -- adjust the exploration directions to the new goal (stop dispatching the old direction if it no longer applies).", ev.OldGoal, ev.NewGoal))
 		case "finding":
-			b.WriteString(fmt.Sprintf("\n- The worker of intent #%d (%s) reported a finding: %s", ev.IntentID, WrapUntrustedData("intent-summary", intentSummary(ts, ev.IntentID)), WrapUntrustedData("finding-summary", ev.Detail)))
+			b.WriteString(fmt.Sprintf("\n- The worker of intent #%s (%s) reported a finding: %s", ev.IntentID, WrapUntrustedData("intent-summary", intentSummary(ts, ev.IntentID)), WrapUntrustedData("finding-summary", ev.Detail)))
 		case "cancelled":
 			// Prefer the Summary captured at deletion time (the node no longer exists after a hard delete, so intentSummary cannot find it).
 			sm := ev.Summary
 			if sm == "" {
 				sm = intentSummary(ts, ev.IntentID)
 			}
-			b.WriteString(fmt.Sprintf("\n- Intent #%d was deleted by the user; its content was: %s, and the reason was: %s. That intent is deleted (it will not run); re-plan accordingly.", ev.IntentID, WrapUntrustedData("intent-summary", sm), ev.Detail))
+			b.WriteString(fmt.Sprintf("\n- Intent #%s was deleted by the user; its content was: %s, and the reason was: %s. That intent is deleted (it will not run); re-plan accordingly.", ev.IntentID, WrapUntrustedData("intent-summary", sm), ev.Detail))
 		default: // "done"
-			b.WriteString(fmt.Sprintf("\n- The worker of intent #%d (%s) finished with the conclusion: %s", ev.IntentID, WrapUntrustedData("intent-summary", intentSummary(ts, ev.IntentID)), WrapUntrustedData("worker-output", workerOutput(ts, ev.IntentID))))
+			b.WriteString(fmt.Sprintf("\n- The worker of intent #%s (%s) finished with the conclusion: %s", ev.IntentID, WrapUntrustedData("intent-summary", intentSummary(ts, ev.IntentID)), WrapUntrustedData("worker-output", workerOutput(ts, ev.IntentID))))
 			if fids := factIDsYielded(ts, ev.IntentID); fids != "" {
 				b.WriteString(fmt.Sprintf("; the fact ids newly produced by this intent: %s ", fids))
 			}
@@ -225,20 +225,20 @@ func renderTriggers(ts *db.ExplorationStore, evs []TriggerEvent) string {
 // factIDsYielded lists the fact ids an intent produced this run as "#12, #15", so the
 // planner can jump straight to the round's incremental facts. Empty (best-effort) when
 // the intent yielded no facts or the lookup fails.
-func factIDsYielded(ts *db.ExplorationStore, id int64) string {
+func factIDsYielded(ts *db.ExplorationStore, id string) string {
 	ids, err := ts.FactsYielded(id)
 	if err != nil || len(ids) == 0 {
 		return ""
 	}
 	parts := make([]string, len(ids))
 	for i, fid := range ids {
-		parts[i] = fmt.Sprintf("#%d", fid)
+		parts[i] = fmt.Sprintf("#%s", fid)
 	}
 	return strings.Join(parts, ", ")
 }
 
 // intentSummary reads an intent node's one-line summary (best-effort, "?" on miss).
-func intentSummary(ts *db.ExplorationStore, id int64) string {
+func intentSummary(ts *db.ExplorationStore, id string) string {
 	n, err := ts.GetNode(id)
 	if err != nil || n == nil {
 		return "?"
@@ -254,7 +254,7 @@ func intentSummary(ts *db.ExplorationStore, id int64) string {
 
 // workerOutput returns the finished worker's conclusion for an intent — the last
 // 'result' (else 'text') activity's full detail, truncated. Same source get_worker_output uses.
-func workerOutput(ts *db.ExplorationStore, id int64) string {
+func workerOutput(ts *db.ExplorationStore, id string) string {
 	acts, _, err := ts.ActivityList(&id, 0, 1000)
 	if err != nil {
 		return "(failed to fetch the output)"
@@ -360,7 +360,7 @@ func plannerSystem(goal, dataDir, workDir string) string {
 // and/or finding(s) reported (may be several — the engine debounces a burst; empty
 // for time/heartbeat wakes). They are spelled out at the top of the prompt so the
 // planner looks first at the actual change (which intent, its output/finding).
-func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, emit func(db.Activity)) (met bool, reason string, err error) {
+func (p *Planner) Plan(ctx context.Context, taskID string, as *db.AssetStore, ts *db.ExplorationStore, goal string, triggers []TriggerEvent, emit func(db.Activity)) (met bool, reason string, err error) {
 	// cold-digest §2.3/§7: advance this task's planner-round counter, maintain the
 	// cold_since_round stamps, and (if a threshold is hit) kick off background
 	// compaction. Synchronous part is cheap (a few queries); the LLM compaction
@@ -376,7 +376,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	tsx.SetCoverageEnabled(as == nil || as.CoverageEnabled(taskID))
 	tsx.killWork = p.killWork   // enable kill_work tool (nil = unavailable)
 	tsx.steerWork = p.steerWork // enable steer_work tool (nil = unavailable)
-	if origin, _ := ts.OriginFactID(); origin > 0 {
+	if origin, _ := ts.OriginFactID(); origin != "" {
 		tsx.SetOwnerNode(origin) // planner-side anchors default to the task root (origin fact)
 	}
 	gate, targetScope := targetGateForTask(as, taskID)
@@ -409,7 +409,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		situational += "\n\n[Quiet mode]: keep your reasoning and narration concise; suppress verbose progress commentary, report only material conclusions and the next action."
 	}
 	// This task's working directory <workDir>/tasks/<taskID>, created first.
-	taskDir := ensureRunDir(p.workDir, taskID, 0)
+	taskDir := ensureRunDir(p.workDir, taskID, "")
 	ctx = intercept.WithReviewContext(ctx, taskDir, intercept.ReviewBackground{})
 	sysBody := plannerSystem(goal, p.workDir, taskDir)
 	if p.wantConstraints() {
@@ -466,7 +466,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 	}
 	if p.tx != nil { // persist raw LLM conversation; one accumulating file per task's planner
 		opts.Transcript = p.tx
-		opts.SessionID = fmt.Sprintf("exp%d-planner", ts.ID())
+		opts.SessionID = fmt.Sprintf("exp%s-planner", ts.ID())
 	}
 	if p.guard != nil {
 		opts.Hooks = p.guard.Hooks()
@@ -475,7 +475,7 @@ func (p *Planner) Plan(ctx context.Context, taskID int64, as *db.AssetStore, ts 
 		opts.Hooks = wrapTargetGateHooks(gate, targetScope, opts.Hooks)
 	}
 	// Experimental: when enabled, noa takes over context compaction (archives are collected under <workDir>/noa/<SessionID> and persist).
-	noaSession := fmt.Sprintf("exp%d-planner", ts.ID())
+	noaSession := fmt.Sprintf("exp%s-planner", ts.ID())
 	enableNoa(&opts, p.noaEnabledFn, p.workDir, noaSession, noaWarn(noaSession))
 	// The state (the just-finished intent + the full graph) is now appended to this round's user input (see
 	// input below). The user message also carries the instructions + the cross-wake-up todo list (the todo list is the model's own planning scratchpad, is regenerable, and belongs in user).

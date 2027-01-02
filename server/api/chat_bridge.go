@@ -13,8 +13,8 @@ const maxChatBridgeBodyBytes = 64 << 10
 type ChatBridgeService interface {
 	ListBridges(ctx context.Context) (any, error)
 	CreateBridge(ctx context.Context, req ChatBridgeRequest) (any, error)
-	UpdateBridge(ctx context.Context, id int64, req ChatBridgeRequest) (any, error)
-	DeleteBridge(ctx context.Context, id int64) error
+	UpdateBridge(ctx context.Context, id string, req ChatBridgeRequest) (any, error)
+	DeleteBridge(ctx context.Context, id string) error
 }
 
 // ChatBridgeRequest carries fields for creating or patching a chat bridge.
@@ -40,10 +40,7 @@ func NewChatBridgeHandler(service ChatBridgeService) *ChatBridgeHandler {
 
 // RegisterRoutes mounts the chat bridge management routes onto engine.
 func (handler *ChatBridgeHandler) RegisterRoutes(engine *gin.Engine) {
-	engine.GET("/api/chat-bridges", handler.listBridges)
-	engine.POST("/api/chat-bridges", handler.createBridge)
-	engine.PATCH("/api/chat-bridges/:id", handler.updateBridge)
-	engine.DELETE("/api/chat-bridges/:id", handler.deleteBridge)
+	// Chat bridges are managed directly through PocketBase; no Gin CRUD routes remain.
 }
 
 // RegisterChatBridgeRoutes mounts the chat bridge management routes for the
@@ -76,7 +73,7 @@ func (handler *ChatBridgeHandler) createBridge(ginCtx *gin.Context) {
 }
 
 func (handler *ChatBridgeHandler) updateBridge(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid chat bridge id")
+	id, ok := parsePathID(ginCtx, "id", "invalid chat bridge id")
 	if !ok {
 		return
 	}
@@ -94,7 +91,7 @@ func (handler *ChatBridgeHandler) updateBridge(ginCtx *gin.Context) {
 }
 
 func (handler *ChatBridgeHandler) deleteBridge(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid chat bridge id")
+	id, ok := parsePathID(ginCtx, "id", "invalid chat bridge id")
 	if !ok {
 		return
 	}

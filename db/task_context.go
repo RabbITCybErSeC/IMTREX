@@ -2,312 +2,128 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 const IntentBlockedLLMQuota = "llm_quota_exhausted"
 
-// TaskLLMProfile is one ordered entry in a task's explicit failover chain.
-type TaskLLMProfile struct {
-	ProfileID   int64      `json:"profile_id"`
-	Position    int        `json:"position"`
-	Status      string     `json:"status"`
-	LastError   string     `json:"last_error,omitempty"`
-	ExhaustedAt *time.Time `json:"exhausted_at,omitempty"`
-}
-
-// TaskSource identifies one directly related task and its exploration.
-type TaskSource struct {
-	TaskID        int64
-	ExplorationID int64
-	Description   string
-	Goal          string
-	Status        string
-}
-
-// TaskLLMTransition reports the shared task-level result of marking one profile
-// quota-exhausted. NextProfileID is nil when the explicit chain is exhausted.
-type TaskLLMTransition struct {
-	PreviousProfileID int64
-	NextProfileID     *int64
-	ChainExhausted    bool
-	Advanced          bool
-	// Stale means the chain was replaced after the failing call selected its
-	// provider. The caller may retry a pre-stream request against the new chain,
-	// but must not report or persist a transition for this result.
-	Stale bool
-}
-
-func (d *DB) hydrateTaskContext(t *Task) error {
-	if t == nil {
+func (store *Store) hydrateTaskContext(task *Task) error {
+	if task == nil {
 		return nil
 	}
-	// A nil cursor on a non-empty chain is a persisted end-of-chain marker. Do not
-	// repair it from an earlier ready entry: the user may have manually selected a
-	// profile in the middle and legitimately exhausted every candidate after it.
-	legacyProfileID, activeProfileID, revision, chain, err := d.taskLLMContext(t.ID)
+	legacyProfileID, activeProfileID, revision, chain, err := store.taskLLMContext(task.ID)
 	if err != nil {
 		return err
 	}
-	sources, err := d.TaskSourceIDs(t.ID)
+	sources, err := store.TaskSourceIDs(task.ID)
 	if err != nil {
 		return err
 	}
-	t.SourceTaskIDs = sources
-	companies, err := d.TaskCompanyIDs(t.ID)
+	task.SourceTaskIDs = sources
+	companies, err := store.TaskCompanyIDs(task.ID)
 	if err != nil {
 		return err
 	}
-	t.CompanyIDs = companies
-	applyTaskLLMContext(t, legacyProfileID, activeProfileID, revision, chain)
+	task.CompanyIDs = companies
+	applyTaskLLMContext(task, legacyProfileID, activeProfileID, revision, chain)
 	return nil
 }
 
-func applyTaskLLMContext(
-	t *Task,
-	legacyProfileID, activeProfileID *int64,
-	revision int64,
-	chain []TaskLLMProfile,
-) {
-	t.LLMProfileID = legacyProfileID
-	t.ActiveLLMProfileID = activeProfileID
-	t.LLMChainRevision = revision
-	t.LLMProfileIDs = make([]int64, 0, len(chain))
-	t.LLMFailoverState = "default"
-	t.LLMFailoverReason = ""
+func applyTaskLLMContext(task *Task, legacyProfileID, activeProfileID *string, revision int64, chain []TaskLLMProfile) {
+	task.LLMProfileID = legacyProfileID
+	task.ActiveLLMProfileID = activeProfileID
+	task.LLMChainRevision = revision
+	task.LLMProfileIDs = make([]string, 0, len(chain))
+	task.LLMFailoverState = "default"
+	task.LLMFailoverReason = ""
 	var latest *TaskLLMProfile
 	activeReady := false
-	for i := range chain {
-		entry := chain[i]
-		t.LLMProfileIDs = append(t.LLMProfileIDs, entry.ProfileID)
-		if t.ActiveLLMProfileID != nil && entry.ProfileID == *t.ActiveLLMProfileID && entry.Status == "ready" {
+	for index := range chain {
+		entry := chain[index]
+		task.LLMProfileIDs = append(task.LLMProfileIDs, entry.ProfileID)
+		if task.ActiveLLMProfileID != nil && entry.ProfileID == *task.ActiveLLMProfileID && entry.Status == "ready" {
 			activeReady = true
 		}
 		if entry.ExhaustedAt != nil && (latest == nil || entry.ExhaustedAt.After(*latest.ExhaustedAt)) {
-			copy := entry
-			latest = &copy
+			copied := entry
+			latest = &copied
 		}
 	}
 	if len(chain) > 0 {
 		if activeReady {
-			t.LLMFailoverState = "ready"
+			task.LLMFailoverState = "ready"
 		} else {
-			t.LLMFailoverState = "chain_exhausted"
+			task.LLMFailoverState = "chain_exhausted"
 		}
 	}
 	if latest != nil {
-		t.LLMFailoverReason = latest.LastError
+		task.LLMFailoverReason = latest.LastError
 	}
 }
 
-type taskBatchContext struct {
-	legacyProfileID *int64
-	activeProfileID *int64
-	revision        int64
-	chain           []TaskLLMProfile
-	sourceIDs       []int64
-	companyIDs      []int64
-}
-
-// hydrateTasksContext loads every task's LLM chain, source tasks, and company
-// scopes with three bulk queries. ListTasks used to issue these queries once per
-// task, making startup and task-list hydration grow as 3N+1 database round trips.
-func (d *DB) hydrateTasksContext(tasks []*Task) error {
-	if len(tasks) == 0 {
-		return nil
-	}
-
-	ids := make([]int64, 0, len(tasks))
-	contexts := make(map[int64]*taskBatchContext, len(tasks))
-	byID := make(map[int64]*Task, len(tasks))
+func (store *Store) hydrateTasksContext(tasks []*Task) error {
 	for _, task := range tasks {
-		if task == nil {
-			continue
-		}
-		ids = append(ids, task.ID)
-		contexts[task.ID] = &taskBatchContext{}
-		byID[task.ID] = task
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-
-	rows, err := d.Query(`
-SELECT t.id, t.llm_profile_id, t.active_llm_profile_id, t.llm_chain_revision,
-       p.profile_id, p.position, p.status, COALESCE(p.last_error,''), p.exhausted_at
-FROM tasks t
-LEFT JOIN task_llm_profiles p ON p.task_id=t.id
-WHERE t.id=ANY($1::bigint[])
-ORDER BY t.id, p.position NULLS LAST`, ids)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var taskID, revision int64
-		var legacy, active, profileID, position sql.NullInt64
-		var status, lastError sql.NullString
-		var exhaustedAt sql.NullTime
-		if err := rows.Scan(
-			&taskID, &legacy, &active, &revision,
-			&profileID, &position, &status, &lastError, &exhaustedAt,
-		); err != nil {
-			rows.Close()
+		if err := store.hydrateTaskContext(task); err != nil {
 			return err
 		}
-		context := contexts[taskID]
-		if context == nil {
-			continue
-		}
-		context.revision = revision
-		if legacy.Valid {
-			id := legacy.Int64
-			context.legacyProfileID = &id
-		}
-		if active.Valid {
-			id := active.Int64
-			context.activeProfileID = &id
-		}
-		if profileID.Valid {
-			entry := TaskLLMProfile{
-				ProfileID: profileID.Int64,
-				Position:  int(position.Int64),
-				Status:    status.String,
-				LastError: lastError.String,
-			}
-			if exhaustedAt.Valid {
-				ts := exhaustedAt.Time
-				entry.ExhaustedAt = &ts
-			}
-			context.chain = append(context.chain, entry)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-
-	rows, err = d.Query(`
-SELECT task_id, source_task_id
-FROM task_relations
-WHERE task_id=ANY($1::bigint[])
-ORDER BY task_id, created_at, source_task_id`, ids)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var taskID, sourceID int64
-		if err := rows.Scan(&taskID, &sourceID); err != nil {
-			rows.Close()
-			return err
-		}
-		if context := contexts[taskID]; context != nil {
-			context.sourceIDs = append(context.sourceIDs, sourceID)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-
-	rows, err = d.Query(`
-SELECT task_id, company_id
-FROM task_scope
-WHERE task_id=ANY($1::bigint[]) AND kind='company' AND company_id IS NOT NULL
-ORDER BY task_id, id`, ids)
-	if err != nil {
-		return err
-	}
-	for rows.Next() {
-		var taskID, companyID int64
-		if err := rows.Scan(&taskID, &companyID); err != nil {
-			rows.Close()
-			return err
-		}
-		if context := contexts[taskID]; context != nil {
-			context.companyIDs = append(context.companyIDs, companyID)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return err
-	}
-	rows.Close()
-
-	for id, context := range contexts {
-		task := byID[id]
-		task.SourceTaskIDs = context.sourceIDs
-		task.CompanyIDs = context.companyIDs
-		applyTaskLLMContext(
-			task,
-			context.legacyProfileID,
-			context.activeProfileID,
-			context.revision,
-			context.chain,
-		)
 	}
 	return nil
 }
 
-// taskLLMContext reads the compatibility profile, current cursor, and ordered
-// chain in one statement. Runtime chain edits commit atomically, and one SQL
-// statement gives hydration one matching snapshot instead of a transient mix of
-// an old task cursor and a newly replaced chain (or vice versa).
-func (d *DB) taskLLMContext(taskID int64) (*int64, *int64, int64, []TaskLLMProfile, error) {
-	rows, err := d.Query(`
-SELECT t.llm_profile_id, t.active_llm_profile_id, t.llm_chain_revision,
-       p.profile_id, p.position, p.status, COALESCE(p.last_error,''), p.exhausted_at
+func (store *Store) taskLLMContext(taskID string) (*string, *string, int64, []TaskLLMProfile, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT COALESCE(t.llm_profile_id, ''), COALESCE(t.active_llm_profile_id, ''), llm_chain_revision,
+       COALESCE(p.profile_id, ''), COALESCE(p.position, 0), COALESCE(p.status, ''),
+       COALESCE(p.last_error, ''), COALESCE(p.exhausted_at, '')
 FROM tasks t
-LEFT JOIN task_llm_profiles p ON p.task_id=t.id
-WHERE t.id=$1
-ORDER BY p.position NULLS LAST`, taskID)
+LEFT JOIN task_llm_profiles p ON p.task_id = t.id
+WHERE t.id = {:id}
+ORDER BY p.position`).Bind(dbx.Params{"id": taskID}).Rows()
 	if err != nil {
 		return nil, nil, 0, nil, err
 	}
 	defer rows.Close()
 	var (
-		legacyProfileID *int64
-		activeProfileID *int64
+		legacyProfileID *string
+		activeProfileID *string
 		revision        int64
 		chain           []TaskLLMProfile
 		found           bool
 	)
 	for rows.Next() {
-		var legacy, active, profileID, position sql.NullInt64
+		var legacy, active, profileID, status, lastError, exhaustedAt string
+		var position int
 		var rowRevision int64
-		var status, lastError sql.NullString
-		var exhaustedAt sql.NullTime
 		if err := rows.Scan(&legacy, &active, &rowRevision, &profileID, &position, &status, &lastError, &exhaustedAt); err != nil {
 			return nil, nil, 0, nil, err
 		}
 		if !found {
 			found = true
 			revision = rowRevision
-			if legacy.Valid {
-				id := legacy.Int64
-				legacyProfileID = &id
+			if legacy != "" {
+				value := legacy
+				legacyProfileID = &value
 			}
-			if active.Valid {
-				id := active.Int64
-				activeProfileID = &id
+			if active != "" {
+				value := active
+				activeProfileID = &value
 			}
 		}
-		if !profileID.Valid {
+		if profileID == "" {
 			continue
 		}
-		entry := TaskLLMProfile{
-			ProfileID: profileID.Int64,
-			Position:  int(position.Int64),
-			Status:    status.String,
-			LastError: lastError.String,
-		}
-		if exhaustedAt.Valid {
-			ts := exhaustedAt.Time
-			entry.ExhaustedAt = &ts
+		entry := TaskLLMProfile{ProfileID: profileID, Position: position, Status: status, LastError: lastError}
+		if exhaustedAt != "" {
+			parsed := parsePBTime(exhaustedAt)
+			entry.ExhaustedAt = &parsed
 		}
 		chain = append(chain, entry)
 	}
@@ -320,15 +136,17 @@ ORDER BY p.position NULLS LAST`, taskID)
 	return legacyProfileID, activeProfileID, revision, chain, nil
 }
 
-func (d *DB) TaskSourceIDs(taskID int64) ([]int64, error) {
-	rows, err := d.Query(`SELECT source_task_id FROM task_relations WHERE task_id=$1 ORDER BY created_at, source_task_id`, taskID)
+func (store *Store) TaskSourceIDs(taskID string) ([]string, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(
+		`SELECT source_task_id FROM task_relations WHERE task_id = {:task} ORDER BY created, source_task_id`,
+	).Bind(dbx.Params{"task": taskID}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []int64
+	var out []string
 	for rows.Next() {
-		var id int64
+		var id string
 		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
@@ -337,20 +155,18 @@ func (d *DB) TaskSourceIDs(taskID int64) ([]int64, error) {
 	return out, rows.Err()
 }
 
-// TaskCompanyIDs returns the companies whose asset scopes are available to the
-// task. The task_scope rows remain the single source of truth.
-func (d *DB) TaskCompanyIDs(taskID int64) ([]int64, error) {
-	rows, err := d.Query(`
-SELECT company_id FROM task_scope
-WHERE task_id=$1 AND kind='company' AND company_id IS NOT NULL
-ORDER BY id`, taskID)
+func (store *Store) TaskCompanyIDs(taskID string) ([]string, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT COALESCE(company_id, '') FROM task_scope
+WHERE task_id = {:task} AND kind = 'company' AND COALESCE(company_id, '') != ''
+ORDER BY rowid`).Bind(dbx.Params{"task": taskID}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []int64
+	var out []string
 	for rows.Next() {
-		var id int64
+		var id string
 		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
@@ -359,20 +175,20 @@ ORDER BY id`, taskID)
 	return out, rows.Err()
 }
 
-func (d *DB) TaskSources(taskID int64) ([]TaskSource, error) {
-	rows, err := d.Query(`
-SELECT t.id, t.exploration_id, t.description, t.goal, t.status
+func (store *Store) TaskSources(taskID string) ([]TaskSource, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT t.id, t.exploration_id, COALESCE(t.description, ''), COALESCE(t.goal, ''), COALESCE(t.status, '')
 FROM task_relations r
-JOIN tasks t ON t.id=r.source_task_id AND t.deleted_at IS NULL
-WHERE r.task_id=$1
-ORDER BY r.created_at, r.source_task_id`, taskID)
+JOIN tasks t ON t.id = r.source_task_id AND COALESCE(t.deleted_at, '') = ''
+WHERE r.task_id = {:task}
+ORDER BY r.created, r.source_task_id`).Bind(dbx.Params{"task": taskID}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []TaskSource
 	for rows.Next() {
-		var source TaskSource
+		source := TaskSource{}
 		if err := rows.Scan(&source.TaskID, &source.ExplorationID, &source.Description, &source.Goal, &source.Status); err != nil {
 			return nil, err
 		}
@@ -381,172 +197,159 @@ ORDER BY r.created_at, r.source_task_id`, taskID)
 	return out, rows.Err()
 }
 
-func (d *DB) TaskLLMProfiles(taskID int64) ([]TaskLLMProfile, error) {
-	rows, err := d.Query(`SELECT profile_id, position, status, COALESCE(last_error,''), exhausted_at
-FROM task_llm_profiles WHERE task_id=$1 ORDER BY position`, taskID)
+func (store *Store) TaskLLMProfiles(taskID string) ([]TaskLLMProfile, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT COALESCE(profile_id, ''), COALESCE(position, 0), COALESCE(status, ''),
+       COALESCE(last_error, ''), COALESCE(exhausted_at, '')
+FROM task_llm_profiles WHERE task_id = {:task} ORDER BY position`).
+		Bind(dbx.Params{"task": taskID}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []TaskLLMProfile
 	for rows.Next() {
-		var entry TaskLLMProfile
-		if err := rows.Scan(&entry.ProfileID, &entry.Position, &entry.Status, &entry.LastError, &entry.ExhaustedAt); err != nil {
+		entry := TaskLLMProfile{}
+		var exhaustedAt string
+		if err := rows.Scan(&entry.ProfileID, &entry.Position, &entry.Status, &entry.LastError, &exhaustedAt); err != nil {
 			return nil, err
+		}
+		if exhaustedAt != "" {
+			parsed := parsePBTime(exhaustedAt)
+			entry.ExhaustedAt = &parsed
 		}
 		out = append(out, entry)
 	}
 	return out, rows.Err()
 }
 
-// ReplaceTaskLLMProfiles atomically replaces and resets the explicit task chain.
-// activeProfileID=0 selects the first entry. An empty list restores the existing
-// agent-binding/global fallback behavior.
-// A terminal (done/failed/timeout) task may change its chain too: the main agent conversation still
-// uses this chain after the task ends, so when a model on the chain becomes unavailable it must be swappable, or a finished task could never be interacted with again.
-func (d *DB) ReplaceTaskLLMProfiles(taskID int64, profileIDs []int64, activeProfileID int64, rotate ...*bool) error {
+func (store *Store) ReplaceTaskLLMProfiles(taskID string, profileIDs []string, activeProfileID string, rotate ...*bool) error {
 	var rotateValue *bool
 	if len(rotate) > 0 {
 		rotateValue = rotate[0]
 	}
-	tx, err := d.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	// Keep the task -> profile lock order shared by all task LLM mutations and
-	// DeleteProfile. Inserts below may take KEY SHARE locks on llm_profiles for
-	// their foreign keys, so the task row must be locked before any of them.
-	var lockedID int64
-	if err := tx.QueryRow(`SELECT id FROM tasks WHERE id=$1 AND deleted_at IS NULL FOR UPDATE`, taskID).Scan(&lockedID); err != nil {
-		if err == sql.ErrNoRows {
-			return fmt.Errorf("task %d not found", taskID)
+	return store.withTransaction("replace task llm profiles", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("tasks", taskID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("task %s not found", taskID)
 		}
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM task_llm_profiles WHERE task_id=$1`, taskID); err != nil {
-		return err
-	}
-	if err := insertTaskLLMProfiles(tx, taskID, profileIDs); err != nil {
-		return err
-	}
-	if len(profileIDs) == 0 {
-		activeProfileID = 0
-	} else if activeProfileID == 0 {
-		activeProfileID = profileIDs[0]
-	}
-	if activeProfileID > 0 {
-		found := false
-		for _, id := range profileIDs {
-			found = found || id == activeProfileID
+		if err != nil {
+			return err
 		}
-		if !found {
-			return fmt.Errorf("active LLM profile %d is not in the task chain", activeProfileID)
+		if record.GetString("deleted_at") != "" {
+			return fmt.Errorf("task %s not found", taskID)
 		}
-	}
-	var active any
-	if activeProfileID > 0 {
-		active = activeProfileID
-	}
-	if _, err := tx.Exec(`UPDATE tasks
-SET active_llm_profile_id=$2, llm_profile_id=$2, llm_chain_revision=llm_chain_revision+1,
-    llm_rotate=COALESCE($3::boolean, llm_rotate)
-WHERE id=$1`, taskID, active, rotateValue); err != nil {
-		return err
-	}
-	return tx.Commit()
+		if err := deleteRecordsWhere(txApp, "task_llm_profiles", "task_id = {:task}", dbx.Params{"task": taskID}); err != nil {
+			return err
+		}
+		if err := insertTaskLLMProfiles(txApp, taskID, profileIDs); err != nil {
+			return err
+		}
+		if len(profileIDs) == 0 {
+			activeProfileID = ""
+		} else if activeProfileID == "" {
+			activeProfileID = profileIDs[0]
+		}
+		if activeProfileID != "" {
+			found := false
+			for _, id := range profileIDs {
+				if id == activeProfileID {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return fmt.Errorf("active LLM profile %s is not in the task chain", activeProfileID)
+			}
+		}
+		record.Set("active_llm_profile_id", activeProfileID)
+		record.Set("llm_profile_id", activeProfileID)
+		record.Set("llm_chain_revision", record.GetInt("llm_chain_revision")+1)
+		if rotateValue != nil {
+			record.Set("llm_rotate", *rotateValue)
+		}
+		return txApp.Save(record)
+	})
 }
 
-// MarkTaskLLMProfileQuotaExhausted advances the shared task cursor once. A late
-// in-flight error from an older profile records that entry as exhausted but does
-// not advance past the profile another call already selected.
-func (d *DB) MarkTaskLLMProfileQuotaExhausted(taskID, profileID int64, reason string) (TaskLLMTransition, error) {
-	return d.markTaskLLMProfileQuotaExhausted(taskID, profileID, 0, false, reason)
+func (store *Store) MarkTaskLLMProfileQuotaExhausted(taskID, profileID string, reason string) (TaskLLMTransition, error) {
+	return store.markTaskLLMProfileQuotaExhausted(taskID, profileID, 0, false, reason)
 }
 
-// MarkTaskLLMProfileQuotaExhaustedAtRevision applies a provider failure only
-// when it belongs to the chain snapshot used to start that call.
-func (d *DB) MarkTaskLLMProfileQuotaExhaustedAtRevision(taskID, profileID, revision int64, reason string) (TaskLLMTransition, error) {
-	return d.markTaskLLMProfileQuotaExhausted(taskID, profileID, revision, true, reason)
+func (store *Store) MarkTaskLLMProfileQuotaExhaustedAtRevision(taskID, profileID string, revision int64, reason string) (TaskLLMTransition, error) {
+	return store.markTaskLLMProfileQuotaExhausted(taskID, profileID, revision, true, reason)
 }
 
-func (d *DB) markTaskLLMProfileQuotaExhausted(taskID, profileID, revision int64, checkRevision bool, reason string) (TaskLLMTransition, error) {
+func (store *Store) markTaskLLMProfileQuotaExhausted(taskID, profileID string, revision int64, checkRevision bool, reason string) (TaskLLMTransition, error) {
 	var out TaskLLMTransition
-	tx, err := d.Begin()
-	if err != nil {
-		return out, err
-	}
-	defer tx.Rollback()
-	var (
-		active          sql.NullInt64
-		currentRevision int64
-	)
-	if err := tx.QueryRow(`SELECT active_llm_profile_id, llm_chain_revision FROM tasks WHERE id=$1 FOR UPDATE`, taskID).Scan(&active, &currentRevision); err != nil {
-		return out, err
-	}
-	out.PreviousProfileID = profileID
-	if checkRevision && revision != currentRevision {
-		out.Stale = true
-		return out, tx.Commit()
-	}
-	var (
-		position    int
-		entryStatus string
-	)
-	if err := tx.QueryRow(`SELECT position, status FROM task_llm_profiles WHERE task_id=$1 AND profile_id=$2`, taskID, profileID).
-		Scan(&position, &entryStatus); err != nil {
-		if err == sql.ErrNoRows {
-			// The chain was edited while this request was in flight. Its provider
-			// error remains valid for the caller, but it must not mutate the new chain.
-			return out, tx.Commit()
+	err := store.withTransaction("mark task llm profile exhausted", func(txApp core.App) error {
+		out = TaskLLMTransition{PreviousProfileID: profileID}
+		record, err := txApp.FindRecordById("tasks", taskID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return err
 		}
-		return out, err
-	}
-	// Once the cursor reached the end, late failures must be idempotent. This also
-	// prevents an older in-flight request from reviving a ready entry before a
-	// manually selected starting position.
-	if !active.Valid {
-		out.ChainExhausted = true
-		return out, tx.Commit()
-	}
-	reason = truncateUTF8(strings.TrimSpace(reason), 1000)
-	if entryStatus != "quota_exhausted" {
-		if _, err := tx.Exec(`UPDATE task_llm_profiles
-SET status='quota_exhausted', last_error=$3, exhausted_at=now()
-WHERE task_id=$1 AND profile_id=$2`, taskID, profileID, reason); err != nil {
-			return out, err
+		if err != nil {
+			return err
 		}
-	}
-	if active.Valid && active.Int64 != profileID {
-		next := active.Int64
-		out.NextProfileID = &next
-		return out, tx.Commit()
-	}
-	var next int64
-	err = tx.QueryRow(`SELECT profile_id FROM task_llm_profiles
-WHERE task_id=$1 AND position>$2 AND status='ready'
-ORDER BY position LIMIT 1`, taskID, position).Scan(&next)
-	switch err {
-	case nil:
-		out.Advanced = true
-		out.NextProfileID = &next
-		if _, err := tx.Exec(`UPDATE tasks
-				SET active_llm_profile_id=$2, llm_profile_id=$2, llm_chain_revision=llm_chain_revision+1
-				WHERE id=$1`, taskID, next); err != nil {
-			return out, err
+		active := record.GetString("active_llm_profile_id")
+		currentRevision := int64(record.GetInt("llm_chain_revision"))
+		if checkRevision && revision != currentRevision {
+			out.Stale = true
+			return nil
 		}
-	case sql.ErrNoRows:
-		out.Advanced = true
-		out.ChainExhausted = true
-		if _, err := tx.Exec(`UPDATE tasks
-				SET active_llm_profile_id=NULL, llm_profile_id=NULL, llm_chain_revision=llm_chain_revision+1
-				WHERE id=$1`, taskID); err != nil {
-			return out, err
+		entry, err := findByFilter(txApp, "task_llm_profiles",
+			"task_id = {:task} && profile_id = {:profile}",
+			dbx.Params{"task": taskID, "profile": profileID})
+		if err != nil {
+			return err
 		}
-	default:
-		return out, err
-	}
-	return out, tx.Commit()
+		if entry == nil {
+			return nil
+		}
+		if active == "" {
+			out.ChainExhausted = true
+			return nil
+		}
+		trimmedReason := truncateUTF8(strings.TrimSpace(reason), 1000)
+		if entry.GetString("status") != "quota_exhausted" {
+			entry.Set("status", "quota_exhausted")
+			entry.Set("last_error", trimmedReason)
+			entry.Set("exhausted_at", pbNow())
+			if err := txApp.Save(entry); err != nil {
+				return err
+			}
+		}
+		if active != profileID {
+			next := active
+			out.NextProfileID = &next
+			return nil
+		}
+		position := entry.GetInt("position")
+		var nextID string
+		err = txApp.NonconcurrentDB().NewQuery(`
+SELECT profile_id FROM task_llm_profiles
+WHERE task_id = {:task} AND position > {:position} AND status = 'ready'
+ORDER BY position LIMIT 1`).Bind(dbx.Params{"task": taskID, "position": position}).Row(&nextID)
+		switch {
+		case err == nil:
+			out.Advanced = true
+			out.NextProfileID = &nextID
+			record.Set("active_llm_profile_id", nextID)
+			record.Set("llm_profile_id", nextID)
+			record.Set("llm_chain_revision", currentRevision+1)
+			return txApp.Save(record)
+		case errors.Is(err, sql.ErrNoRows):
+			out.Advanced = true
+			out.ChainExhausted = true
+			record.Set("active_llm_profile_id", "")
+			record.Set("llm_profile_id", "")
+			record.Set("llm_chain_revision", currentRevision+1)
+			return txApp.Save(record)
+		default:
+			return err
+		}
+	})
+	return out, err
 }
 
 func truncateUTF8(value string, maxBytes int) string {
@@ -564,20 +367,93 @@ func truncateUTF8(value string, maxBytes int) string {
 	return value[:end]
 }
 
-func (s *ExplorationStore) SetIntentBlockedReason(id int64, reason string) error {
-	_, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='blocked', blocked_reason=NULLIF($1,''), completed_at=now()
-WHERE id=$2 AND exploration_id=$3 AND kind='intent'`, reason, id, s.expID)
-	return err
+func (exploration *ExplorationStore) SetIntentBlockedReason(id, reason string) error {
+	return exploration.store.withTransaction("set intent blocked reason", func(txApp core.App) error {
+		record, err := findExplorationNode(txApp, exploration.explorationID, id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if record.GetString("kind") != KindIntent {
+			return nil
+		}
+		record.Set("state", "blocked")
+		record.Set("blocked_reason", reason)
+		record.Set("completed_at", pbNow())
+		record.Set("content_version", record.GetInt("content_version")+1)
+		return txApp.Save(record)
+	})
 }
 
-func (s *ExplorationStore) ReopenIntentsByBlockedReason(reason string) (int64, error) {
-	res, err := s.db.Exec(`UPDATE exploration_nodes
-SET state='open', blocked_reason=NULL, completed_at=NULL
-WHERE exploration_id=$1 AND kind='intent' AND state='blocked' AND blocked_reason=$2`, s.expID, reason)
-	if err != nil {
-		return 0, err
-	}
-	n, _ := res.RowsAffected()
-	return n, nil
+func (exploration *ExplorationStore) ReopenIntentsByBlockedReason(reason string) (int64, error) {
+	var reopened int64
+	err := exploration.store.withTransaction("reopen intents by blocked reason", func(txApp core.App) error {
+		reopened = 0
+		rows, err := txApp.NonconcurrentDB().NewQuery(`
+SELECT id FROM exploration_nodes
+WHERE exploration_id = {:exp} AND kind = 'intent' AND state = 'blocked' AND blocked_reason = {:reason}`).
+			Bind(dbx.Params{"exp": exploration.explorationID, "reason": reason}).Rows()
+		if err != nil {
+			return err
+		}
+		var ids []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				return err
+			}
+			ids = append(ids, id)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		for _, id := range ids {
+			record, err := findExplorationNode(txApp, exploration.explorationID, id)
+			if err != nil {
+				return err
+			}
+			record.Set("state", "open")
+			record.Set("blocked_reason", "")
+			record.Set("completed_at", "")
+			record.Set("content_version", record.GetInt("content_version")+1)
+			if err := txApp.Save(record); err != nil {
+				return err
+			}
+			reopened++
+		}
+		return nil
+	})
+	return reopened, err
 }
+
+// insertTaskLLMProfiles is shared by task creation and chain replacement.
+func insertTaskLLMProfiles(txApp core.App, taskID string, profileIDs []string) error {
+	seen := map[string]bool{}
+	for position, profileID := range profileIDs {
+		profileID = strings.TrimSpace(profileID)
+		if profileID == "" || seen[profileID] {
+			return fmt.Errorf("invalid or duplicate LLM profile id %s", profileID)
+		}
+		seen[profileID] = true
+		if _, err := txApp.FindRecordById("llm_profiles", profileID); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrLLMProfileNotFound
+			}
+			return err
+		}
+		if _, err := createRecord(txApp, "task_llm_profiles", map[string]any{
+			"task_id": taskID, "profile_id": profileID, "position": position, "status": "ready",
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var _ = json.Marshal
+var _ = time.Now

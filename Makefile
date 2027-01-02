@@ -20,26 +20,19 @@ else
 endif
 
 DEV_NETWORK ?= imtrex-dev
-DEV_PG_CONTAINER ?= imtrex-dev-postgres
 DEV_BACKEND_CONTAINER ?= imtrex-dev-backend
 DEV_FRONTEND_CONTAINER ?= imtrex-dev-frontend
 
-DEV_PG_VOLUME ?= imtrex-dev-pgdata
 DEV_GOMOD_VOLUME ?= imtrex-dev-gomod
 DEV_GOBUILD_VOLUME ?= imtrex-dev-gobuild
 DEV_WEB_MODULES_VOLUME ?= imtrex-dev-web-modules
 
-POSTGRES_IMAGE ?= postgres:16-alpine
-GO_DEV_IMAGE ?= golang:1.26-bookworm
+GO_DEV_IMAGE ?= golang:1.27-bookworm
 NODE_DEV_IMAGE ?= node:22-bookworm-slim
 
-POSTGRES_USER ?= imtrex
-POSTGRES_PASSWORD ?= imtrex
-POSTGRES_DB ?= imtrex
-
-DEV_PG_PORT ?= 5433
 DEV_API_PORT ?= 8787
 DEV_PROXY_PORT ?= 8788
+DEV_PB_ADMIN_PORT ?= 8090
 DEV_WEB_PORT ?= 5173
 DEV_MEMORY ?= 2G
 
@@ -51,7 +44,7 @@ else
 endif
 
 .PHONY: help development development-up development-down development-status \
-        development-logs development-backend development-frontend development-postgres \
+        development-logs development-backend development-frontend \
         _dev-preflight _dev-network _dev-volumes test
 
 help: ## Show available make targets
@@ -59,15 +52,15 @@ help: ## Show available make targets
 	@echo ""
 	@awk 'BEGIN {FS = ":.*## "} /^[a-zA-Z0-9_-]+:.*## / {printf "  make %-22s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
-development: development-up ## Start PostgreSQL, Go backend, and Next.js frontend in dev containers
+development: development-up ## Start the Go backend and Next.js frontend in dev containers
 
-development-up: _dev-preflight _dev-network _dev-volumes development-postgres development-backend development-frontend ## Spin up all development containers
+development-up: _dev-preflight _dev-network _dev-volumes development-backend development-frontend ## Spin up all development containers
 	@echo ""
 	@echo "[dev] runtime:  $(CONTAINER_CLI) ($(UNAME_S))"
 	@echo "[dev] frontend: http://localhost:$(DEV_WEB_PORT)"
 	@echo "[dev] backend:  http://localhost:$(DEV_API_PORT)"
 	@echo "[dev] proxy:    http://127.0.0.1:$(DEV_PROXY_PORT)"
-	@echo "[dev] postgres: postgres://$(POSTGRES_USER)@127.0.0.1:$(DEV_PG_PORT)/$(POSTGRES_DB)"
+	@echo "[dev] pb admin: http://127.0.0.1:$(DEV_PB_ADMIN_PORT)/_/"
 	@echo "[dev] stop all: make development-down"
 
 _dev-preflight:
@@ -87,37 +80,12 @@ _dev-network: _dev-preflight
 		$(CONTAINER_CLI) network create "$(DEV_NETWORK)"
 
 _dev-volumes: _dev-preflight
-	@for vol in "$(DEV_PG_VOLUME)" "$(DEV_GOMOD_VOLUME)" "$(DEV_GOBUILD_VOLUME)" "$(DEV_WEB_MODULES_VOLUME)"; do \
+	@for vol in "$(DEV_GOMOD_VOLUME)" "$(DEV_GOBUILD_VOLUME)" "$(DEV_WEB_MODULES_VOLUME)"; do \
 		$(CONTAINER_CLI) volume inspect "$$vol" >/dev/null 2>&1 || $(CONTAINER_CLI) volume create "$$vol"; \
 	done
 
-development-postgres: _dev-network _dev-volumes ## Start or restart the PostgreSQL dev container
-	@$(CONTAINER_CLI) rm -f "$(DEV_PG_CONTAINER)" >/dev/null 2>&1 || true
-	@$(CONTAINER_CLI) run -d \
-		--name "$(DEV_PG_CONTAINER)" \
-		--network "$(DEV_NETWORK)" \
-		-e POSTGRES_USER="$(POSTGRES_USER)" \
-		-e POSTGRES_PASSWORD="$(POSTGRES_PASSWORD)" \
-		-e POSTGRES_DB="$(POSTGRES_DB)" \
-		-p "127.0.0.1:$(DEV_PG_PORT):5432" \
-		-v "$(DEV_PG_VOLUME):/var/lib/postgresql/data" \
-		"$(POSTGRES_IMAGE)"
-	@echo "[dev] waiting for PostgreSQL..."
-	@for attempt in $$(seq 1 30); do \
-		if $(CONTAINER_CLI) exec "$(DEV_PG_CONTAINER)" pg_isready -U "$(POSTGRES_USER)" -d "$(POSTGRES_DB)" >/dev/null 2>&1; then \
-			exit 0; \
-		fi; \
-		sleep 1; \
-	done; \
-	echo "[dev] PostgreSQL did not become ready in time" >&2; exit 1
-
 development-backend: _dev-network _dev-volumes ## Start or restart the Go backend dev container
-	@pg_host="$(DEV_PG_CONTAINER)"; \
-	if [ "$(CONTAINER_CLI)" = "container" ]; then \
-		pg_host=$$($(CONTAINER_CLI) inspect "$(DEV_PG_CONTAINER)" | python3 -c "import json,sys; n=json.load(sys.stdin)[0].get('networks',[{}])[0]; print((n.get('ipv4Address') or n.get('address','')).split('/')[0])"); \
-		[ -n "$$pg_host" ] || { echo "[dev] could not resolve $(DEV_PG_CONTAINER) IP; run make development-postgres first" >&2; exit 1; }; \
-	fi; \
-	$(CONTAINER_CLI) rm -f "$(DEV_BACKEND_CONTAINER)" >/dev/null 2>&1 || true; \
+	@$(CONTAINER_CLI) rm -f "$(DEV_BACKEND_CONTAINER)" >/dev/null 2>&1 || true; \
 	$(CONTAINER_CLI) run -d \
 		--name "$(DEV_BACKEND_CONTAINER)" \
 		--network "$(DEV_NETWORK)" \
@@ -125,7 +93,11 @@ development-backend: _dev-network _dev-volumes ## Start or restart the Go backen
 		-w /workspace \
 		-p "$(DEV_API_PORT):8787" \
 		-p "127.0.0.1:$(DEV_PROXY_PORT):8788" \
-		-e "IMTREX_PG_DSN=postgres://$(POSTGRES_USER):$(POSTGRES_PASSWORD)@$${pg_host}:5432/$(POSTGRES_DB)?sslmode=disable" \
+		-p "127.0.0.1:$(DEV_PB_ADMIN_PORT):8090" \
+		-e "IMTREX_PB_DATA_DIR=/workspace/pb_data" \
+		-e "IMTREX_PB_ADMIN_UI=true" \
+		-e "IMTREX_PB_ADMIN_ADDR=0.0.0.0:8090" \
+		-e "IMTREX_PB_ADMIN_ALLOW_NON_LOOPBACK=true" \
 		-e "GOTOOLCHAIN=auto" \
 		-e "ANTHROPIC_API_KEY=$${ANTHROPIC_API_KEY:-}" \
 		-e "OPENAI_API_KEY=$${OPENAI_API_KEY:-}" \
@@ -161,7 +133,7 @@ development-frontend: _dev-network _dev-volumes ## Start or restart the Next.js 
 		sh -c 'lock_hash=$$(sha256sum package-lock.json | cut -d" " -f1); if [ ! -f node_modules/.lock.sha256 ] || [ "$$(cat node_modules/.lock.sha256)" != "$$lock_hash" ]; then npm ci && echo "$$lock_hash" > node_modules/.lock.sha256; fi && npx next dev -H 0.0.0.0 -p 5173'
 
 development-down: ## Stop and remove all development containers (preserves volumes)
-	@for name in "$(DEV_FRONTEND_CONTAINER)" "$(DEV_BACKEND_CONTAINER)" "$(DEV_PG_CONTAINER)"; do \
+	@for name in "$(DEV_FRONTEND_CONTAINER)" "$(DEV_BACKEND_CONTAINER)"; do \
 		$(CONTAINER_CLI) rm -f "$$name" >/dev/null 2>&1 || true; \
 	done
 	@echo "[dev] stopped development containers (runtime: $(CONTAINER_CLI))"

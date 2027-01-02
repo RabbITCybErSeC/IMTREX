@@ -10,6 +10,7 @@ import (
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/egress"
 	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
+	"github.com/RabbITCybErSeC/IMTREX/internal/urlguard"
 	"github.com/RabbITCybErSeC/IMTREX/notify"
 	"github.com/RabbITCybErSeC/IMTREX/server/api"
 )
@@ -166,7 +167,7 @@ func (service *commandsSettingsService) TokenByModel(task string) (any, error) {
 	return models, nil
 }
 
-func (service *commandsSettingsService) GetLLMRecord(id int64) (any, error) {
+func (service *commandsSettingsService) GetLLMRecord(id string) (any, error) {
 	record, err := service.server.m.PG().GetLLMRecord(id)
 	if err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrNotFound, Message: "not found", Cause: err}
@@ -363,7 +364,7 @@ func (service *commandsSettingsService) UpdateSettings(req api.UpdateSettingsReq
 	if req.GlobalProxy != nil {
 		incomingProxy := strings.TrimSpace(*req.GlobalProxy)
 		existingProxy := manager.GlobalProxy()
-		if incomingProxy == "" || !isMaskedProxyURL(incomingProxy) || incomingProxy != maskProxyURL(existingProxy) {
+		if incomingProxy == "" || !urlguard.IsMaskedProxyURL(incomingProxy) || incomingProxy != urlguard.MaskProxyURL(existingProxy) {
 			if err := applyManualGlobalProxy(manager, *req.GlobalProxy); err != nil {
 				return nil, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
 			}
@@ -381,7 +382,7 @@ func (service *commandsSettingsService) UpdateSettings(req api.UpdateSettingsReq
 		webSearchProxy := req.WebSearchProxy
 		if webSearchProxy != nil {
 			incomingProxy := strings.TrimSpace(*webSearchProxy)
-			if incomingProxy != "" && isMaskedProxyURL(incomingProxy) && incomingProxy == maskProxyURL(storedWebSearchProxy) {
+			if incomingProxy != "" && urlguard.IsMaskedProxyURL(incomingProxy) && incomingProxy == urlguard.MaskProxyURL(storedWebSearchProxy) {
 				webSearchProxy = nil
 			}
 		}
@@ -411,7 +412,7 @@ func (service *commandsSettingsService) TestWebSearch(ctx context.Context, req a
 	}
 	storedProxy = strings.TrimSpace(storedProxy)
 	proxy := strings.TrimSpace(req.Proxy)
-	if proxy != "" && isMaskedProxyURL(proxy) && proxy == maskProxyURL(storedProxy) {
+	if proxy != "" && urlguard.IsMaskedProxyURL(proxy) && proxy == urlguard.MaskProxyURL(storedProxy) {
 		proxy = storedProxy
 	}
 	braveKey := storedBraveKey

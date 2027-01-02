@@ -2,11 +2,8 @@ package server
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
-	"errors"
 	"log"
-	"strconv"
 
 	"github.com/RabbITCybErSeC/IMTREX/agent"
 	"github.com/RabbITCybErSeC/IMTREX/db"
@@ -33,7 +30,7 @@ func (s *Server) findingRetestTools() []actool.CoreTool {
 					return actool.Errorf(err.Error()), nil
 				}
 				if f != nil && f.TaskID != nil {
-					if task, ok := s.m.Task(strconv.FormatInt(*f.TaskID, 10)); ok {
+					if task, ok := s.m.Task(*f.TaskID); ok {
 						constraints, err = task.Store.ListConstraints()
 						if err != nil {
 							return actool.Errorf(err.Error()), nil
@@ -75,49 +72,28 @@ func (s *Server) seedFindingRetester() error {
 		}
 	}
 	const flag = "finding_retester_seed_v1"
-	tx, err := s.m.pg.Begin()
+	if value, _, _ := s.m.pg.GetSetting(flag); value == "true" {
+		return nil
+	}
+	existing, err := s.m.pg.GetAgentByKey(db.FindingRetestAgentKey)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	// Lock this migration, including concurrent server initialization.
-	if _, err = tx.Exec(`SELECT pg_advisory_xact_lock(7337741010)`); err != nil {
-		return err
-	}
-	var done string
-	err = tx.QueryRow(`SELECT value FROM settings WHERE key=$1`, flag).Scan(&done)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if done == "true" {
-		return nil
-	}
-	var id int64
-	err = tx.QueryRow(`INSERT INTO agents(key,name,description,role,builtin,enabled)
-	VALUES ($1,'Finding retest','Started by hand from the finding detail page; it reads the original evidence and saves an independent retest conclusion.','assistant',false,true)
-	ON CONFLICT (key) DO NOTHING RETURNING id`, db.FindingRetestAgentKey).Scan(&id)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if id > 0 {
-		var pid int64
-		if err = tx.QueryRow(`INSERT INTO agent_prompts(agent_id,version,template_text,note,updated_by)
-		VALUES ($1,1,$2,'builtin default','system') RETURNING id`, id, agent.RetesterDefaultPrompt).Scan(&pid); err != nil {
+	if existing == nil {
+		created, err := s.m.pg.CreateAgent(db.FindingRetestAgentKey, "Finding retest", "Started by hand from the finding detail page; it reads the original evidence and saves an independent retest conclusion.")
+		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(`UPDATE agents SET current_prompt_id=$1 WHERE id=$2`, pid, id); err != nil {
+		if err := s.m.pg.SeedPromptIfEmpty(created.ID, agent.RetesterDefaultPrompt); err != nil {
 			return err
 		}
 	}
-	if _, err = tx.Exec(`INSERT INTO settings(key,value) VALUES ($1,'true') ON CONFLICT(key) DO UPDATE SET value='true'`, flag); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.m.pg.SetSetting(flag, "true")
 }
 
-func (s *Server) finishRetest(id int64, status, reason string) {
+func (s *Server) finishRetest(id string, status, reason string) {
 	if err := s.m.pg.FinishFindingRetest(id, status, reason); err != nil {
 		// Surface failure to the conversation runner rather than inventing a result.
-		log.Printf("[retest %d] finish: %v", id, err)
+		log.Printf("[retest %s] finish: %v", id, err)
 	}
 }

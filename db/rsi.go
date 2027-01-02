@@ -8,100 +8,14 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
-const (
-	maxShadowLessonCueRunes       = 500
-	maxShadowLessonSummaryRunes   = 2000
-	DreamerDefaultDailyAttemptCap = 12
-	DreamerDefaultDailyTokenCap   = 100000
-	lessonColumns                 = `l.id, COALESCE(l.company_id,0), l.task_id, COALESCE(l.finding_id,0),
-       l.cue, l.summary, l.promoted, l.untrusted, l.created_at, l.updated_at`
-)
-
-// Lesson is one stored RSI shadow lesson. It stays unpromoted and untrusted
-// until an operator explicitly promotes it.
-type Lesson struct {
-	ID        int64     `json:"id"`
-	CompanyID int64     `json:"company_id,omitempty"`
-	TaskID    int64     `json:"task_id"`
-	FindingID int64     `json:"finding_id,omitempty"`
-	Cue       string    `json:"cue"`
-	Summary   string    `json:"summary"`
-	Promoted  bool      `json:"promoted"`
-	Untrusted bool      `json:"untrusted"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
-}
-
-// LessonEvidence ties a lesson to the finding that produced it. WithdrawnAt is
-// stamped when the finding's disposition is reversed so the lesson stops surfacing.
-type LessonEvidence struct {
-	ID              int64      `json:"id"`
-	LessonID        int64      `json:"lesson_id"`
-	FindingID       int64      `json:"finding_id"`
-	WithdrawnAt     *time.Time `json:"withdrawn_at,omitempty"`
-	WithdrawnReason string     `json:"withdrawn_reason,omitempty"`
-	CreatedAt       time.Time  `json:"created_at"`
-}
-
-// ShadowLessonInput is one finding-derived shadow lesson write.
-type ShadowLessonInput struct {
-	TaskID    int64
-	FindingID int64
-	CompanyID int64
-	Cue       string
-	Summary   string
-}
-
-// DreamerSettings is the per-task Dreamer toggle plus optimistic revision and
-// daily background caps. Revision 0 and Enabled false are the defaults.
-type DreamerSettings struct {
-	TaskID          int64
-	Enabled         bool
-	Revision        int64
-	DailyAttemptCap int
-	DailyTokenCap   int64
-}
-
-// DreamerSettingsUpdate carries a desired Dreamer state and the revision the
-// caller read before writing.
-type DreamerSettingsUpdate struct {
-	Enabled          bool
-	DailyAttemptCap  int
-	DailyTokenCap    int64
-	ExpectedRevision int64
-}
-
-// DreamerBatch is one completed background consolidation record.
-type DreamerBatch struct {
-	ID             int64      `json:"id"`
-	TaskID         int64      `json:"task_id"`
-	Status         string     `json:"status"`
-	Attempts       int        `json:"attempts"`
-	TokensUsed     int64      `json:"tokens_used"`
-	Examined       int        `json:"examined"`
-	CandidateCount int        `json:"candidate_count"`
-	CreatedAt      time.Time  `json:"created_at"`
-	CompletedAt    *time.Time `json:"completed_at,omitempty"`
-}
-
-// DreamerBatchInput is one background consolidation batch write.
-type DreamerBatchInput struct {
-	TaskID         int64
-	Status         string
-	Attempts       int
-	TokensUsed     int64
-	Examined       int
-	CandidateCount int
-	Details        json.RawMessage
-}
-
-var (
-	ErrDreamerRevisionConflict = errors.New("dreamer settings revision conflict")
-	ErrDreamerSettingsInvalid  = errors.New("invalid dreamer settings")
-	ErrDreamerTaskNotFound     = errors.New("dreamer task not found")
-)
+const lessonColumns = `lesson.id, COALESCE(lesson.company_id, ''), COALESCE(lesson.task_id, ''),
+       COALESCE(lesson.finding_id, ''), COALESCE(lesson.cue, ''), COALESCE(lesson.summary, ''),
+       lesson.promoted, lesson.untrusted, COALESCE(lesson.created, ''), COALESCE(lesson.updated, '')`
 
 func truncateRunes(value string, limit int) string {
 	if limit <= 0 {
@@ -114,34 +28,29 @@ func truncateRunes(value string, limit int) string {
 	return string(runes[:limit])
 }
 
-func scanLesson(row interface{ Scan(...any) error }) (*Lesson, error) {
+func scanLessonRow(row interface{ Scan(...any) error }) (*Lesson, error) {
 	lesson := &Lesson{}
+	var promoted, untrusted int
+	var createdAt, updatedAt string
 	if err := row.Scan(
-		&lesson.ID,
-		&lesson.CompanyID,
-		&lesson.TaskID,
-		&lesson.FindingID,
-		&lesson.Cue,
-		&lesson.Summary,
-		&lesson.Promoted,
-		&lesson.Untrusted,
-		&lesson.CreatedAt,
-		&lesson.UpdatedAt,
+		&lesson.ID, &lesson.CompanyID, &lesson.TaskID, &lesson.FindingID,
+		&lesson.Cue, &lesson.Summary, &promoted, &untrusted, &createdAt, &updatedAt,
 	); err != nil {
 		return nil, err
 	}
+	lesson.Promoted = promoted != 0
+	lesson.Untrusted = untrusted != 0
+	lesson.CreatedAt = parsePBTime(createdAt)
+	lesson.UpdatedAt = parsePBTime(updatedAt)
 	return lesson, nil
 }
 
-// StoreShadowLesson persists a finding-derived shadow lesson with one evidence
-// row, always unpromoted and untrusted. Extracting the same finding twice returns
-// the original lesson.
-func (d *DB) StoreShadowLesson(ctx context.Context, input ShadowLessonInput) (*Lesson, error) {
-	if input.TaskID <= 0 {
-		return nil, fmt.Errorf("shadow lesson task id must be positive")
+func (store *Store) StoreShadowLesson(ctx context.Context, input ShadowLessonInput) (*Lesson, error) {
+	if strings.TrimSpace(input.TaskID) == "" {
+		return nil, fmt.Errorf("shadow lesson task id must be non-empty")
 	}
-	if input.FindingID <= 0 {
-		return nil, fmt.Errorf("shadow lesson finding id must be positive")
+	if strings.TrimSpace(input.FindingID) == "" {
+		return nil, fmt.Errorf("shadow lesson finding id must be non-empty")
 	}
 	summary := strings.TrimSpace(input.Summary)
 	if summary == "" {
@@ -150,79 +59,104 @@ func (d *DB) StoreShadowLesson(ctx context.Context, input ShadowLessonInput) (*L
 	cue := truncateRunes(strings.TrimSpace(input.Cue), maxShadowLessonCueRunes)
 	summary = truncateRunes(summary, maxShadowLessonSummaryRunes)
 
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	existing, err := scanLesson(tx.QueryRowContext(ctx, `
-SELECT `+lessonColumns+`
-FROM lesson_evidence e
-JOIN lessons l ON l.id=e.lesson_id
-WHERE e.finding_id=$1
-ORDER BY l.id
-LIMIT 1`, input.FindingID))
-	if err == nil {
-		if commitErr := tx.Commit(); commitErr != nil {
-			return nil, commitErr
+	var lesson *Lesson
+	err := store.withTransaction("store shadow lesson", func(txApp core.App) error {
+		lesson = nil
+		existingRows, err := txApp.NonconcurrentDB().NewQuery(`
+SELECT ` + lessonColumns + `
+FROM lesson_evidence evidence
+JOIN lessons lesson ON lesson.id = evidence.lesson_id
+WHERE evidence.finding_id = {:finding}
+ORDER BY lesson.created, lesson.rowid
+LIMIT 1`).Bind(dbx.Params{"finding": input.FindingID}).Rows()
+		if err != nil {
+			return err
 		}
-		return existing, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-
-	var companyID sql.NullInt64
-	if input.CompanyID > 0 {
-		companyID = sql.NullInt64{Int64: input.CompanyID, Valid: true}
-	}
-	var lessonID int64
-	err = tx.QueryRowContext(ctx, `
-INSERT INTO lessons(company_id, task_id, finding_id, cue, summary)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id`, companyID, input.TaskID, input.FindingID, cue, summary).Scan(&lessonID)
+		if existingRows.Next() {
+			existing, scanErr := scanLessonRow(existingRows)
+			existingRows.Close()
+			if scanErr != nil {
+				return scanErr
+			}
+			lesson = existing
+			return nil
+		}
+		if rowsErr := existingRows.Err(); rowsErr != nil {
+			existingRows.Close()
+			return rowsErr
+		}
+		existingRows.Close()
+		record, err := createRecord(txApp, "lessons", map[string]any{
+			"company_id": input.CompanyID,
+			"task_id":    input.TaskID,
+			"finding_id": input.FindingID,
+			"cue":        cue,
+			"summary":    summary,
+			"promoted":   false,
+			"untrusted":  true,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := createRecord(txApp, "lesson_evidence", map[string]any{
+			"lesson_id":        record.Id,
+			"finding_id":       input.FindingID,
+			"withdrawn_at":     "",
+			"withdrawn_reason": "",
+		}); err != nil {
+			return err
+		}
+		lesson = &Lesson{
+			ID:        record.Id,
+			CompanyID: input.CompanyID,
+			TaskID:    input.TaskID,
+			FindingID: input.FindingID,
+			Cue:       cue,
+			Summary:   summary,
+			Promoted:  false,
+			Untrusted: true,
+			CreatedAt: record.GetDateTime("created").Time(),
+			UpdatedAt: record.GetDateTime("updated").Time(),
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO lesson_evidence(lesson_id, finding_id) VALUES ($1,$2)`,
-		lessonID, input.FindingID); err != nil {
-		return nil, err
-	}
-	lesson, err := scanLesson(tx.QueryRowContext(ctx,
-		`SELECT `+lessonColumns+` FROM lessons l WHERE l.id=$1`, lessonID))
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return lesson, nil
 }
 
-// WithdrawLessonEvidenceForFinding stamps withdrawn_at on active evidence for a
-// finding so retracted lessons stop surfacing.
-func (d *DB) WithdrawLessonEvidenceForFinding(ctx context.Context, findingID int64, reason string) (int64, error) {
-	if findingID <= 0 {
+func (store *Store) WithdrawLessonEvidenceForFinding(ctx context.Context, findingID, reason string) (int64, error) {
+	if strings.TrimSpace(findingID) == "" {
 		return 0, nil
 	}
-	result, err := d.ExecContext(ctx, `
-UPDATE lesson_evidence
-SET withdrawn_at=now(), withdrawn_reason=$2
-WHERE finding_id=$1 AND withdrawn_at IS NULL`, findingID, strings.TrimSpace(reason))
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+	var withdrawn int64
+	err := store.withTransaction("withdraw lesson evidence", func(txApp core.App) error {
+		withdrawn = 0
+		records, err := txApp.FindRecordsByFilter(
+			"lesson_evidence",
+			"finding_id = {:finding} && withdrawn_at = ''",
+			"", 0, 0,
+			dbx.Params{"finding": findingID},
+		)
+		if err != nil {
+			return err
+		}
+		for _, record := range records {
+			record.Set("withdrawn_at", pbNow())
+			record.Set("withdrawn_reason", strings.TrimSpace(reason))
+			if err := txApp.Save(record); err != nil {
+				return err
+			}
+			withdrawn++
+		}
+		return nil
+	})
+	return withdrawn, err
 }
 
-// ListShadowLessonsForTask returns active (not withdrawn) lessons visible to the
-// task's company scope. A single-company task sees that company's lessons; a
-// company-less task sees only company-less lessons; a multi-company task sees
-// none.
-func (d *DB) ListShadowLessonsForTask(ctx context.Context, taskID int64, limit int) ([]Lesson, error) {
-	if taskID <= 0 {
+func (store *Store) ListShadowLessonsForTask(ctx context.Context, taskID string, limit int) ([]Lesson, error) {
+	if strings.TrimSpace(taskID) == "" {
 		return []Lesson{}, nil
 	}
 	if limit <= 0 {
@@ -231,27 +165,25 @@ func (d *DB) ListShadowLessonsForTask(ctx context.Context, taskID int64, limit i
 	if limit > 100 {
 		limit = 100
 	}
-	var exists bool
-	err := d.QueryRowContext(ctx, `SELECT true FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&exists)
-	if errors.Is(err, sql.ErrNoRows) {
+	var exists int
+	if err := store.NonconcurrentDB().NewQuery(
+		`SELECT COUNT(*) FROM tasks WHERE id = {:task} AND deleted_at = ''`,
+	).Bind(dbx.Params{"task": taskID}).Row(&exists); err != nil {
+		return nil, err
+	}
+	if exists == 0 {
 		return []Lesson{}, nil
 	}
+	companyRows, err := store.NonconcurrentDB().NewQuery(`
+SELECT DISTINCT company_id FROM task_scope
+WHERE task_id = {:task} AND kind = 'company' AND COALESCE(company_id, '') <> ''
+ORDER BY company_id LIMIT 2`).Bind(dbx.Params{"task": taskID}).Rows()
 	if err != nil {
 		return nil, err
 	}
-
-	companyRows, err := d.QueryContext(ctx, `
-SELECT DISTINCT company_id
-FROM task_scope
-WHERE task_id=$1 AND kind='company' AND company_id IS NOT NULL
-ORDER BY company_id
-LIMIT 2`, taskID)
-	if err != nil {
-		return nil, err
-	}
-	var companyIDs []int64
+	var companyIDs []string
 	for companyRows.Next() {
-		var companyID int64
+		var companyID string
 		if err := companyRows.Scan(&companyID); err != nil {
 			companyRows.Close()
 			return nil, err
@@ -266,33 +198,32 @@ LIMIT 2`, taskID)
 	if len(companyIDs) > 1 {
 		return []Lesson{}, nil
 	}
-
 	query := `
 SELECT ` + lessonColumns + `
-FROM lessons l
-WHERE l.company_id IS NULL
-  AND EXISTS (SELECT 1 FROM lesson_evidence e WHERE e.lesson_id=l.id AND e.withdrawn_at IS NULL)
-ORDER BY l.id DESC
-LIMIT $1`
-	args := []any{limit}
+FROM lessons lesson
+WHERE COALESCE(lesson.company_id, '') = ''
+  AND EXISTS (SELECT 1 FROM lesson_evidence evidence WHERE evidence.lesson_id = lesson.id AND evidence.withdrawn_at = '')
+ORDER BY lesson.created DESC, lesson.rowid DESC
+LIMIT {:limit}`
+	params := dbx.Params{"limit": limit}
 	if len(companyIDs) == 1 {
 		query = `
 SELECT ` + lessonColumns + `
-FROM lessons l
-WHERE l.company_id = $1
-  AND EXISTS (SELECT 1 FROM lesson_evidence e WHERE e.lesson_id=l.id AND e.withdrawn_at IS NULL)
-ORDER BY l.id DESC
-LIMIT $2`
-		args = []any{companyIDs[0], limit}
+FROM lessons lesson
+WHERE lesson.company_id = {:company}
+  AND EXISTS (SELECT 1 FROM lesson_evidence evidence WHERE evidence.lesson_id = lesson.id AND evidence.withdrawn_at = '')
+ORDER BY lesson.created DESC, lesson.rowid DESC
+LIMIT {:limit}`
+		params["company"] = companyIDs[0]
 	}
-	rows, err := d.QueryContext(ctx, query, args...)
+	rows, err := store.NonconcurrentDB().NewQuery(query).Bind(params).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]Lesson, 0)
+	out := []Lesson{}
 	for rows.Next() {
-		lesson, err := scanLesson(rows)
+		lesson, err := scanLessonRow(rows)
 		if err != nil {
 			return nil, err
 		}
@@ -301,152 +232,149 @@ LIMIT $2`
 	return out, rows.Err()
 }
 
-// PromoteLesson marks a shadow lesson as operator-promoted. Promotion is the
-// only path that clears untrusted; no automatic code path calls it.
-func (d *DB) PromoteLesson(ctx context.Context, lessonID int64) (int64, error) {
-	if lessonID <= 0 {
+func (store *Store) PromoteLesson(ctx context.Context, lessonID string) (int64, error) {
+	if strings.TrimSpace(lessonID) == "" {
 		return 0, nil
 	}
-	result, err := d.ExecContext(ctx,
-		`UPDATE lessons SET promoted=true, untrusted=false WHERE id=$1`, lessonID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+	var promoted int64
+	err := store.withTransaction("promote lesson", func(txApp core.App) error {
+		promoted = 0
+		record, err := txApp.FindRecordById("lessons", lessonID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		record.Set("promoted", true)
+		record.Set("untrusted", false)
+		if err := txApp.Save(record); err != nil {
+			return err
+		}
+		promoted = 1
+		return nil
+	})
+	return promoted, err
 }
 
-// GetDreamerSettings returns the task's Dreamer settings or the off-by-default
-// baseline (enabled false, revision 0, default caps) when no row exists.
-func (d *DB) GetDreamerSettings(ctx context.Context, taskID int64) (DreamerSettings, error) {
-	if taskID <= 0 {
+func dreamerSettingsFromRecord(record *core.Record, taskID string) DreamerSettings {
+	return DreamerSettings{
+		TaskID:          taskID,
+		Enabled:         record.GetBool("enabled"),
+		Revision:        record.GetInt64("revision"),
+		DailyAttemptCap: record.GetInt("daily_attempt_cap"),
+		DailyTokenCap:   record.GetInt64("daily_token_cap"),
+	}
+}
+
+func (store *Store) GetDreamerSettings(ctx context.Context, taskID string) (DreamerSettings, error) {
+	if strings.TrimSpace(taskID) == "" {
 		return DreamerSettings{}, ErrDreamerTaskNotFound
 	}
+	var enabled int
 	settings := DreamerSettings{TaskID: taskID}
-	err := d.QueryRowContext(ctx, `
-SELECT COALESCE(ds.enabled,false),
-       COALESCE(ds.revision,0),
-       COALESCE(ds.daily_attempt_cap,$2::int),
-       COALESCE(ds.daily_token_cap,$3::bigint)
-FROM tasks t
-LEFT JOIN task_dreamer_settings ds ON ds.task_id=t.id
-WHERE t.id=$1 AND t.deleted_at IS NULL`,
-		taskID, DreamerDefaultDailyAttemptCap, DreamerDefaultDailyTokenCap).Scan(
-		&settings.Enabled,
-		&settings.Revision,
-		&settings.DailyAttemptCap,
-		&settings.DailyTokenCap,
-	)
+	err := store.NonconcurrentDB().NewQuery(`
+SELECT COALESCE(settings.enabled, 0),
+       COALESCE(settings.revision, 0),
+       COALESCE(settings.daily_attempt_cap, {:attemptCap}),
+       COALESCE(settings.daily_token_cap, {:tokenCap})
+FROM tasks task
+LEFT JOIN task_dreamer_settings settings ON settings.task_id = task.id
+WHERE task.id = {:task} AND task.deleted_at = ''`).Bind(dbx.Params{
+		"task":       taskID,
+		"attemptCap": DreamerDefaultDailyAttemptCap,
+		"tokenCap":   DreamerDefaultDailyTokenCap,
+	}).Row(&enabled, &settings.Revision, &settings.DailyAttemptCap, &settings.DailyTokenCap)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DreamerSettings{}, ErrDreamerTaskNotFound
 	}
 	if err != nil {
 		return DreamerSettings{}, err
 	}
+	settings.Enabled = enabled != 0
 	return settings, nil
 }
 
-// PutDreamerSettings updates the task's Dreamer settings under optimistic
-// revision control. Writing the state already stored is idempotent and does not
-// bump the revision even when the supplied revision is stale; any real change
-// with a mismatched revision fails with ErrDreamerRevisionConflict.
-func (d *DB) PutDreamerSettings(ctx context.Context, taskID int64, update DreamerSettingsUpdate) (DreamerSettings, error) {
-	if taskID <= 0 {
+func (store *Store) PutDreamerSettings(ctx context.Context, taskID string, update DreamerSettingsUpdate) (DreamerSettings, error) {
+	if strings.TrimSpace(taskID) == "" {
 		return DreamerSettings{}, ErrDreamerTaskNotFound
 	}
 	if update.DailyAttemptCap < 0 || update.DailyTokenCap < 0 || update.ExpectedRevision < 0 {
 		return DreamerSettings{}, fmt.Errorf("%w: caps and revision must be non-negative", ErrDreamerSettingsInvalid)
 	}
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
-		return DreamerSettings{}, err
-	}
-	defer tx.Rollback()
-
-	var exists bool
-	err = tx.QueryRowContext(ctx,
-		`SELECT true FROM tasks WHERE id=$1 AND deleted_at IS NULL`, taskID).Scan(&exists)
-	if errors.Is(err, sql.ErrNoRows) {
-		return DreamerSettings{}, ErrDreamerTaskNotFound
-	}
-	if err != nil {
-		return DreamerSettings{}, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO task_dreamer_settings(task_id) VALUES ($1)
-ON CONFLICT (task_id) DO NOTHING`, taskID); err != nil {
-		return DreamerSettings{}, err
-	}
-
-	settings := DreamerSettings{TaskID: taskID}
-	err = tx.QueryRowContext(ctx, `
-SELECT enabled, revision, daily_attempt_cap, daily_token_cap
-FROM task_dreamer_settings
-WHERE task_id=$1
-FOR UPDATE`, taskID).Scan(
-		&settings.Enabled,
-		&settings.Revision,
-		&settings.DailyAttemptCap,
-		&settings.DailyTokenCap,
-	)
-	if err != nil {
-		return DreamerSettings{}, err
-	}
-	sameState := settings.Enabled == update.Enabled &&
-		settings.DailyAttemptCap == update.DailyAttemptCap &&
-		settings.DailyTokenCap == update.DailyTokenCap
-	if sameState {
-		if err := tx.Commit(); err != nil {
-			return DreamerSettings{}, err
+	var settings DreamerSettings
+	err := store.withTransaction("put dreamer settings", func(txApp core.App) error {
+		var exists int
+		if err := txApp.NonconcurrentDB().NewQuery(
+			`SELECT COUNT(*) FROM tasks WHERE id = {:task} AND deleted_at = ''`,
+		).Bind(dbx.Params{"task": taskID}).Row(&exists); err != nil {
+			return err
 		}
-		return settings, nil
-	}
-	if update.ExpectedRevision != settings.Revision {
-		return DreamerSettings{}, fmt.Errorf("%w: current revision is %d", ErrDreamerRevisionConflict, settings.Revision)
-	}
-	err = tx.QueryRowContext(ctx, `
-UPDATE task_dreamer_settings
-SET enabled=$2, revision=revision+1, daily_attempt_cap=$3, daily_token_cap=$4
-WHERE task_id=$1
-RETURNING enabled, revision, daily_attempt_cap, daily_token_cap`,
-		taskID, update.Enabled, update.DailyAttemptCap, update.DailyTokenCap).Scan(
-		&settings.Enabled,
-		&settings.Revision,
-		&settings.DailyAttemptCap,
-		&settings.DailyTokenCap,
-	)
-	if err != nil {
-		return DreamerSettings{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return DreamerSettings{}, err
-	}
-	return settings, nil
+		if exists == 0 {
+			return ErrDreamerTaskNotFound
+		}
+		record, err := txApp.FindFirstRecordByFilter(
+			"task_dreamer_settings",
+			"task_id = {:task}",
+			dbx.Params{"task": taskID},
+		)
+		if errors.Is(err, sql.ErrNoRows) {
+			record, err = createRecord(txApp, "task_dreamer_settings", map[string]any{
+				"task_id":           taskID,
+				"enabled":           false,
+				"revision":          0,
+				"daily_attempt_cap": DreamerDefaultDailyAttemptCap,
+				"daily_token_cap":   DreamerDefaultDailyTokenCap,
+			})
+		}
+		if err != nil {
+			return err
+		}
+		settings = dreamerSettingsFromRecord(record, taskID)
+		sameState := settings.Enabled == update.Enabled &&
+			settings.DailyAttemptCap == update.DailyAttemptCap &&
+			settings.DailyTokenCap == update.DailyTokenCap
+		if sameState {
+			return nil
+		}
+		if update.ExpectedRevision != settings.Revision {
+			return fmt.Errorf("%w: current revision is %d", ErrDreamerRevisionConflict, settings.Revision)
+		}
+		record.Set("enabled", update.Enabled)
+		record.Set("revision", settings.Revision+1)
+		record.Set("daily_attempt_cap", update.DailyAttemptCap)
+		record.Set("daily_token_cap", update.DailyTokenCap)
+		if err := txApp.Save(record); err != nil {
+			return err
+		}
+		settings = dreamerSettingsFromRecord(record, taskID)
+		return nil
+	})
+	return settings, err
 }
 
-// DreamerUsageToday returns today's (UTC) attempt count and tokens used from
-// recorded Dreamer batches.
-func (d *DB) DreamerUsageToday(ctx context.Context, taskID int64) (int, int64, error) {
-	if taskID <= 0 {
+func (store *Store) DreamerUsageToday(ctx context.Context, taskID string) (int, int64, error) {
+	if strings.TrimSpace(taskID) == "" {
 		return 0, 0, nil
 	}
-	var attempts int64
-	var tokens int64
-	err := d.QueryRowContext(ctx, `
-SELECT COALESCE(SUM(attempts),0), COALESCE(SUM(tokens_used),0)
+	now := time.Now().UTC()
+	start := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	var attempts, tokens int64
+	err := store.NonconcurrentDB().NewQuery(`
+SELECT COALESCE(SUM(attempts), 0), COALESCE(SUM(tokens_used), 0)
 FROM task_dreamer_batches
-WHERE task_id=$1
-  AND created_at >= (date_trunc('day', now() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC')`,
-		taskID).Scan(&attempts, &tokens)
+WHERE task_id = {:task} AND created >= {:cutoff}`).Bind(dbx.Params{
+		"task": taskID, "cutoff": formatPBTime(start),
+	}).Row(&attempts, &tokens)
 	if err != nil {
 		return 0, 0, err
 	}
 	return int(attempts), tokens, nil
 }
 
-// RecordDreamerBatch writes one background consolidation batch record.
-func (d *DB) RecordDreamerBatch(ctx context.Context, input DreamerBatchInput) (*DreamerBatch, error) {
-	if input.TaskID <= 0 {
-		return nil, fmt.Errorf("dreamer batch task id must be positive")
+func (store *Store) RecordDreamerBatch(ctx context.Context, input DreamerBatchInput) (*DreamerBatch, error) {
+	if strings.TrimSpace(input.TaskID) == "" {
+		return nil, fmt.Errorf("dreamer batch task id must be non-empty")
 	}
 	if input.Attempts < 0 || input.TokensUsed < 0 || input.Examined < 0 || input.CandidateCount < 0 {
 		return nil, fmt.Errorf("dreamer batch counters must be non-negative")
@@ -462,55 +390,79 @@ func (d *DB) RecordDreamerBatch(ctx context.Context, input DreamerBatchInput) (*
 	if !json.Valid(details) {
 		return nil, fmt.Errorf("dreamer batch details must be valid JSON")
 	}
-	batch := &DreamerBatch{}
-	var completedAt sql.NullTime
-	err := d.QueryRowContext(ctx, `
-INSERT INTO task_dreamer_batches(task_id, status, attempts, tokens_used, examined, candidate_count, details, completed_at)
-VALUES ($1, $2, $3, $4, $5, $6, $7, CASE WHEN $2='completed' THEN now() ELSE NULL END)
-RETURNING id, task_id, status, attempts, tokens_used, examined, candidate_count, created_at, completed_at`,
-		input.TaskID, status, input.Attempts, input.TokensUsed, input.Examined,
-		input.CandidateCount, string(details)).Scan(
-		&batch.ID,
-		&batch.TaskID,
-		&batch.Status,
-		&batch.Attempts,
-		&batch.TokensUsed,
-		&batch.Examined,
-		&batch.CandidateCount,
-		&batch.CreatedAt,
-		&completedAt,
-	)
+	var batch *DreamerBatch
+	err := store.withTransaction("record dreamer batch", func(txApp core.App) error {
+		completedAt := ""
+		if status == "completed" {
+			completedAt = pbNow()
+		}
+		record, err := createRecord(txApp, "task_dreamer_batches", map[string]any{
+			"task_id":         input.TaskID,
+			"status":          status,
+			"attempts":        input.Attempts,
+			"tokens_used":     input.TokensUsed,
+			"examined":        input.Examined,
+			"candidate_count": input.CandidateCount,
+			"details":         string(details),
+			"completed_at":    completedAt,
+		})
+		if err != nil {
+			return err
+		}
+		batch = &DreamerBatch{
+			ID:             record.Id,
+			TaskID:         input.TaskID,
+			Status:         status,
+			Attempts:       input.Attempts,
+			TokensUsed:     input.TokensUsed,
+			Examined:       input.Examined,
+			CandidateCount: input.CandidateCount,
+			CreatedAt:      record.GetDateTime("created").Time(),
+		}
+		if completedAt != "" {
+			timestamp := record.GetDateTime("completed_at").Time()
+			batch.CompletedAt = &timestamp
+		}
+		return nil
+	})
 	if err != nil {
 		return nil, err
-	}
-	if completedAt.Valid {
-		timestamp := completedAt.Time
-		batch.CompletedAt = &timestamp
 	}
 	return batch, nil
 }
 
-// ExistingDreamerCandidateKeys returns the dreamer_key values already stored as
-// Dreamer candidates in one exploration, so background runs stay idempotent.
-func (d *DB) ExistingDreamerCandidateKeys(ctx context.Context, explorationID int64) (map[string]bool, error) {
+func (store *Store) ExistingDreamerCandidateKeys(ctx context.Context, explorationID string) (map[string]bool, error) {
 	keys := map[string]bool{}
-	if explorationID <= 0 {
+	if strings.TrimSpace(explorationID) == "" {
 		return keys, nil
 	}
-	rows, err := d.QueryContext(ctx, `
-SELECT COALESCE(payload->>'dreamer_key','')
-FROM exploration_nodes
-WHERE exploration_id=$1
-  AND payload->>'dreamer_candidate' = 'true'`, explorationID)
+	rows, err := store.NonconcurrentDB().NewQuery(
+		`SELECT COALESCE(payload, '{}') FROM exploration_nodes WHERE exploration_id = {:exp}`,
+	).Bind(dbx.Params{"exp": explorationID}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var key string
-		if err := rows.Scan(&key); err != nil {
+		var payload string
+		if err := rows.Scan(&payload); err != nil {
 			return nil, err
 		}
+		var data map[string]any
+		if json.Unmarshal([]byte(payload), &data) != nil {
+			continue
+		}
+		candidate := false
+		switch value := data["dreamer_candidate"].(type) {
+		case bool:
+			candidate = value
+		case string:
+			candidate = value == "true"
+		}
+		if !candidate {
+			continue
+		}
+		key, _ := data["dreamer_key"].(string)
 		if strings.TrimSpace(key) != "" {
 			keys[key] = true
 		}

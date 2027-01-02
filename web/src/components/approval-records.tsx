@@ -92,10 +92,41 @@ function RiskBadge({ level }: { level: ApprovalRiskLevel | "" }) {
 }
 
 const ARGV_DENIED_PROGRAMS = new Set([
-  "sqlmap", "sqlite", "nmap",
-  "sh", "bash", "zsh", "dash", "ash", "ksh", "mksh", "rbash", "posh", "yash", "csh", "tcsh", "fish",
-  "python", "perl", "ruby", "node", "php", "awk", "find", "xargs", "env", "sudo",
-  "su", "doas", "busybox", "lua", "expect", "osascript", "pwsh", "powershell", "cmd",
+  "sqlmap",
+  "sqlite",
+  "nmap",
+  "sh",
+  "bash",
+  "zsh",
+  "dash",
+  "ash",
+  "ksh",
+  "mksh",
+  "rbash",
+  "posh",
+  "yash",
+  "csh",
+  "tcsh",
+  "fish",
+  "python",
+  "perl",
+  "ruby",
+  "node",
+  "php",
+  "awk",
+  "find",
+  "xargs",
+  "env",
+  "sudo",
+  "su",
+  "doas",
+  "busybox",
+  "lua",
+  "expect",
+  "osascript",
+  "pwsh",
+  "powershell",
+  "cmd",
 ]);
 
 function normalizeArgvProgram(program: string) {
@@ -235,7 +266,12 @@ function ApprovalOrigin({ row, detail = false }: { row: InterceptApprovalRow; de
 }
 
 function StatusBadge({ status }: { status: string }) {
-  const labels: Record<string, string> = { pending: "Pending", allowed: "Allowed", denied: "Denied", timeout: "Timed out" };
+  const labels: Record<string, string> = {
+    pending: "Pending",
+    allowed: "Allowed",
+    denied: "Denied",
+    timeout: "Timed out",
+  };
   let variant: "default" | "destructive" | "secondary" | "outline" = "outline";
   if (status === "allowed") variant = "default";
   if (status === "denied") variant = "destructive";
@@ -286,7 +322,9 @@ function CodeBlock({ label, text, truncated = false }: { label: string; text: st
       <pre className="max-h-80 min-w-0 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-muted/60 p-3 font-mono text-xs leading-6 [overflow-wrap:anywhere]">
         {text || "Not recorded"}
       </pre>
-      {truncated ? <p className="text-muted-foreground text-xs">Content truncated; the saved excerpt is shown above.</p> : null}
+      {truncated ? (
+        <p className="text-muted-foreground text-xs">Content truncated; the saved excerpt is shown above.</p>
+      ) : null}
     </section>
   );
 }
@@ -315,8 +353,11 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
       <div className="flex flex-col gap-2">
         <h3 className="font-medium text-sm">Model review context</h3>
         <p className="text-muted-foreground text-xs">
-          This is the input snapshot actually sent to the review model. The background is only for understanding the current action; the decision is based on the review policy.
-          {input.version < 4 ? "This record uses the legacy input format and preserves what was actually sent at the time." : null}
+          This is the input snapshot actually sent to the review model. The background is only for understanding the
+          current action; the decision is based on the review policy.
+          {input.version < 4
+            ? "This record uses the legacy input format and preserves what was actually sent at the time."
+            : null}
         </p>
       </div>
       <CodeBlock
@@ -327,7 +368,11 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
         input.background ? (
           <div className="flex min-w-0 flex-col gap-2">
             <CodeBlock
-              label={input.background.source === "user_message" ? "Background · user message" : "Background · worker intent digest (legacy)"}
+              label={
+                input.background.source === "user_message"
+                  ? "Background · user message"
+                  : "Background · worker intent digest (legacy)"
+              }
               text={input.background.text}
               truncated={input.background.truncated}
             />
@@ -343,17 +388,32 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
       ) : (
         <>
           {input.turn_input ? (
-            <CodeBlock label="Current-turn input (legacy)" text={input.turn_input} truncated={input.background_truncated} />
+            <CodeBlock
+              label="Current-turn input (legacy)"
+              text={input.turn_input}
+              truncated={input.background_truncated}
+            />
           ) : null}
           {input.task ? (
             <>
-              <CodeBlock label="Task description (legacy)" text={input.task.description} truncated={input.task.truncated} />
+              <CodeBlock
+                label="Task description (legacy)"
+                text={input.task.description}
+                truncated={input.task.truncated}
+              />
               <CodeBlock label="Task goal (legacy)" text={input.task.goal} truncated={input.task.truncated} />
-              <CodeBlock label="Task operation constraints (legacy)" text={JSON.stringify(input.task.constraints, null, 2)} />
+              <CodeBlock
+                label="Task operation constraints (legacy)"
+                text={JSON.stringify(input.task.constraints, null, 2)}
+              />
             </>
           ) : null}
           {input.worker_intent ? (
-            <CodeBlock label="Worker intent (legacy)" text={input.worker_intent} truncated={input.background_truncated} />
+            <CodeBlock
+              label="Worker intent (legacy)"
+              text={input.worker_intent}
+              truncated={input.background_truncated}
+            />
           ) : null}
         </>
       )}
@@ -362,19 +422,27 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
         <p className="text-muted-foreground text-xs">This review did not send historical calls or execution results.</p>
       ) : (
         <div className="flex min-w-0 flex-col gap-3">
-          <h4 className="font-medium text-muted-foreground text-xs">Historical calls provided to the model at the time (legacy)</h4>
+          <h4 className="font-medium text-muted-foreground text-xs">
+            Historical calls provided to the model at the time (legacy)
+          </h4>
           {input.history?.length ? (
             input.history.map((entry) => (
               <div key={entry.tool_use_id} className="flex min-w-0 flex-col gap-2 rounded-lg border p-3">
                 <p className="break-words font-medium text-xs">
                   {entry.tool} · {entry.status === "succeeded" ? "succeeded" : "failed (may have partial side effects)"}
                 </p>
-                <CodeBlock label="Historical call arguments" text={entry.arguments_preview} truncated={entry.truncated} />
+                <CodeBlock
+                  label="Historical call arguments"
+                  text={entry.arguments_preview}
+                  truncated={entry.truncated}
+                />
                 <CodeBlock label="Historical execution result" text={entry.result} truncated={entry.truncated} />
               </div>
             ))
           ) : (
-            <p className="text-muted-foreground text-xs">No pairable historical tool execution records were provided.</p>
+            <p className="text-muted-foreground text-xs">
+              No pairable historical tool execution records were provided.
+            </p>
           )}
           {input.history_truncated ? (
             <p className="text-muted-foreground text-xs">History is a limited window; some content was truncated.</p>
@@ -397,7 +465,7 @@ function ModelReviewContext({ input }: { input: InterceptReviewInput }) {
   );
 }
 
-type Decide = (id: number, decision: "allowed" | "denied") => Promise<void>;
+type Decide = (id: string, decision: "allowed" | "denied") => Promise<void>;
 
 function CreateArgvRuleButton({ row }: { row: InterceptApprovalRow }) {
   const [creating, setCreating] = React.useState(false);
@@ -413,21 +481,18 @@ function CreateArgvRuleButton({ row }: { row: InterceptApprovalRow }) {
     if (!parsed) return;
     setCreating(true);
     try {
-      await http("/intercept/rules", {
-        method: "POST",
-        body: JSON.stringify({
-          name: `Allow argv: ${parsed.pattern}`.slice(0, 80),
-          enabled: true,
-          priority: 100,
-          match_target: "tool_input",
-          match_type: "argv",
-          pattern: parsed.pattern,
-          action: "allow",
-          message: `allowed by argv rule for ${parsed.program}`,
-          timeout_enabled: false,
-          timeout_seconds: 60,
-          timeout_action: "deny",
-        }),
+      await api.createInterceptRule({
+        name: `Allow argv: ${parsed.pattern}`.slice(0, 80),
+        enabled: true,
+        priority: 100,
+        match_target: "tool_input",
+        match_type: "argv",
+        pattern: parsed.pattern,
+        action: "allow",
+        message: `allowed by argv rule for ${parsed.program}`,
+        timeout_enabled: false,
+        timeout_seconds: 60,
+        timeout_action: "deny",
       });
       toast.success("Argv allow rule created");
     } catch (error) {
@@ -521,7 +586,8 @@ export function ApprovalDetail({
   const audit = detail?.audit;
   let execution = audit ? executionLabels[audit.execution_status] : "Not recorded";
   if (row.status === "pending") execution = "Not yet executed";
-  if (audit && audit.correlation !== "exact" && audit.effective_action === "allow") execution = "No linked execution result";
+  if (audit && audit.correlation !== "exact" && audit.effective_action === "allow")
+    execution = "No linked execution result";
   const command = typeof row.tool_input?.command === "string" ? row.tool_input.command : undefined;
   let initialLabel = source(row) === "model" ? "Model initial verdict" : "Rule initial verdict";
   if (audit?.model_fallback) initialLabel = "Model error fallback";
@@ -563,7 +629,9 @@ export function ApprovalDetail({
             {current.reason?.replace(/^\[模型\]\s*/, "") || "No approval reason recorded"}
           </p>
           {audit?.decision_reason ? <p className="text-sm">{audit.decision_reason}</p> : null}
-          {audit?.effective_action ? <p className="text-sm">Effective action: {actionLabels[audit.effective_action]}</p> : null}
+          {audit?.effective_action ? (
+            <p className="text-sm">Effective action: {actionLabels[audit.effective_action]}</p>
+          ) : null}
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs">
             <dt className="text-muted-foreground">Origin</dt>
             <dd className="break-words">
@@ -610,7 +678,10 @@ export function ApprovalDetail({
       {!detail && !error ? <Skeleton className="h-8 w-60" /> : null}
       {detail && !audit ? (
         <Alert>
-          <AlertDescription>This record did not save an approval detail snapshot, so the context, model initial verdict and execution output from the time cannot be reconstructed.</AlertDescription>
+          <AlertDescription>
+            This record did not save an approval detail snapshot, so the context, model initial verdict and execution
+            output from the time cannot be reconstructed.
+          </AlertDescription>
         </Alert>
       ) : null}
       {audit ? (
@@ -656,10 +727,13 @@ export function ApprovalDetail({
                       <section className="flex min-w-0 flex-col gap-3">
                         <h3 className="font-medium text-muted-foreground text-xs">Visible session context</h3>
                         <p className="text-muted-foreground text-xs">
-                          Session excerpt captured at {fmtTime(audit.captured_at)}. What the model actually used is defined by the model review input.
+                          Session excerpt captured at {fmtTime(audit.captured_at)}. What the model actually used is
+                          defined by the model review input.
                         </p>
                         {audit.context_truncated ? (
-                          <p className="text-muted-foreground text-xs">Only the most recent context is saved; some content was truncated.</p>
+                          <p className="text-muted-foreground text-xs">
+                            Only the most recent context is saved; some content was truncated.
+                          </p>
                         ) : null}
                         {audit.context?.length ? (
                           audit.context.map((entry, index) => (
@@ -684,7 +758,10 @@ export function ApprovalDetail({
               />
               <CodeBlock
                 label="Execution output"
-                text={audit.output ?? (audit.execution_status === "not_executed" ? "The tool was not executed." : "No execution output yet")}
+                text={
+                  audit.output ??
+                  (audit.execution_status === "not_executed" ? "The tool was not executed." : "No execution output yet")
+                }
                 truncated={audit.output_truncated}
               />
               {audit.correlation !== "exact" ? (
@@ -730,9 +807,9 @@ function serverColumnCount() {
 }
 
 type ApprovalSelection = {
-  selected: Set<number>;
-  onToggle: (id: number, checked: boolean) => void;
-  onToggleAll: (ids: number[], checked: boolean) => void;
+  selected: Set<string>;
+  onToggle: (id: string, checked: boolean) => void;
+  onToggleAll: (ids: string[], checked: boolean) => void;
 };
 
 function ApprovalTable({
@@ -750,13 +827,13 @@ function ApprovalTable({
   label: string;
   selection?: ApprovalSelection;
 }) {
-  const [expanded, setExpanded] = React.useState<Set<number>>(() => new Set());
+  const [expanded, setExpanded] = React.useState<Set<string>>(() => new Set());
   const columns = React.useSyncExternalStore(subscribeColumns, visibleColumnCount, serverColumnCount);
   const prefix = React.useId();
   const selectableIDs = rows.filter((row) => row.status === "pending").map((row) => row.id);
   const selectedCount = selectableIDs.filter((id) => selection?.selected.has(id)).length;
   const allSelected = selectableIDs.length > 0 && selectedCount === selectableIDs.length;
-  function toggle(id: number) {
+  function toggle(id: string) {
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
@@ -894,7 +971,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
   const [error, setError] = React.useState("");
   const [pendingError, setPendingError] = React.useState("");
   const [deciding, setDeciding] = React.useState(false);
-  const [selectedIds, setSelectedIds] = React.useState<Set<number>>(() => new Set());
+  const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set());
   const [revision, setRevision] = React.useState(0);
   const request = React.useRef(0);
   const decisionLock = React.useRef(false);
@@ -1006,7 +1083,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     }
   };
 
-  const toggleSelected = (id: number, checked: boolean) => {
+  const toggleSelected = (id: string, checked: boolean) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (checked) next.add(id);
@@ -1015,7 +1092,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     });
   };
 
-  const toggleAllSelected = (ids: number[], checked: boolean) => {
+  const toggleAllSelected = (ids: string[], checked: boolean) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       for (const id of ids) {
@@ -1032,7 +1109,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
     decisionLock.current = true;
     setDeciding(true);
     try {
-      const result = await http<{ settled?: number[] | null; failed?: { id: number; error?: string }[] | null }>(
+      const result = await http<{ settled?: string[] | null; failed?: { id: string; error?: string }[] | null }>(
         "/intercept/approvals/batch",
         { method: "POST", body: JSON.stringify({ ids, decision, note: "" }) },
       );
@@ -1041,7 +1118,9 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
       if (failed.length) {
         toast.error(`Settled ${settled.length}, failed ${failed.length}: ${failed[0]?.error || "Unknown error"}`);
       } else {
-        toast.success(`${decision === "allow" ? "Allowed" : "Denied"} ${settled.length} approval${settled.length === 1 ? "" : "s"}`);
+        toast.success(
+          `${decision === "allow" ? "Allowed" : "Denied"} ${settled.length} approval${settled.length === 1 ? "" : "s"}`,
+        );
       }
       setSelectedIds(new Set());
       request.current++;
@@ -1080,7 +1159,10 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           Refresh
         </Button>
       </div>
-      <p className="text-muted-foreground text-sm">Expand a record to see the tool request and approval decision, plus the context and execution result from the time.</p>
+      <p className="text-muted-foreground text-sm">
+        Expand a record to see the tool request and approval decision, plus the context and execution result from the
+        time.
+      </p>
       <FieldGroup className="flex-row flex-wrap items-end gap-3" aria-label="Approval record filters">
         <Field className="w-full sm:w-40">
           <FieldLabel htmlFor={`${filterID}-status`}>Approval status</FieldLabel>
@@ -1135,9 +1217,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           <FieldLabel htmlFor={`${filterID}-decided-by`}>Decided by</FieldLabel>
           <Select
             value={filter.decided_by ?? "all"}
-            onValueChange={(value) =>
-              changeFilter({ ...filter, decided_by: value === "all" ? undefined : value })
-            }
+            onValueChange={(value) => changeFilter({ ...filter, decided_by: value === "all" ? undefined : value })}
           >
             <SelectTrigger id={`${filterID}-decided-by`}>
               <SelectValue />
@@ -1180,11 +1260,7 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
               <span className="text-muted-foreground text-xs">select rows or expand to allow or deny</span>
             </div>
             <div className="ml-auto flex flex-wrap items-center gap-2">
-              <Button
-                size="sm"
-                disabled={deciding || selectedIds.size === 0}
-                onClick={() => void batchDecide("allow")}
-              >
+              <Button size="sm" disabled={deciding || selectedIds.size === 0} onClick={() => void batchDecide("allow")}>
                 <CheckIcon data-icon="inline-start" />
                 Approve selected{selectedIds.size ? ` (${selectedIds.size})` : ""}
               </Button>
@@ -1240,7 +1316,13 @@ export function ApprovalRecords({ taskId }: { taskId?: string }) {
           </Empty>
         ) : null}
         {rows.length ? (
-          <ApprovalTable rows={rows} busy={deciding} decide={decide} revision={revision} label="Approval records list" />
+          <ApprovalTable
+            rows={rows}
+            busy={deciding}
+            decide={decide}
+            revision={revision}
+            label="Approval records list"
+          />
         ) : null}
         {!loading && !error ? (
           <TablePagination

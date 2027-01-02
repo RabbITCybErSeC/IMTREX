@@ -1,28 +1,20 @@
 package db
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
-	"strconv"
+	"strings"
+
+	"ganigeorgiev.com/pocketbase/dbx"
 )
 
 var ErrInterceptTaskDeleted = errors.New("the task was deleted or archived")
 var ErrInterceptSessionDeleted = errors.New("the corresponding session or execution record was deleted or does not exist")
-
 var ErrInterceptExecutionUnavailable = errors.New("no uniquely matching original tool call was found; the record may have been deleted, or an older approval did not store the link ID")
 
-// InterceptExecution is a navigation target read from original activity rows.
-// It is not model context and never falls back to matching command text.
-type InterceptExecution struct {
-	ConversationID *int64     `json:"conversation_id,omitempty"`
-	TaskID         *string    `json:"task_id,omitempty"`
-	Session        string     `json:"session"`
-	Seq            int64      `json:"seq"`
-	Items          []Activity `json:"-"`
-}
-
-func (d *DB) GetInterceptExecution(id int64) (*InterceptExecution, error) {
-	approval, err := d.GetInterceptDetail(id)
+func (store *Store) GetInterceptExecution(id string) (*InterceptExecution, error) {
+	approval, err := store.GetInterceptDetail(id)
 	if err != nil || approval == nil {
 		return nil, err
 	}
@@ -31,40 +23,61 @@ func (d *DB) GetInterceptExecution(id int64) (*InterceptExecution, error) {
 		return nil, ErrInterceptExecutionUnavailable
 	}
 	var query string
-	var scope any
+	var params dbx.Params
 	if approval.ConversationID != nil {
-		scope = *approval.ConversationID
-		query = `SELECT id, NULL::bigint, COALESCE(worker,''), kind, COALESCE(tool,''), tool_use_id, is_error, COALESCE(summary,''), created_at, NULL::integer FROM conversation_activities WHERE conversation_id=$1`
+		params = dbx.Params{"scope": *approval.ConversationID, "toolUse": audit.ToolUseID}
+		query = `SELECT id, '', COALESCE(worker, ''), kind, COALESCE(tool, ''), COALESCE(tool_use_id, ''),
+       is_error, COALESCE(summary, ''), COALESCE(created, ''), COALESCE(main_seg, 0)
+FROM conversation_activities
+WHERE conversation_id = {:scope} AND tool_use_id = {:toolUse} AND kind IN ('tool_use', 'tool_result')
+ORDER BY rowid LIMIT 3`
 	} else if approval.TaskID != nil {
-		taskID, parseErr := strconv.ParseInt(*approval.TaskID, 10, 64)
-		if parseErr != nil || taskID <= 0 {
-			return nil, ErrInterceptExecutionUnavailable
-		}
-		var exists bool
-		if err := d.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND archived_at IS NULL AND deleted_at IS NULL)`, taskID).Scan(&exists); err != nil {
-			return nil, err
-		}
-		if !exists {
+		taskID := strings.TrimSpace(*approval.TaskID)
+		var explorationID string
+		err := store.NonconcurrentDB().NewQuery(`
+SELECT COALESCE(exploration_id, '') FROM tasks
+WHERE id = {:task} AND COALESCE(archived_at, '') = '' AND COALESCE(deleted_at, '') = ''`).
+			Bind(dbx.Params{"task": taskID}).Row(&explorationID)
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrInterceptTaskDeleted
 		}
-		scope = taskID
-		query = `SELECT id, node_id, COALESCE(worker,''), kind, COALESCE(tool,''), tool_use_id, is_error, COALESCE(summary,''), created_at, main_seg FROM activity WHERE exploration_id=(SELECT exploration_id FROM tasks WHERE id=$1 AND archived_at IS NULL AND deleted_at IS NULL)`
+		if err != nil {
+			return nil, err
+		}
+		if explorationID == "" {
+			return nil, ErrInterceptExecutionUnavailable
+		}
+		params = dbx.Params{"scope": explorationID, "toolUse": audit.ToolUseID}
+		query = `SELECT id, COALESCE(node_id, ''), COALESCE(worker, ''), kind, COALESCE(tool, ''),
+       COALESCE(tool_use_id, ''), is_error, COALESCE(summary, ''), COALESCE(created, ''),
+       COALESCE(main_seg, 0)
+FROM activity
+WHERE exploration_id = {:scope} AND tool_use_id = {:toolUse} AND kind IN ('tool_use', 'tool_result')
+ORDER BY rowid LIMIT 3`
 	} else {
 		return nil, ErrInterceptExecutionUnavailable
 	}
-	// Three matches suffice to detect duplicate IDs without loading a transcript.
-	rows, err := d.Query(query+` AND tool_use_id=$2 AND kind IN ('tool_use','tool_result') ORDER BY id LIMIT 3`, scope, audit.ToolUseID)
+	rows, err := store.NonconcurrentDB().NewQuery(query).Bind(params).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	out := &InterceptExecution{ConversationID: approval.ConversationID, TaskID: approval.TaskID}
 	for rows.Next() {
-		var a Activity
-		if err := rows.Scan(&a.ID, &a.NodeID, &a.Worker, &a.Kind, &a.Tool, &a.ToolUseID, &a.IsError, &a.Summary, &a.CreatedAt, &a.MainSeg); err != nil {
+		activity := Activity{}
+		var nodeID, createdAt string
+		var isError, mainSeg int
+		if err := rows.Scan(&activity.ID, &nodeID, &activity.Worker, &activity.Kind, &activity.Tool,
+			&activity.ToolUseID, &isError, &activity.Summary, &createdAt, &mainSeg); err != nil {
 			return nil, err
 		}
-		out.Items = append(out.Items, a)
+		if nodeID != "" {
+			activity.NodeID = &nodeID
+		}
+		activity.IsError = isError != 0
+		activity.CreatedAt = parsePBTime(createdAt)
+		activity.MainSeg = intPointerIfNonZero(mainSeg)
+		out.Items = append(out.Items, activity)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -81,7 +94,10 @@ func (d *DB) GetInterceptExecution(id int64) (*InterceptExecution, error) {
 	}
 	if len(out.Items) == 2 {
 		result := out.Items[1]
-		if result.Kind != "tool_result" || result.Worker != call.Worker || (result.Tool != "" && result.Tool != call.Tool) || !sameOptionalInt64(call.NodeID, result.NodeID) || !sameMainSegment(call.MainSeg, result.MainSeg) {
+		if result.Kind != "tool_result" || result.Worker != call.Worker ||
+			(result.Tool != "" && result.Tool != call.Tool) ||
+			!sameOptionalString(call.NodeID, result.NodeID) ||
+			!sameMainSegment(call.MainSeg, result.MainSeg) {
 			return nil, ErrInterceptExecutionUnavailable
 		}
 	}
@@ -89,15 +105,15 @@ func (d *DB) GetInterceptExecution(id int64) (*InterceptExecution, error) {
 	if approval.ConversationID == nil {
 		switch {
 		case call.Worker == "mainagent":
-			seg := 0
+			segment := 0
 			if call.MainSeg != nil {
-				seg = *call.MainSeg
+				segment = *call.MainSeg
 			}
-			out.Session = fmt.Sprintf("main:%d", seg)
+			out.Session = fmt.Sprintf("main:%d", segment)
 		case call.Worker == "planner":
 			out.Session = "plan"
 		case call.NodeID != nil:
-			out.Session = fmt.Sprintf("intent:%d", *call.NodeID)
+			out.Session = "intent:" + *call.NodeID
 		default:
 			return nil, ErrInterceptExecutionUnavailable
 		}
@@ -105,16 +121,17 @@ func (d *DB) GetInterceptExecution(id int64) (*InterceptExecution, error) {
 	return out, nil
 }
 
-func sameOptionalInt64(a, b *int64) bool {
-	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+func sameOptionalString(left, right *string) bool {
+	return (left == nil && right == nil) || (left != nil && right != nil && *left == *right)
 }
-func sameMainSegment(a, b *int) bool {
-	av, bv := 0, 0
-	if a != nil {
-		av = *a
+
+func sameMainSegment(left, right *int) bool {
+	leftValue, rightValue := 0, 0
+	if left != nil {
+		leftValue = *left
 	}
-	if b != nil {
-		bv = *b
+	if right != nil {
+		rightValue = *right
 	}
-	return av == bv
+	return leftValue == rightValue
 }

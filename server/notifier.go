@@ -82,7 +82,7 @@ type Notifier struct {
 	// mu guards buckets. There are few channels and little contention, so one mutex is enough
 	// and a finer-grained structure is not worth it.
 	mu      sync.Mutex
-	buckets map[int64]*notifyBucket
+	buckets map[string]*notifyBucket
 }
 
 // notifyBucket is one channel's token bucket.
@@ -96,7 +96,7 @@ type notifyBucket struct {
 }
 
 func newNotifier(s *Server) *Notifier {
-	return &Notifier{s: s, pg: s.m.pg, buckets: map[int64]*notifyBucket{}}
+	return &Notifier{s: s, pg: s.m.pg, buckets: map[string]*notifyBucket{}}
 }
 
 // Run loops until ctx ends. Started once by server.New.
@@ -186,7 +186,7 @@ func digestTickPlan() (tokens, claimLimit int) {
 func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel, allow int, baseURL string) {
 	deliveries, err := n.pg.ClaimRealtimeDeliveries(ctx, ch.ID, allow, notifyLease)
 	if err != nil {
-		log.Printf("[notify] failed to claim realtime deliveries channel=%d: %v", ch.ID, err)
+		log.Printf("[notify] failed to claim realtime deliveries channel=%s: %v", ch.ID, err)
 		return
 	}
 	if len(deliveries) == 0 {
@@ -201,7 +201,7 @@ func (n *Notifier) stepRealtime(ctx context.Context, ch *db.NotificationChannel,
 		msg, err := n.renderSingle(ctx, dl, baseURL)
 		if err != nil {
 			// A rendering failure is a local data problem and retrying will not help.
-			_ = n.pg.FailDeliveries(ctx, []int64{dl.ID}, err.Error())
+			_ = n.pg.FailDeliveries(ctx, []string{dl.ID}, err.Error())
 			continue
 		}
 		n.send(ctx, channel, cfg, msg, []*db.NotificationDelivery{dl})
@@ -213,7 +213,7 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 	window := n.digestInterval()
 	due, err := n.pg.DigestBatchDue(ctx, ch.ID, window)
 	if err != nil {
-		log.Printf("[notify] failed to decide whether the digest batch is due channel=%d: %v", ch.ID, err)
+		log.Printf("[notify] failed to decide whether the digest batch is due channel=%s: %v", ch.ID, err)
 		return
 	}
 	if !due {
@@ -221,7 +221,7 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 	}
 	deliveries, err := n.pg.ClaimDigestBatch(ctx, ch.ID, allow, notifyLease)
 	if err != nil {
-		log.Printf("[notify] failed to claim the digest batch channel=%d: %v", ch.ID, err)
+		log.Printf("[notify] failed to claim the digest batch channel=%s: %v", ch.ID, err)
 		return
 	}
 	if len(deliveries) == 0 {
@@ -246,7 +246,7 @@ func (n *Notifier) stepDigest(ctx context.Context, ch *db.NotificationChannel, a
 		if fErr := n.pg.FailDeliveries(ctx, deliveryIDs(skipped), reason); fErr != nil {
 			log.Printf("[notify] failed to mark bad-snapshot deliveries as failed channel=%s ids=%v: %v", ch.Kind, deliveryIDs(skipped), fErr)
 		}
-		log.Printf("[notify] skipped %d deliveries whose snapshot could not be parsed channel=%d", len(skipped), ch.ID)
+		log.Printf("[notify] skipped %d deliveries whose snapshot could not be parsed channel=%s", len(skipped), ch.ID)
 	}
 	// Only those that made it into the message are handed to send: included[i] corresponds strictly to msg.Items[i],
 	// and send relies on that correspondence to apply "the channel reported it fit the first K" to the right delivery rows.
@@ -303,8 +303,8 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 	// deliveries in the same batch (attempts=1) into failed with it -- a new finding would be lost forever without using a single retry,
 	// the exact opposite of the intent "do not let an old row drag a new one down".
 	permanent := notify.IsPermanent(err)
-	var failIDs, exhaustedIDs []int64
-	byDelay := map[time.Duration][]int64{}
+	var failIDs, exhaustedIDs []string
+	byDelay := map[time.Duration][]string{}
 	for _, dl := range deliveries {
 		switch {
 		case permanent:
@@ -336,7 +336,7 @@ func (n *Notifier) send(ctx context.Context, channel notify.Channel, cfg map[str
 		}
 	}
 	if len(failIDs)+len(exhaustedIDs) > 0 {
-		log.Printf("[notify] delivery failed channel=%d kind=%s permanent=%d retries exhausted=%d awaiting retry=%d: %s",
+		log.Printf("[notify] delivery failed channel=%s kind=%s permanent=%d retries exhausted=%d awaiting retry=%d: %s",
 			deliveries[0].ChannelID, channel.Kind(), len(failIDs), len(exhaustedIDs), len(byDelay), err)
 	}
 }
@@ -405,7 +405,7 @@ func (n *Notifier) renderBatch(ctx context.Context, deliveries []*db.Notificatio
 		if err != nil {
 			// A bad snapshot enters neither the message nor included -- handling it is the caller's job
 			// (marking it failed explicitly, rather than slipping it in among the "delivered").
-			log.Printf("[notify] skipped an unparseable snapshot in the digest batch delivery=%d: %v", dl.ID, err)
+			log.Printf("[notify] skipped an unparseable snapshot in the digest batch delivery=%s: %v", dl.ID, err)
 			continue
 		}
 		item, err := n.itemFor(ctx, snap, baseURL)
@@ -432,7 +432,7 @@ func (n *Notifier) itemFor(ctx context.Context, snap notify.Snapshot, baseURL st
 	if err != nil {
 		// A failed asset name lookup must not stop the push: not reading a name is far less serious than not receiving the notification,
 		// and the message simply has one fewer asset line.
-		log.Printf("[notify] failed to resolve the asset names finding=%d: %v", snap.FindingID, err)
+		log.Printf("[notify] failed to resolve the asset names finding=%s: %v", snap.FindingID, err)
 	}
 	item := notify.Item{
 		FindingID:  snap.FindingID,
@@ -447,7 +447,7 @@ func (n *Notifier) itemFor(ctx context.Context, snap notify.Snapshot, baseURL st
 	if baseURL != "" {
 		// The detail page route is in web/src/app/(main)/function/findings/detail/page.tsx,
 		// which reads the finding id from the id query parameter.
-		item.DetailURL = fmt.Sprintf("%s/function/findings/detail?id=%d", baseURL, snap.FindingID)
+		item.DetailURL = fmt.Sprintf("%s/function/findings/detail?id=%s", baseURL, snap.FindingID)
 	}
 	return item, nil
 }
@@ -463,7 +463,7 @@ func (n *Notifier) itemFor(ctx context.Context, snap notify.Snapshot, baseURL st
 // The want cap is essential: without it the only option is draining the whole bucket, while the caller has its own per-round cap,
 // so the extra tokens are unusable and vanish before the next refill -- the accumulated burst capacity would be permanently unreachable,
 // and even "there is nothing pending this round" would still deduct from it.
-func (n *Notifier) takeTokens(channelID int64, ratePerMin, want int, now time.Time) int {
+func (n *Notifier) takeTokens(channelID string, ratePerMin, want int, now time.Time) int {
 	if want <= 0 {
 		return 0
 	}
@@ -524,10 +524,10 @@ func (n *Notifier) digestInterval() time.Duration {
 func parseSnapshot(dl *db.NotificationDelivery) (notify.Snapshot, error) {
 	var snap notify.Snapshot
 	if len(dl.Snapshot) == 0 {
-		return snap, fmt.Errorf("the event snapshot of delivery %d is empty", dl.ID)
+		return snap, fmt.Errorf("the event snapshot of delivery %s is empty", dl.ID)
 	}
 	if err := json.Unmarshal(dl.Snapshot, &snap); err != nil {
-		return snap, fmt.Errorf("failed to parse the event snapshot of delivery %d: %w", dl.ID, err)
+		return snap, fmt.Errorf("failed to parse the event snapshot of delivery %s: %w", dl.ID, err)
 	}
 	if snap.Kind == "" {
 		// The event type comes from the event row; the copy in the snapshot may have been written by an older version.
@@ -536,8 +536,8 @@ func parseSnapshot(dl *db.NotificationDelivery) (notify.Snapshot, error) {
 	return snap, nil
 }
 
-func deliveryIDs(deliveries []*db.NotificationDelivery) []int64 {
-	out := make([]int64, 0, len(deliveries))
+func deliveryIDs(deliveries []*db.NotificationDelivery) []string {
+	out := make([]string, 0, len(deliveries))
 	for _, dl := range deliveries {
 		out = append(out, dl.ID)
 	}

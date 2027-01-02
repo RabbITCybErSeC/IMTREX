@@ -64,7 +64,7 @@ type UpdateStatusResponse struct {
 // LogLine mirrors one captured backend log entry for /api/logs endpoints.
 type LogLine struct {
 	Seq   int64  `json:"seq"`
-	DBID  int64  `json:"db_id,omitempty"`
+	DBID  string `json:"db_id,omitempty"`
 	TS    string `json:"ts"`
 	Level string `json:"level"`
 	Tag   string `json:"tag"`

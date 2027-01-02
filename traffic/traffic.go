@@ -250,13 +250,16 @@ func Open(dir, addr string) (*Traffic, error) {
 	// than in a one-off Exec: the pool opens connections on demand, and an Exec
 	// only configures whichever one happened to serve it — leaving every other
 	// connection to fail instantly the moment a writer holds the database.
+	// Transactions start IMMEDIATE so a write transaction waits for the write
+	// lock at BEGIN instead of upgrading a read snapshot after the FTS worker
+	// commits (which SQLite rejects with SQLITE_BUSY_SNAPSHOT instead of retrying).
 	// The driver splits the DSN at the first '?', so a data directory containing
 	// one would silently name a different file; that path falls back to a bare
 	// DSN, where initIndex still applies the pragmas to its own connection.
 	index := filepath.Join(dir, "_index", "index.sqlite")
 	dsn := index
 	if !strings.ContainsRune(index, '?') {
-		dsn = "file:" + index + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"
+		dsn = "file:" + index + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_txlock=immediate"
 	}
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
@@ -893,7 +896,7 @@ VALUES(?,?,?,?,?,?,?)`,
 		}
 	}
 
-	var appliedRuleIDs []int64
+	var appliedRuleIDs []string
 	if rewriteState != nil {
 		appliedRuleIDs = sortedUniqueRewriteIDs(rewriteState.appliedRuleIDs)
 		for _, ruleID := range appliedRuleIDs {
@@ -1737,8 +1740,8 @@ type stagedTrafficPath struct {
 
 type hostDeleteStageJournal struct {
 	Version   int                   `json:"version"`
-	ArchiveID int64                 `json:"archive_id,omitempty"`
-	TaskID    int64                 `json:"task_id,omitempty"`
+	ArchiveID string                `json:"archive_id,omitempty"`
+	TaskID    string                `json:"task_id,omitempty"`
 	Hosts     []string              `json:"hosts,omitempty"`
 	Moves     []hostDeleteStageMove `json:"moves"`
 }
@@ -1757,10 +1760,10 @@ const hostDeleteStageJournalName = "journal.json"
 // directories, so anything under _delete_staging is already out of the live set).
 // An empty stageDir is returned when there was nothing to stage.
 func (t *Traffic) stageTrees(dirs []string) (stageDir string, moves []stagedTrafficPath, err error) {
-	return t.stageTreesForArchive(dirs, nil, 0, 0)
+	return t.stageTreesForArchive(dirs, nil, "", "")
 }
 
-func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID, taskID int64) (stageDir string, moves []stagedTrafficPath, err error) {
+func (t *Traffic) stageTreesForArchive(dirs, hosts []string, archiveID string, taskID string) (stageDir string, moves []stagedTrafficPath, err error) {
 	seen := make(map[string]struct{}, len(dirs))
 	planned := make([]stagedTrafficPath, 0, len(dirs))
 	for _, source := range dirs {
@@ -1930,20 +1933,20 @@ func (s *HostDeleteStage) Deleted() int64 {
 // StageDeleteHostsExact prepares a reversible exact-host deletion. Callers must
 // finish every successful stage with Commit or Rollback.
 func (t *Traffic) StageDeleteHostsExact(hosts []string) (*HostDeleteStage, error) {
-	return t.stageDeleteHostsExact(hosts, 0, 0)
+	return t.stageDeleteHostsExact(hosts, "", "")
 }
 
 // StageDeleteHostsExactForArchive ties the reversible traffic deletion to a
 // persistent task archive. Startup recovery uses archiveCommitted to decide
 // whether an interrupted stage must be completed or rolled back.
-func (t *Traffic) StageDeleteHostsExactForArchive(hosts []string, archiveID, taskID int64) (*HostDeleteStage, error) {
-	if archiveID <= 0 || taskID <= 0 {
-		return nil, errors.New("archive and task ids must be positive")
+func (t *Traffic) StageDeleteHostsExactForArchive(hosts []string, archiveID string, taskID string) (*HostDeleteStage, error) {
+	if archiveID == "" || taskID == "" {
+		return nil, errors.New("archive and task ids are required")
 	}
 	return t.stageDeleteHostsExact(hosts, archiveID, taskID)
 }
 
-func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64) (*HostDeleteStage, error) {
+func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID string, taskID string) (*HostDeleteStage, error) {
 	t.wmu.Lock()
 	stage := &HostDeleteStage{traffic: t}
 	fail := func(cause error) (*HostDeleteStage, error) {
@@ -1999,7 +2002,7 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 // RecoverHostDeleteStages resolves filesystem moves left by a process exit.
 // SQLite rolls open transactions back on restart, while the supplied callback
 // identifies task archives whose PostgreSQL compaction already committed.
-func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (bool, error)) error {
+func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(string, string) (bool, error)) error {
 	if t == nil {
 		return nil
 	}
@@ -2058,9 +2061,9 @@ func (t *Traffic) RecoverHostDeleteStages(archiveCommitted func(int64, int64) (b
 			continue
 		}
 		committed := false
-		if journal.ArchiveID > 0 {
+		if journal.ArchiveID != "" {
 			if archiveCommitted == nil {
-				errs = append(errs, fmt.Errorf("traffic archive %d has no state resolver", journal.ArchiveID))
+				errs = append(errs, fmt.Errorf("traffic archive %s has no state resolver", journal.ArchiveID))
 				continue
 			}
 			committed, err = archiveCommitted(journal.ArchiveID, journal.TaskID)
@@ -3151,7 +3154,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			if ruleIDs, ruleErr := t.RewriteRuleIDsForExchange(a.ID); ruleErr == nil && len(ruleIDs) > 0 {
 				labels := make([]string, 0, len(ruleIDs))
 				for _, ruleID := range ruleIDs {
-					labels = append(labels, strconv.FormatInt(ruleID, 10))
+					labels = append(labels, ruleID)
 				}
 				rewrittenLine = "REWRITTEN: rule_ids=" + strings.Join(labels, ",") + "\n\n"
 			}

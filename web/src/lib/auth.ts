@@ -1,3 +1,6 @@
+import { MOCK } from "@/lib/mock/enabled";
+import { pb } from "@/lib/pb";
+
 const TOKEN_KEY = "imtrex_token";
 const COOKIE_MAX_AGE = 7 * 24 * 60 * 60; // 7 days (seconds)
 
@@ -14,27 +17,44 @@ function secureCookieFlag(): string {
   return typeof window !== "undefined" && window.location.protocol === "https:" ? "; Secure" : "";
 }
 
+function syncLegacyAuth(token: string): void {
+  if (typeof window === "undefined") return;
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+    // shortcut: client-set cookie is not HttpOnly because auth reads localStorage; upgrade when auth moves off localStorage to server-set HttpOnly cookies
+    document.cookie = `${TOKEN_KEY}=${encodeURIComponent(token)}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax${secureCookieFlag()}`;
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+    document.cookie = `${TOKEN_KEY}=; path=/; max-age=0; SameSite=Lax${secureCookieFlag()}`;
+  }
+}
+
+if (typeof window !== "undefined") {
+  pb.authStore.onChange((token) => syncLegacyAuth(token), true);
+  if (pb.authStore.token) syncLegacyAuth(pb.authStore.token);
+}
+
 export const auth = {
   getToken(): string | null {
-    if (typeof window === "undefined") return null;
-    // Mock demo: no real login; returns a fake token so the route guard lets you straight into the main UI.
-    return localStorage.getItem(TOKEN_KEY) ?? (process.env.NEXT_PUBLIC_MOCK === "1" ? "mock-demo" : null);
+    const token = pb.authStore.token || (MOCK ? "mock-demo" : "");
+    if (!token) return null;
+    syncLegacyAuth(token);
+    return token;
   },
 
   setToken(token: string): void {
-    localStorage.setItem(TOKEN_KEY, token);
-    // shortcut: client-set cookie is not HttpOnly because auth still reads localStorage; upgrade when auth moves off localStorage to server-set HttpOnly cookies
-    document.cookie = `${TOKEN_KEY}=${encodeURIComponent(token)}; path=/; max-age=${COOKIE_MAX_AGE}; SameSite=Lax${secureCookieFlag()}`;
+    pb.authStore.save(token, pb.authStore.record);
+    syncLegacyAuth(token);
   },
 
   clearToken(): void {
-    localStorage.removeItem(TOKEN_KEY);
-    document.cookie = `${TOKEN_KEY}=; path=/; max-age=0; SameSite=Lax${secureCookieFlag()}`;
+    pb.authStore.clear();
+    syncLegacyAuth("");
   },
 
   async logout(): Promise<void> {
     const token = this.getToken();
-    if (token && process.env.NEXT_PUBLIC_MOCK !== "1") {
+    if (token && !MOCK) {
       try {
         await fetch("/api/auth/logout", {
           method: "POST",
@@ -49,17 +69,41 @@ export const auth = {
     this.clearToken();
   },
 
-  // Parses the current user from the JWT payload's sub field; display only, no signature verification.
   getCurrentUser(): CurrentUser | null {
-    const token = this.getToken();
-    if (!token) return null;
+    const record = pb.authStore.record;
+    if (record) {
+      const username = String(record.username ?? record.email ?? "IMTREX");
+      return {
+        id: String(record.id ?? "mockuser00000001"),
+        name: username,
+        username,
+        email: String(record.email ?? ""),
+        avatar: "",
+        role: "operator",
+      };
+    }
+    const token = pb.authStore.token;
+    if (!token) {
+      if (MOCK)
+        return { id: "mockuser00000001", name: "IMTREX", username: "IMTREX", email: "", avatar: "", role: "operator" };
+      return null;
+    }
     try {
       const parts = token.split(".");
       if (parts.length !== 3) return null;
-      // base64url → base64
-      const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/")));
-      const username: string = payload.sub ?? "IMTREX";
-      return { id: "1", name: username, username, email: "", avatar: "", role: "operator" };
+      const payload = JSON.parse(atob(parts[1].replace(/-/g, "+").replace(/_/g, "/"))) as {
+        sub?: string;
+        id?: string;
+      };
+      const username = payload.sub ?? "IMTREX";
+      return {
+        id: payload.id ?? "mockuser00000001",
+        name: username,
+        username,
+        email: "",
+        avatar: "",
+        role: "operator",
+      };
     } catch {
       return null;
     }

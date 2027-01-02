@@ -94,6 +94,26 @@ function parseCustomHeaders(text: string): Record<string, string> {
   return headers;
 }
 
+function sameOrigin(left: string, right: string): boolean {
+  try {
+    const a = new URL(left);
+    const b = new URL(right);
+    const port = (url: URL) =>
+      url.port || (url.protocol === "https:" ? "443" : url.protocol === "socks5:" ? "1080" : "80");
+    return a.protocol === b.protocol && a.hostname.toLowerCase() === b.hostname.toLowerCase() && port(a) === port(b);
+  } catch {
+    return false;
+  }
+}
+
+function sameLLMOrigin(left: string, right: string): boolean {
+  const a = left.trim();
+  const b = right.trim();
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return sameOrigin(a, b);
+}
+
 function formatCustomHeaders(headers?: Record<string, string>): string {
   if (!headers) return "";
   return Object.entries(headers)
@@ -123,10 +143,14 @@ const MAX_TOKENS_FIELD_HINTS: Record<string, string> = {
   openai:
     "Which key carries the cap. max_tokens is the default and nearly every compatible gateway accepts only it; OpenAI's own reasoning models (the o series / GPT-5) accept only max_completion_tokens the other way around and return unsupported_parameter outright when they receive max_tokens.",
   anthropic: "Selectable for the openai format only. Anthropic's field name is fixed as max_tokens.",
-  "openai-responses": "Selectable for the openai format only. The Responses API's field name is fixed as max_output_tokens.",
-  ollama: "Ollama's OpenAI-compatible endpoint uses max_tokens; leave the default unless your gateway requires the newer key.",
-  "bedrock-gateway": "The Bedrock Gateway speaks the OpenAI format; select max_completion_tokens when its models are reasoning models.",
-  "custom-openai": "Most custom OpenAI-compatible endpoints accept max_tokens; reasoning models accept max_completion_tokens.",
+  "openai-responses":
+    "Selectable for the openai format only. The Responses API's field name is fixed as max_output_tokens.",
+  ollama:
+    "Ollama's OpenAI-compatible endpoint uses max_tokens; leave the default unless your gateway requires the newer key.",
+  "bedrock-gateway":
+    "The Bedrock Gateway speaks the OpenAI format; select max_completion_tokens when its models are reasoning models.",
+  "custom-openai":
+    "Most custom OpenAI-compatible endpoints accept max_tokens; reasoning models accept max_completion_tokens.",
 };
 const EFFORT_LEVELS: { value: string; label: string }[] = [
   { value: NONE, label: "Do not send (default)" },
@@ -237,8 +261,8 @@ function PoolSheet({
             <ZapIcon className="size-4" /> LLM round-robin - failover
           </SheetTitle>
           <SheetDescription>
-            Once on, an agent with <b>no model specified</b> switches automatically to the next configuration when the current one is unavailable (out of credit / invalid key / rate limited /
-            service failure).
+            Once on, an agent with <b>no model specified</b> switches automatically to the next configuration when the
+            current one is unavailable (out of credit / invalid key / rate limited / service failure).
           </SheetDescription>
         </SheetHeader>
 
@@ -246,7 +270,9 @@ function PoolSheet({
           <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
             <div className="grid gap-0.5">
               <Label className="text-sm">Enable the round-robin</Label>
-              <p className="text-muted-foreground text-xs">Off by default. While off, only the active configuration is ever used and a failure is just a failure.</p>
+              <p className="text-muted-foreground text-xs">
+                Off by default. While off, only the active configuration is ever used and a failure is just a failure.
+              </p>
             </div>
             <Switch
               checked={enabled}
@@ -262,8 +288,9 @@ function PoolSheet({
                 <div className="grid gap-0.5">
                   <Label className="text-sm">Fall back even when a model was specified</Label>
                   <p className="text-muted-foreground text-xs">
-                    Off by default: once an agent or a task names a configuration, only that one is used and a failure is just a failure (nothing is quietly swapped for another model).
-                    Once on, a named configuration that fails also falls back to the round-robin chain below.
+                    Off by default: once an agent or a task names a configuration, only that one is used and a failure
+                    is just a failure (nothing is quietly swapped for another model). Once on, a named configuration
+                    that fails also falls back to the round-robin chain below.
                   </p>
                 </div>
                 <Switch
@@ -287,7 +314,8 @@ function PoolSheet({
                 </div>
                 {inChain.length < 2 && (
                   <p className="text-muted-foreground text-xs">
-                    There are only {inChain.length} usable configurations, so the round-robin will not take effect -- it needs at least 2 configurations that have an API key and take part in it.
+                    There are only {inChain.length} usable configurations, so the round-robin will not take effect -- it
+                    needs at least 2 configurations that have an API key and take part in it.
                   </p>
                 )}
                 {chain.map((m) => {
@@ -315,7 +343,9 @@ function PoolSheet({
                         {excluded && <Badge variant="outline">Excluded from the round-robin</Badge>}
                         <div className="ml-auto flex items-center gap-2">
                           {m.state === "tripped" && m.cooldown_secs > 0 && (
-                            <span className="text-muted-foreground text-xs">Cooling down {cooldownText(m.cooldown_secs)}</span>
+                            <span className="text-muted-foreground text-xs">
+                              Cooling down {cooldownText(m.cooldown_secs)}
+                            </span>
                           )}
                           {m.state === "degraded" && (
                             <span className="text-muted-foreground text-xs">{m.fails} consecutive failures</span>
@@ -354,9 +384,11 @@ function PoolSheet({
               </div>
 
               <div className="rounded-lg border border-dashed p-3 text-muted-foreground text-xs leading-relaxed">
-                The active configuration is always first, and the rest follow their priority from high to low (set inside each configuration). A configuration that fails enters a cooldown (60s -&gt; 5min -&gt;
-                30min), is skipped during it and is switched back to automatically once it recovers. A configuration whose context window cannot hold the current request is skipped. An agent or task that
-                named a model does not take part in the round-robin by default.
+                The active configuration is always first, and the rest follow their priority from high to low (set
+                inside each configuration). A configuration that fails enters a cooldown (60s -&gt; 5min -&gt; 30min),
+                is skipped during it and is switched back to automatically once it recovers. A configuration whose
+                context window cannot hold the current request is skipped. An agent or task that named a model does not
+                take part in the round-robin by default.
               </div>
             </>
           )}
@@ -455,7 +487,7 @@ function ProfileSheet({
     setModelsOpen(false);
   }, [open, profile]);
 
-  const profileId = profile ? Number(profile.id) : undefined;
+  const profileId = profile?.id;
   const filteredModels = React.useMemo(() => {
     const query = modelFilter.trim().toLowerCase();
     if (!query) return models;
@@ -547,39 +579,111 @@ function ProfileSheet({
     if (saving) return;
     setSaving(true);
     try {
-      const payload = {
-        ...(profile ? { id: Number(profile.id) } : {}),
-        name: name.trim(),
-        format: wireFormatOf(format),
-        model: model.trim(),
-        base_url: baseUrl.trim(),
-        proxy: proxy.trim(),
-        api_key: apiKey,
-        rate_per_second: Number(rps) || 0,
-        rate_per_minute: Number(rpm) || 0,
-        context_window_k: Number(cw) || 0,
-        thinking_type: toStore(thinkingType),
-        reasoning_effort: toStore(effort),
-        priority: Number(priority) || 0,
-        pool_exclude: poolExclude,
-        streaming,
-        max_tokens: Math.max(0, Number(maxTokens) || 0),
-        // The field-name switch is only meaningful for OpenAI-compatible formats, and every other format falls back to the default;
-        // the backend normalizes it the same way again, so this only stops the UI from sending a self-contradictory value.
-        max_tokens_field: usesOpenAIFormat(format) ? toStore(maxTokensField) : "",
-        session_header_key: sessionHeaderKey.trim(),
-        custom_headers: parseCustomHeaders(customHeadersText),
-        user_agent: userAgent.trim(),
+      const trimmedName = name.trim();
+      const trimmedFormat = wireFormatOf(format);
+      const trimmedModel = model.trim();
+      const trimmedBaseURL = baseUrl.trim();
+      const trimmedProxy = proxy.trim();
+      const trimmedSessionHeader = sessionHeaderKey.trim();
+      const trimmedUserAgent = userAgent.trim();
+      const normalizedMaxTokensField = usesOpenAIFormat(format) ? toStore(maxTokensField) : "";
+      const headers = parseCustomHeaders(customHeadersText);
+      const prices = {
         input_price_per_1m: priceFieldValue(inputPrice),
         output_price_per_1m: priceFieldValue(outputPrice),
         cache_read_price_per_1m: priceFieldValue(cacheReadPrice),
         cache_write_price_per_1m: priceFieldValue(cacheWritePrice),
-        retry,
       };
-      const { id } = await api.saveLLMProfile(payload);
-      if (isNew) toast.success(`Created: ${name.trim()} (use "Set active" on the card to enable it)`);
-      else toast.success(profile?.is_default ? "Saved; the active configuration applies immediately with no restart" : "Saved");
-      onSaved(String(id));
+      if (!profile) {
+        const { id } = await api.saveLLMProfile({
+          name: trimmedName,
+          format: trimmedFormat,
+          model: trimmedModel,
+          base_url: trimmedBaseURL,
+          proxy: trimmedProxy,
+          api_key: apiKey,
+          rate_per_second: Number(rps) || 0,
+          rate_per_minute: Number(rpm) || 0,
+          context_window_k: Number(cw) || 0,
+          thinking_type: toStore(thinkingType),
+          reasoning_effort: toStore(effort),
+          priority: Number(priority) || 0,
+          pool_exclude: poolExclude,
+          streaming,
+          max_tokens: Math.max(0, Number(maxTokens) || 0),
+          max_tokens_field: normalizedMaxTokensField,
+          session_header_key: trimmedSessionHeader,
+          custom_headers: headers,
+          user_agent: trimmedUserAgent,
+          ...prices,
+          retry,
+        });
+        toast.success(`Created: ${trimmedName} (use "Set active" on the card to enable it)`);
+        onSaved(id);
+        onOpenChange(false);
+        return;
+      }
+      const changes: Parameters<typeof api.saveLLMProfile>[0] = { id: profile.id };
+      const originChanged = !sameLLMOrigin(profile.base_url ?? "", trimmedBaseURL);
+      const proxyChanged = trimmedProxy !== (profile.proxy ?? "");
+      const headersChanged = customHeadersText !== formatCustomHeaders(profile.custom_headers);
+      if (originChanged || proxyChanged) {
+        if ((profile.api_key_set || Boolean(profile.api_key_hint)) && !apiKey.trim()) {
+          throw new Error("Enter a new API key when changing the base URL origin or proxy");
+        }
+        const storedHeaders = profile.custom_headers ?? {};
+        if (
+          Object.keys(storedHeaders).length > 0 &&
+          (!headersChanged || Object.values(headers).some((value) => value.startsWith("__masked__")))
+        ) {
+          throw new Error("Re-enter the custom header values when changing the base URL origin or proxy");
+        }
+      }
+      if (trimmedName !== profile.name) changes.name = trimmedName;
+      if (trimmedFormat !== profile.format) changes.format = trimmedFormat;
+      if (trimmedModel !== profile.model) changes.model = trimmedModel;
+      if (trimmedBaseURL !== (profile.base_url ?? "")) changes.base_url = trimmedBaseURL;
+      if (proxyChanged) changes.proxy = trimmedProxy;
+      if (apiKey.trim()) changes.api_key = apiKey.trim();
+      if ((Number(rps) || 0) !== profile.rate_per_second) changes.rate_per_second = Number(rps) || 0;
+      if ((Number(rpm) || 0) !== profile.rate_per_minute) changes.rate_per_minute = Number(rpm) || 0;
+      if ((Number(cw) || 0) !== (profile.context_window_k ?? 0)) changes.context_window_k = Number(cw) || 0;
+      if (toStore(thinkingType) !== (profile.thinking_type ?? "")) changes.thinking_type = toStore(thinkingType);
+      if (toStore(effort) !== (profile.reasoning_effort ?? "")) changes.reasoning_effort = toStore(effort);
+      if ((Number(priority) || 0) !== (profile.priority ?? 0)) changes.priority = Number(priority) || 0;
+      if (poolExclude !== Boolean(profile.pool_exclude)) changes.pool_exclude = poolExclude;
+      if (streaming !== (profile.streaming ?? true)) changes.streaming = streaming;
+      if (Math.max(0, Number(maxTokens) || 0) !== (profile.max_tokens ?? 0)) {
+        changes.max_tokens = Math.max(0, Number(maxTokens) || 0);
+      }
+      if (normalizedMaxTokensField !== (profile.max_tokens_field ?? "")) {
+        changes.max_tokens_field = normalizedMaxTokensField;
+      }
+      if (trimmedSessionHeader !== (profile.session_header_key ?? "")) {
+        changes.session_header_key = trimmedSessionHeader;
+      }
+      if (trimmedUserAgent !== (profile.user_agent ?? "")) changes.user_agent = trimmedUserAgent;
+      if (headersChanged) changes.custom_headers = headers;
+      if (prices.input_price_per_1m !== (profile.input_price_per_1m ?? -1)) {
+        changes.input_price_per_1m = prices.input_price_per_1m;
+      }
+      if (prices.output_price_per_1m !== (profile.output_price_per_1m ?? -1)) {
+        changes.output_price_per_1m = prices.output_price_per_1m;
+      }
+      if (prices.cache_read_price_per_1m !== (profile.cache_read_price_per_1m ?? -1)) {
+        changes.cache_read_price_per_1m = prices.cache_read_price_per_1m;
+      }
+      if (prices.cache_write_price_per_1m !== (profile.cache_write_price_per_1m ?? -1)) {
+        changes.cache_write_price_per_1m = prices.cache_write_price_per_1m;
+      }
+      if (JSON.stringify(retry) !== JSON.stringify(profile.retry ?? ZERO_OVERRIDE)) changes.retry = retry;
+      if (Object.keys(changes).length > 1) {
+        await api.saveLLMProfile(changes);
+      }
+      toast.success(
+        profile.is_default ? "Saved; the active configuration applies immediately with no restart" : "Saved",
+      );
+      onSaved(profile.id);
       onOpenChange(false);
     } catch (e) {
       toast.error(`Save failed: ${(e as Error).message}`);
@@ -605,7 +709,7 @@ function ProfileSheet({
           </SheetTitle>
           <SheetDescription>
             {isNew
-              ? "A new configuration is not activated automatically; use \"Set active\" on the card to enable it."
+              ? 'A new configuration is not activated automatically; use "Set active" on the card to enable it.'
               : "Click save after changing it; once saved, the active configuration applies to every agent immediately."}
           </SheetDescription>
         </SheetHeader>
@@ -715,12 +819,14 @@ function ProfileSheet({
             />
             {format === "ollama" && (
               <p className="text-muted-foreground text-xs">
-                Leave it empty for http://127.0.0.1:11434/v1. Any http://host:11434 or trailing slash is normalized to the /v1 root. LAN Ollama hosts must be listed in IMTREX_LLM_PRIVATE_ENDPOINTS.
+                Leave it empty for http://127.0.0.1:11434/v1. Any http://host:11434 or trailing slash is normalized to
+                the /v1 root. LAN Ollama hosts must be listed in IMTREX_LLM_PRIVATE_ENDPOINTS.
               </p>
             )}
             {format === CUSTOM_OPENAI_PRESET && (
               <p className="text-muted-foreground text-xs">
-                Any OpenAI-compatible endpoint: enter its base URL, such as https://&lt;host&gt;/v1. No vendor URL is prefilled.
+                Any OpenAI-compatible endpoint: enter its base URL, such as https://&lt;host&gt;/v1. No vendor URL is
+                prefilled.
               </p>
             )}
           </div>
@@ -735,8 +841,9 @@ function ProfileSheet({
               onChange={(e) => setProxy(e.target.value)}
             />
             <p className="text-muted-foreground text-xs">
-              Only the LLM's outbound requests go through this proxy. http/https/socks5 are supported, optionally with credentials (such as
-              socks5://user:pass@host:port; a password containing special characters must be URL-encoded). Leaving it empty means no proxy (a direct connection).
+              Only the LLM's outbound requests go through this proxy. http/https/socks5 are supported, optionally with
+              credentials (such as socks5://user:pass@host:port; a password containing special characters must be
+              URL-encoded). Leaving it empty means no proxy (a direct connection).
             </p>
           </div>
 
@@ -750,9 +857,11 @@ function ProfileSheet({
               onChange={(e) => setSessionHeaderKey(e.target.value)}
             />
             <p className="text-muted-foreground text-xs">
-              Once a header name is filled in, every request carries that HTTP header with its value set to the <b>session id of the current conversation</b> (a chat conversation such as
-              conv-12, a worker such as exp3-worker-i87). It is for gateways that do prompt caching or
-              sticky routing by a session-id header; it stays stable across the turns of one conversation and differs between conversations. Leave it empty to send nothing.
+              Once a header name is filled in, every request carries that HTTP header with its value set to the{" "}
+              <b>session id of the current conversation</b> (a chat conversation such as conv-12, a worker such as
+              exp3-worker-i87). It is for gateways that do prompt caching or sticky routing by a session-id header; it
+              stays stable across the turns of one conversation and differs between conversations. Leave it empty to
+              send nothing.
             </p>
           </div>
 
@@ -767,7 +876,8 @@ function ProfileSheet({
               onChange={(e) => setCustomHeadersText(e.target.value)}
             />
             <p className="text-muted-foreground text-xs">
-              Sent with every message request for gateway formats such as AWS Bedrock Gateway. Values are encrypted at rest and shown masked after saving; leaving a masked value unchanged keeps the stored value.
+              Sent with every message request for gateway formats such as AWS Bedrock Gateway. Values are encrypted at
+              rest and shown masked after saving; leaving a masked value unchanged keeps the stored value.
             </p>
           </div>
 
@@ -781,7 +891,9 @@ function ProfileSheet({
               value={userAgent}
               onChange={(e) => setUserAgent(e.target.value)}
             />
-            <p className="text-muted-foreground text-xs">Trimmed and capped at 256 bytes; control characters are rejected. Leave empty for the default.</p>
+            <p className="text-muted-foreground text-xs">
+              Trimmed and capped at 256 bytes; control characters are rejected. Leave empty for the default.
+            </p>
           </div>
 
           <div className="grid gap-2">
@@ -819,16 +931,17 @@ function ProfileSheet({
             </div>
           </div>
           <p className="-mt-2 text-muted-foreground text-xs">
-            A rate limit of 0 = unlimited, shared by every agent. The context window is in K (thousands of tokens), 0 = the default 200K, with a cap of 1000 (that is,
-            1M); setting it too high stops compaction from ever firing.
+            A rate limit of 0 = unlimited, shared by every agent. The context window is in K (thousands of tokens), 0 =
+            the default 200K, with a cap of 1000 (that is, 1M); setting it too high stops compaction from ever firing.
           </p>
 
           <div className="grid gap-3 rounded-lg border p-3">
             <div className="grid gap-0.5">
               <Label className="text-sm">Token prices (per 1M tokens)</Label>
               <p className="text-muted-foreground text-xs">
-                Optional cost-ledger prices for input, output, cache read, and cache write tokens. Leave a field blank or enter a negative value to clear it to unset; 0 records the tier as
-                free. Saving other settings without touching a field preserves its stored price.
+                Optional cost-ledger prices for input, output, cache read, and cache write tokens. Leave a field blank
+                or enter a negative value to clear it to unset; 0 records the tier as free. Saving other settings
+                without touching a field preserves its stored price.
               </p>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
@@ -886,7 +999,9 @@ function ProfileSheet({
                   Round-robin priority
                 </Label>
                 <p className="text-muted-foreground text-xs">
-                  The larger the number the sooner it is picked; the active configuration is always first, regardless of this value. Configurations with the same priority take turns leading, which spreads the quota naturally.
+                  The larger the number the sooner it is picked; the active configuration is always first, regardless of
+                  this value. Configurations with the same priority take turns leading, which spreads the quota
+                  naturally.
                 </p>
               </div>
               <Input
@@ -901,19 +1016,25 @@ function ProfileSheet({
               <div className="grid gap-0.5">
                 <Label className="text-sm">Exclude from the round-robin</Label>
                 <p className="text-muted-foreground text-xs">
-                  Once on, it is never used as a failover target (an agent or task can still name it explicitly). Suitable for an expensive configuration that is
-                  "dedicated to one agent and should not be burnt when someone else fails".
+                  Once on, it is never used as a failover target (an agent or task can still name it explicitly).
+                  Suitable for an expensive configuration that is "dedicated to one agent and should not be burnt when
+                  someone else fails".
                 </p>
               </div>
-              <Switch checked={poolExclude} onCheckedChange={setPoolExclude} aria-label="Exclude from the round-robin" />
+              <Switch
+                checked={poolExclude}
+                onCheckedChange={setPoolExclude}
+                aria-label="Exclude from the round-robin"
+              />
             </div>
             <div className="flex items-center justify-between gap-4 border-t pt-3">
               <div className="grid gap-0.5">
                 <Label className="text-sm">Streaming output - streaming</Label>
                 <p className="text-muted-foreground text-xs">
-                  On (the default) uses streaming SSE, with live progress and a live token count while it runs. Off uses truly non-streaming (stream:false,
-                  returning the complete response in one go) -- which works around some gateways' poor SSE implementations (empty frames / dropped thinking frames),
-                  at the cost of losing the live progress while it runs.
+                  On (the default) uses streaming SSE, with live progress and a live token count while it runs. Off uses
+                  truly non-streaming (stream:false, returning the complete response in one go) -- which works around
+                  some gateways' poor SSE implementations (empty frames / dropped thinking frames), at the cost of
+                  losing the live progress while it runs.
                 </p>
               </div>
               <Switch checked={streaming} onCheckedChange={setStreaming} aria-label="Streaming output" />
@@ -927,9 +1048,11 @@ function ProfileSheet({
                   Output cap - max tokens
                 </Label>
                 <p className="text-muted-foreground text-xs">
-                  How many tokens a single reply may generate at most, sent with every request. 0 (the default) = do not send the field and let the server default decide.
-                  This is a different thing from the "context window" above: that is the model's total capacity and is used locally only to compute the compaction threshold.
-                  Setting it too small truncates a reasoning model while it is still thinking, so it never produces a single word of answer.
+                  How many tokens a single reply may generate at most, sent with every request. 0 (the default) = do not
+                  send the field and let the server default decide. This is a different thing from the "context window"
+                  above: that is the model's total capacity and is used locally only to compute the compaction
+                  threshold. Setting it too small truncates a reasoning model while it is still thinking, so it never
+                  produces a single word of answer.
                 </p>
               </div>
               <Input
@@ -971,8 +1094,9 @@ function ProfileSheet({
               <div className="grid gap-0.5">
                 <Label className="text-sm">Thinking switch - thinking.type</Label>
                 <p className="text-muted-foreground text-xs">
-                  Controls whether the thinking field is sent. Do not send = omit the field (compatible with models such as MiniMax that do not support it); off = send
-                  disabled; on = send enabled. Independent of the effort below.
+                  Controls whether the thinking field is sent. Do not send = omit the field (compatible with models such
+                  as MiniMax that do not support it); off = send disabled; on = send enabled. Independent of the effort
+                  below.
                 </p>
               </div>
               <Select value={thinkingType} onValueChange={setThinkingType}>
@@ -992,8 +1116,9 @@ function ProfileSheet({
               <div className="grid gap-0.5">
                 <Label className="text-sm">Thinking effort - reasoning_effort</Label>
                 <p className="text-muted-foreground text-xs">
-                  A separate effort level (OpenAI's reasoning_effort / Anthropic's output_config.effort). Some endpoints have no thinking
-                  field and activate thinking from the effort alone, so it can be set on its own without sending the thinking switch.
+                  A separate effort level (OpenAI's reasoning_effort / Anthropic's output_config.effort). Some endpoints
+                  have no thinking field and activate thinking from the effort alone, so it can be set on its own
+                  without sending the thinking switch.
                 </p>
               </div>
               <Select value={effort} onValueChange={setEffort}>
@@ -1105,7 +1230,8 @@ export default function LLMPage() {
         <div>
           <h1 className="font-semibold text-xl tracking-tight">LLM</h1>
           <p className="text-muted-foreground text-sm">
-            The format / model / rate-limit configuration shared by every agent. Click a card to edit it; the starred one is the currently active configuration.
+            The format / model / rate-limit configuration shared by every agent. Click a card to edit it; the starred
+            one is the currently active configuration.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -1185,7 +1311,11 @@ export default function LLMPage() {
                       {/* The two round-robin fields are only meaningful while the round-robin is on, so they take no space while it is off */}
                       {poolOn &&
                         !p.is_default &&
-                        (p.pool_exclude ? <span>Excluded from the round-robin</span> : <span>Priority {p.priority ?? 0}</span>)}
+                        (p.pool_exclude ? (
+                          <span>Excluded from the round-robin</span>
+                        ) : (
+                          <span>Priority {p.priority ?? 0}</span>
+                        ))}
                     </div>
 
                     <div className="mt-1 flex gap-2">

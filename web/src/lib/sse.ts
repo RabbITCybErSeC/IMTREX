@@ -1,4 +1,5 @@
 import { sseUrl } from "@/lib/api";
+import { auth } from "@/lib/auth";
 
 // SSEStream mirrors the subset of EventSource used by the app, but authenticates
 // with an Authorization: Bearer header via fetch (tokens are never placed in URLs).
@@ -34,7 +35,7 @@ export function openSSE(path: string, handlers: SSEHandlers): SSEStream {
   const connect = async () => {
     if (closed) return;
     controller = new AbortController();
-    const token = typeof window !== "undefined" ? localStorage.getItem("imtrex_token") : null;
+    const token = typeof window !== "undefined" ? auth.getToken() : null;
     const headers: Record<string, string> = { Accept: "text/event-stream" };
     if (token) headers.Authorization = `Bearer ${token}`;
     if (lastEventId) headers["Last-Event-ID"] = lastEventId;

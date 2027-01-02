@@ -8,7 +8,6 @@ import (
 	"log"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -63,8 +62,8 @@ func (service *taskService) ListTasks() (any, string, error) {
 }
 
 // resolveTaskCompanyFilter reports whether the requested company does not exist.
-func (service *taskService) resolveTaskCompanyFilter(pg *db.DB, companyID int64) (bool, error) {
-	if companyID <= 0 {
+func (service *taskService) resolveTaskCompanyFilter(pg *db.DB, companyID string) (bool, error) {
+	if companyID == "" {
 		return true, nil
 	}
 	company, err := pg.Companies().GetCompany(companyID)
@@ -74,7 +73,7 @@ func (service *taskService) resolveTaskCompanyFilter(pg *db.DB, companyID int64)
 	return company == nil, nil
 }
 
-func (service *taskService) ListTasksForCompany(companyID int64) (any, string, error) {
+func (service *taskService) ListTasksForCompany(companyID string) (any, string, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, "", err
@@ -96,7 +95,7 @@ func (service *taskService) ListTasksForCompany(companyID int64) (any, string, e
 			continue
 		}
 		for _, taskID := range asset.TaskIDs {
-			assetTaskIDs[strconv.FormatInt(taskID, 10)] = true
+			assetTaskIDs[taskID] = true
 		}
 	}
 	return service.listTasksMatching(func(task *Task) bool {
@@ -129,10 +128,7 @@ func (service *taskService) listTasksMatching(match func(*Task) bool) (any, stri
 		if task.ID == active {
 			includedActive = true
 		}
-		turbo := false
-		if parsedID, parseErr := strconv.ParseInt(task.ID, 10, 64); parseErr == nil {
-			turbo = turboStates[parsedID]
-		}
+		turbo := turboStates[task.ID]
 		dto := taskWithTurboDTO{TaskDTO: taskDTO(task, service.server.resolvedTaskStatus(task)), Turbo: turbo}
 		applyTaskArchiveBlocker(&dto.TaskDTO, archiveBlockers)
 		metric := metrics[task.ExpID]
@@ -200,11 +196,7 @@ func (service *taskService) allowAutomaticRevival(task *Task) bool {
 	if service.server.engine.isSettling(task.ID) || service.server.engine.IsDeleting(task.ID) {
 		return false
 	}
-	taskID, err := strconv.ParseInt(task.ID, 10, 64)
-	if err != nil || taskID <= 0 {
-		return true
-	}
-	allowed, err := task.Store.TaskAllowsAutomaticRevival(taskID)
+	allowed, err := task.Store.TaskAllowsAutomaticRevival(task.ID)
 	if err != nil {
 		return true
 	}
@@ -222,7 +214,7 @@ func (service *taskService) CreateTask(req api.CreateTaskRequest) (any, error) {
 	}
 	profileIDs := req.LLMProfileIDs
 	if len(profileIDs) == 0 && req.LLMProfileID != nil {
-		profileIDs = []int64{*req.LLMProfileID}
+		profileIDs = []string{*req.LLMProfileID}
 	}
 	if err := service.server.validateTaskProfileIDs(profileIDs); err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
@@ -237,15 +229,15 @@ func (service *taskService) CreateTask(req api.CreateTaskRequest) (any, error) {
 			Message: fmt.Sprintf("at most %d linked tasks may be selected", db.MaxTaskSourceCount),
 		}
 	}
-	sourceIDs := make([]int64, 0, len(req.SourceTaskIDs))
-	seenSources := map[int64]bool{}
+	sourceIDs := make([]string, 0, len(req.SourceTaskIDs))
+	seenSources := map[string]bool{}
 	for _, raw := range req.SourceTaskIDs {
-		id, err := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
-		if err != nil || id <= 0 || seenSources[id] {
+		id := strings.TrimSpace(raw)
+		if id == "" || seenSources[id] {
 			return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "a linked task id is invalid or duplicated"}
 		}
-		if _, ok := service.server.m.Task(strconv.FormatInt(id, 10)); !ok {
-			return nil, &api.ServiceError{Kind: api.ErrValidation, Message: fmt.Sprintf("linked task #%d does not exist", id)}
+		if _, ok := service.server.m.Task(id); !ok {
+			return nil, &api.ServiceError{Kind: api.ErrValidation, Message: fmt.Sprintf("linked task #%s does not exist", id)}
 		}
 		seenSources[id] = true
 		sourceIDs = append(sourceIDs, id)
@@ -305,19 +297,15 @@ func (service *taskService) CreateTask(req api.CreateTaskRequest) (any, error) {
 	if targetGateMode != "" && targetGateMode != "auto" {
 		pg := service.server.m.PG()
 		if pg != nil {
-			taskID, parseErr := strconv.ParseInt(task.ID, 10, 64)
-			if parseErr != nil || taskID <= 0 {
-				return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid task id"}
-			}
 			oldMode := "auto"
-			if state, stateErr := pg.TaskTargetGateState(context.Background(), taskID); stateErr == nil {
+			if state, stateErr := pg.TaskTargetGateState(context.Background(), task.ID); stateErr == nil {
 				oldMode = targetGateModeFromState(state)
 			}
-			if err := pg.SetTaskTargetGateMode(context.Background(), taskID, targetGateMode); err != nil {
+			if err := pg.SetTaskTargetGateMode(context.Background(), task.ID, targetGateMode); err != nil {
 				return nil, &api.ServiceError{Cause: err}
 			}
 			newMode := targetGateMode
-			if state, stateErr := pg.TaskTargetGateState(context.Background(), taskID); stateErr == nil {
+			if state, stateErr := pg.TaskTargetGateState(context.Background(), task.ID); stateErr == nil {
 				newMode = targetGateModeFromState(state)
 			}
 			if oldMode != newMode {
@@ -413,11 +401,7 @@ func appendTaskOperatorActivity(server *Server, taskID string, activity db.Activ
 	if pg == nil {
 		return
 	}
-	id, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil || id <= 0 {
-		return
-	}
-	dbTask, err := pg.GetTask(id)
+	dbTask, err := pg.GetTask(taskID)
 	if err != nil || dbTask == nil {
 		return
 	}
@@ -432,10 +416,8 @@ func (service *taskService) GetTask(id string) (any, error) {
 		return nil, err
 	}
 	turbo := false
-	if numericID, parseErr := strconv.ParseInt(task.ID, 10, 64); parseErr == nil {
-		if pg := service.server.m.PG(); pg != nil {
-			turbo, _ = pg.TaskTurboEnabled(context.Background(), numericID)
-		}
+	if pg := service.server.m.PG(); pg != nil {
+		turbo, _ = pg.TaskTurboEnabled(context.Background(), task.ID)
 	}
 	dto := taskWithTurboDTO{TaskDTO: taskDTO(task, service.server.resolvedTaskStatus(task)), Turbo: turbo}
 	archiveBlockers, _ := service.server.m.PG().TaskArchiveBlockers()
@@ -549,7 +531,7 @@ func (service *taskService) UpdateTaskLLMProfiles(id string, req api.UpdateTaskL
 	if err := service.server.validateTaskProfileIDs(req.LLMProfileIDs); err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
 	}
-	active := int64(0)
+	active := ""
 	if req.ActiveLLMProfileID != nil {
 		active = *req.ActiveLLMProfileID
 	}
@@ -597,8 +579,7 @@ func (service *taskService) TaskCoverage(id string) (any, error) {
 	if !task.CoverageEnabled {
 		return &db.Coverage{Enabled: false, ByType: []db.CoverageByType{}}, nil
 	}
-	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
-	cov, err := assets.TaskCoverageWithSources(taskID)
+	cov, err := assets.TaskCoverageWithSources(task.ID)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
@@ -615,8 +596,7 @@ func (service *taskService) TaskCoverageGraph(id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
-	graph, err := assets.BuildCoverageGraph(taskID, task.ExpID)
+	graph, err := assets.BuildCoverageGraph(task.ID, task.ExpID)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
@@ -628,10 +608,7 @@ func (service *taskService) TaskEgress(id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	taskID, err := strconv.ParseInt(task.ID, 10, 64)
-	if err != nil || taskID <= 0 {
-		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid task id"}
-	}
+	taskID := task.ID
 	if service.server == nil || service.server.m == nil || service.server.m.pg == nil {
 		return nil, &api.ServiceError{Kind: api.ErrUnavailable, Message: errDataSourceUnavailable}
 	}
@@ -687,7 +664,7 @@ func sortedStringKeys(values map[string]bool) []string {
 	return keys
 }
 
-func (service *taskService) TaskAssetRefs(id string, assetID int64) (any, any, any, error) {
+func (service *taskService) TaskAssetRefs(id string, assetID string) (any, any, any, error) {
 	task, err := service.requireTask(id)
 	if err != nil {
 		return nil, nil, nil, err
@@ -713,7 +690,7 @@ func (service *taskService) TaskAssetRefs(id string, assetID int64) (any, any, a
 	return intents, facts, findings, nil
 }
 
-func (service *taskService) ControlIntent(ctx context.Context, id string, intentID int64, req api.IntentControlRequest) (any, error) {
+func (service *taskService) ControlIntent(ctx context.Context, id string, intentID string, req api.IntentControlRequest) (any, error) {
 	task, err := service.requireTask(id)
 	if err != nil {
 		return nil, err
@@ -733,7 +710,7 @@ func (service *taskService) ControlIntent(ctx context.Context, id string, intent
 	return result, nil
 }
 
-func (service *taskService) SendWorkerMessage(id string, intentID int64, req api.WorkerMessageRequest) (any, error) {
+func (service *taskService) SendWorkerMessage(id string, intentID string, req api.WorkerMessageRequest) (any, error) {
 	task, err := service.requireTask(id)
 	if err != nil {
 		return nil, err
@@ -802,7 +779,7 @@ func (service *taskService) SendWorkerMessage(id string, intentID int64, req api
 	}, nil
 }
 
-func (service *taskService) RerunIntent(id string, intentID int64) (any, error) {
+func (service *taskService) RerunIntent(id string, intentID string) (any, error) {
 	task, err := service.requireTask(id)
 	if err != nil {
 		return nil, err
@@ -829,11 +806,11 @@ func (service *taskService) RerunIntent(id string, intentID int64) (any, error) 
 	queued, err := service.server.admitTask(task, "resume")
 	if err != nil {
 		if rollbackErr := restoreRerunIntent(task, before); rollbackErr != nil {
-			err = fmt.Errorf("%w; restore intent %d after admission failure: %v", err, intentID, rollbackErr)
+			err = fmt.Errorf("%w; restore intent %s after admission failure: %v", err, intentID, rollbackErr)
 		}
 		return nil, &api.ServiceError{Cause: err}
 	}
-	log.Printf("[task] #%s intent #%d reopened (rerun)", task.ID, intentID)
+	log.Printf("[task] #%s intent #%s reopened (rerun)", task.ID, intentID)
 	return map[string]any{"id": task.ID, "reopened": intentID, "queued": queued}, nil
 }
 
@@ -869,7 +846,7 @@ func (service *taskService) RerunBlockedIntents(id string) (any, error) {
 			rollbackErrors := make([]string, 0)
 			for _, intent := range before {
 				if rollbackErr := restoreRerunIntent(task, intent); rollbackErr != nil {
-					rollbackErrors = append(rollbackErrors, fmt.Sprintf("intent %d: %v", intent.ID, rollbackErr))
+					rollbackErrors = append(rollbackErrors, fmt.Sprintf("intent %s: %v", intent.ID, rollbackErr))
 				}
 			}
 			if len(rollbackErrors) > 0 {
@@ -882,7 +859,7 @@ func (service *taskService) RerunBlockedIntents(id string) (any, error) {
 	return map[string]any{"id": task.ID, "reopened": reopenedCount, "queued": queued}, nil
 }
 
-func taskScopePayload(assets *db.AssetStore, taskID int64) (map[string]any, error) {
+func taskScopePayload(assets *db.AssetStore, taskID string) (map[string]any, error) {
 	rows, err := assets.ListTaskScopeWithSourcesDetailed(taskID)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
@@ -908,8 +885,7 @@ func (service *taskService) ListTaskScope(id string) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
-	return taskScopePayload(assets, taskID)
+	return taskScopePayload(assets, task.ID)
 }
 
 func (service *taskService) ApproveTaskScope(id string, req api.TaskScopeApproveRequest) (any, error) {
@@ -921,24 +897,23 @@ func (service *taskService) ApproveTaskScope(id string, req api.TaskScopeApprove
 	if err != nil {
 		return nil, err
 	}
-	selectedIDs := make([]int64, 0, len(req.ScopeIDs)+len(req.IDs)+2)
+	selectedIDs := make([]string, 0, len(req.ScopeIDs)+len(req.IDs)+2)
 	selectedIDs = append(selectedIDs, req.ScopeIDs...)
 	selectedIDs = append(selectedIDs, req.IDs...)
-	if req.ScopeID > 0 {
+	if req.ScopeID != "" {
 		selectedIDs = append(selectedIDs, req.ScopeID)
 	}
-	if req.ID > 0 {
+	if req.ID != "" {
 		selectedIDs = append(selectedIDs, req.ID)
 	}
 	if !req.ApproveAll && len(selectedIDs) == 0 {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "provide at least one scope id or approve_all=true"}
 	}
-	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
-	approvedCount, err := assets.ApproveTaskScope(taskID, selectedIDs, req.ApproveAll)
+	approvedCount, err := assets.ApproveTaskScope(task.ID, selectedIDs, req.ApproveAll)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
-	payload, err := taskScopePayload(assets, taskID)
+	payload, err := taskScopePayload(assets, task.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -955,15 +930,14 @@ func (service *taskService) AddTaskScope(id string, req api.TaskScopeRequest) (a
 	if err != nil {
 		return nil, err
 	}
-	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
-	scopeRow, err := assets.AddAgentScope(taskID, req.Kind, req.Value, req.Reason, "manual")
+	scopeRow, err := assets.AddAgentScope(task.ID, req.Kind, req.Value, req.Reason, "manual")
 	if err != nil {
 		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: err.Error(), Cause: err}
 	}
 	return scopeRow, nil
 }
 
-func (service *taskService) DeleteTaskScope(id string, scopeID int64) error {
+func (service *taskService) DeleteTaskScope(id string, scopeID string) error {
 	task, err := service.requireTask(id)
 	if err != nil {
 		return err
@@ -972,8 +946,7 @@ func (service *taskService) DeleteTaskScope(id string, scopeID int64) error {
 	if err != nil {
 		return err
 	}
-	taskID, _ := strconv.ParseInt(task.ID, 10, 64)
-	deleted, err := assets.DeleteTaskScope(taskID, scopeID)
+	deleted, err := assets.DeleteTaskScope(task.ID, scopeID)
 	if err != nil {
 		return &api.ServiceError{Cause: err}
 	}
@@ -1017,7 +990,7 @@ func (service *taskService) AddGoal(id string, req api.GoalRequest) (any, error)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
-	if originFactID, _ := task.Store.OriginFactID(); originFactID > 0 && goalID > 0 {
+	if originFactID, _ := task.Store.OriginFactID(); originFactID != "" && goalID != "" {
 		_ = task.Store.Link(originFactID, db.RelSpawns, goalID)
 	}
 	task.NotifyGoal([]string{text})
@@ -1031,7 +1004,7 @@ func (service *taskService) AddGoal(id string, req api.GoalRequest) (any, error)
 	return goalDTO(node), nil
 }
 
-func (service *taskService) EditGoal(id string, goalID int64, req api.GoalRequest) (any, error) {
+func (service *taskService) EditGoal(id string, goalID string, req api.GoalRequest) (any, error) {
 	task, err := service.requireTask(id)
 	if err != nil {
 		return nil, err
@@ -1067,7 +1040,7 @@ func (service *taskService) EditGoal(id string, goalID int64, req api.GoalReques
 	return goalDTO(updated), nil
 }
 
-func (service *taskService) DeleteGoal(id string, goalID int64) error {
+func (service *taskService) DeleteGoal(id string, goalID string) error {
 	task, err := service.requireTask(id)
 	if err != nil {
 		return err
@@ -1127,14 +1100,14 @@ func (service *taskService) AddConstraint(id string, req api.ConstraintRequest) 
 		return nil, &api.ServiceError{Cause: err}
 	}
 	return ConstraintDTO{
-		ID:     strconv.FormatInt(constraintID, 10),
+		ID:     constraintID,
 		Kind:   kind,
 		Text:   text,
 		Origin: "human",
 	}, nil
 }
 
-func (service *taskService) EditConstraint(id string, constraintID int64, req api.ConstraintRequest) (any, error) {
+func (service *taskService) EditConstraint(id string, constraintID string, req api.ConstraintRequest) (any, error) {
 	task, err := service.requireTask(id)
 	if err != nil {
 		return nil, err
@@ -1156,13 +1129,13 @@ func (service *taskService) EditConstraint(id string, constraintID int64, req ap
 		return nil, &api.ServiceError{Cause: err}
 	}
 	return ConstraintDTO{
-		ID:   strconv.FormatInt(constraintID, 10),
+		ID:   constraintID,
 		Kind: kind,
 		Text: text,
 	}, nil
 }
 
-func (service *taskService) DeleteConstraint(id string, constraintID int64) error {
+func (service *taskService) DeleteConstraint(id string, constraintID string) error {
 	task, err := service.requireTask(id)
 	if err != nil {
 		return err
@@ -1187,11 +1160,7 @@ func (service *taskService) ListTaskCredentials(id string, reveal bool) (any, er
 	if err != nil {
 		return nil, err
 	}
-	taskID, err := strconv.ParseInt(task.ID, 10, 64)
-	if err != nil || taskID <= 0 {
-		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid task id"}
-	}
-	credentials, err := pg.ListTaskCredentials(taskID)
+	credentials, err := pg.ListTaskCredentials(task.ID)
 	if err != nil {
 		return nil, &api.ServiceError{Cause: err}
 	}
@@ -1216,11 +1185,7 @@ func (service *taskService) AddTaskCredential(id string, req api.TaskCredentialR
 	if err != nil {
 		return nil, err
 	}
-	taskID, err := strconv.ParseInt(task.ID, 10, 64)
-	if err != nil || taskID <= 0 {
-		return nil, &api.ServiceError{Kind: api.ErrValidation, Message: "invalid task id"}
-	}
-	credential, err := pg.CreateTaskCredential(taskID, db.TaskCredentialInput{
+	credential, err := pg.CreateTaskCredential(task.ID, db.TaskCredentialInput{
 		Label:    req.Label,
 		Username: req.Username,
 		Password: req.Password,
@@ -1236,7 +1201,7 @@ func (service *taskService) AddTaskCredential(id string, req api.TaskCredentialR
 	return &masked, nil
 }
 
-func (service *taskService) DeleteTaskCredential(id string, credentialID int64) error {
+func (service *taskService) DeleteTaskCredential(id string, credentialID string) error {
 	task, err := service.requireTask(id)
 	if err != nil {
 		return err
@@ -1245,11 +1210,7 @@ func (service *taskService) DeleteTaskCredential(id string, credentialID int64) 
 	if err != nil {
 		return err
 	}
-	taskID, err := strconv.ParseInt(task.ID, 10, 64)
-	if err != nil || taskID <= 0 {
-		return &api.ServiceError{Kind: api.ErrValidation, Message: "invalid task id"}
-	}
-	deleted, err := pg.DeleteTaskCredential(taskID, credentialID)
+	deleted, err := pg.DeleteTaskCredential(task.ID, credentialID)
 	if err != nil {
 		return &api.ServiceError{Cause: err}
 	}

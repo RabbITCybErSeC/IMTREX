@@ -11,14 +11,14 @@ package notify
 // to low". It also means fan-out and rendering need no JOIN across findings/tasks/assets.
 type Snapshot struct {
 	// Event type: finding_created / finding_status_changed
-	Kind      string  `json:"kind"`
-	FindingID int64   `json:"finding_id"`
-	TaskID    int64   `json:"task_id"`
-	VulnClass string  `json:"vulnclass"`
-	Name      string  `json:"name"`
-	Severity  string  `json:"severity"`
-	Summary   string  `json:"summary"`
-	AssetIDs  []int64 `json:"asset_ids"`
+	Kind      string   `json:"kind"`
+	FindingID string   `json:"finding_id"`
+	TaskID    string   `json:"task_id"`
+	VulnClass string   `json:"vulnclass"`
+	Name      string   `json:"name"`
+	Severity  string   `json:"severity"`
+	Summary   string   `json:"summary"`
+	AssetIDs  []string `json:"asset_ids"`
 	// Non-empty only when kind=finding_status_changed.
 	FromStatus string `json:"from_status,omitempty"`
 	ToStatus   string `json:"to_status,omitempty"`
@@ -26,7 +26,7 @@ type Snapshot struct {
 
 // Item is one finding to be pushed, ready for a channel to render.
 type Item struct {
-	FindingID int64
+	FindingID string
 	Name      string
 	VulnClass string
 	Severity  string

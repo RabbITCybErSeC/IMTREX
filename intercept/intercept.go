@@ -33,13 +33,13 @@ type ctxKey int
 const ConvIDKey ctxKey = 0
 
 // WithConvID returns a child context carrying convID.
-func WithConvID(ctx context.Context, convID int64) context.Context {
+func WithConvID(ctx context.Context, convID string) context.Context {
 	return context.WithValue(ctx, ConvIDKey, convID)
 }
 
 // ConvIDFromContext extracts the conversation ID (0 if absent).
-func ConvIDFromContext(ctx context.Context) int64 {
-	v, _ := ctx.Value(ConvIDKey).(int64)
+func ConvIDFromContext(ctx context.Context) string {
+	v, _ := ctx.Value(ConvIDKey).(string)
 	return v
 }
 
@@ -87,12 +87,12 @@ type compiledRule struct {
 // pendingManager tracks in-flight "ask" requests via per-request channels.
 type pendingManager struct {
 	mu sync.Mutex
-	ch map[int64]chan bool
+	ch map[string]chan bool
 }
 
-func newPendingManager() *pendingManager { return &pendingManager{ch: map[int64]chan bool{}} }
+func newPendingManager() *pendingManager { return &pendingManager{ch: map[string]chan bool{}} }
 
-func (p *pendingManager) add(id int64) chan bool {
+func (p *pendingManager) add(id string) chan bool {
 	ch := make(chan bool, 1)
 	p.mu.Lock()
 	p.ch[id] = ch
@@ -100,7 +100,7 @@ func (p *pendingManager) add(id int64) chan bool {
 	return ch
 }
 
-func (p *pendingManager) resolve(id int64, allowed bool) {
+func (p *pendingManager) resolve(id string, allowed bool) {
 	p.mu.Lock()
 	ch, ok := p.ch[id]
 	delete(p.ch, id)
@@ -110,7 +110,7 @@ func (p *pendingManager) resolve(id int64, allowed bool) {
 	}
 }
 
-func (p *pendingManager) remove(id int64) {
+func (p *pendingManager) remove(id string) {
 	p.mu.Lock()
 	delete(p.ch, id)
 	p.mu.Unlock()
@@ -120,12 +120,12 @@ func (p *pendingManager) remove(id int64) {
 // as a Decision (Action ∈ allow|ask|deny; empty Action means the reply could not
 // be parsed). It is injected by the server layer so the intercept package stays
 // free of any llm dependency. profileID == 0 means "use the active/default profile".
-type Reviewer func(ctx context.Context, profileID int64, prompt string, input ReviewInput) (Decision, error)
+type Reviewer func(ctx context.Context, profileID string, prompt string, input ReviewInput) (Decision, error)
 
 // Interceptor loads intercept rules from the database and evaluates them on
 // tool calls. It is safe for concurrent use.
 type Interceptor struct {
-	db           *db.DB
+	db           *db.Store
 	mu           sync.RWMutex
 	cached       []compiledRule  // sorted by priority DESC; nil means not loaded yet
 	enabledTools map[string]bool // nil means not loaded yet
@@ -163,7 +163,7 @@ func isPersistentChangeTool(toolName string) bool {
 
 // New creates an Interceptor backed by d. The rule cache is lazy-loaded on
 // first use.
-func New(d *db.DB) *Interceptor {
+func New(d *db.Store) *Interceptor {
 	return &Interceptor{db: d, pending: newPendingManager()}
 }
 
@@ -315,10 +315,10 @@ type Decision struct {
 	ModelFallback    bool
 	RuleName         string
 	ConfigDigest     string
-	ProfileID        int64
+	ProfileID        string
 	Action           string // "allow" | "deny" | "ask"
 	Message          string
-	RuleID           int64
+	RuleID           string
 	TimeoutEnabled   bool
 	TimeoutSeconds   int
 	TimeoutAction    string // "deny" | "allow"
@@ -355,7 +355,7 @@ const (
 // non-empty (falls back to DefaultJudgePrompt).
 type JudgeConfig struct {
 	Enabled           bool      `json:"enabled"`
-	ProfileID         int64     `json:"profile_id"` // 0 = follow active/default
+	ProfileID         string    `json:"profile_id"` // empty = follow active/default
 	Prompt            string    `json:"prompt"`
 	Mode              JudgeMode `json:"mode"` // closed|freeform
 	TimeoutSeconds    int       `json:"timeout_seconds"`
@@ -370,7 +370,7 @@ type JudgeConfig struct {
 func (i *Interceptor) judgeConfig() JudgeConfig {
 	c := JudgeConfig{
 		Enabled:           i.db.GetBool(settingJudgeEnabled, false),
-		ProfileID:         int64(i.getSettingInt(settingJudgeProfileID, 0)),
+		ProfileID:         i.getSettingString(settingJudgeProfileID, ""),
 		Mode:              JudgeMode(i.getSettingChoice(settingJudgeMode, string(JudgeModeClosed), string(JudgeModeClosed), string(JudgeModeFreeform))),
 		TimeoutSeconds:    i.getSettingInt(settingJudgeTimeoutSecs, defaultJudgeTimeoutSecs),
 		FailAction:        i.getSettingChoice(settingJudgeFailAction, defaultJudgeFailAction, "allow", "ask", "deny"),
@@ -404,6 +404,14 @@ func (i *Interceptor) getSettingInt(key string, def int) int {
 	return n
 }
 
+func (i *Interceptor) getSettingString(key, def string) string {
+	v, ok, err := i.db.GetSetting(key)
+	if err != nil || !ok {
+		return def
+	}
+	return strings.TrimSpace(v)
+}
+
 func (i *Interceptor) getSettingChoice(key, def string, allowed ...string) string {
 	v, ok, err := i.db.GetSetting(key)
 	if err != nil || !ok {
@@ -428,7 +436,7 @@ func (i *Interceptor) SetJudgeConfig(c JudgeConfig) error {
 	if err := i.db.SetBool(settingJudgeEnabled, c.Enabled); err != nil {
 		return err
 	}
-	if err := i.db.SetSetting(settingJudgeProfileID, strconv.FormatInt(c.ProfileID, 10)); err != nil {
+	if err := i.db.SetSetting(settingJudgeProfileID, c.ProfileID); err != nil {
 		return err
 	}
 	// Store the prompt only when it differs from the built-in template, so version
@@ -520,12 +528,12 @@ func (i *Interceptor) Judge(ctx context.Context, tool string, arguments json.Raw
 		out = Decision{ProfileID: out.ProfileID, ModelFallback: true, Action: failAction, Message: "the model output could not be parsed, applying the failure policy"}
 	}
 	// A model verdict never carries a rule; keep RuleID 0 (→ NULL) for history.
-	out.RuleID = 0
+	out.RuleID = ""
 	if len(modelInput) > 0 {
 		out.ModelInput = modelInput
 		out.ModelInputDigest = digestInput(modelInput)
 	}
-	if out.ProfileID != 0 {
+	if out.ProfileID != "" {
 		cfg.ProfileID = out.ProfileID
 	}
 	out.ProfileID = cfg.ProfileID
@@ -794,7 +802,7 @@ func defaultMessage(action, name string) string {
 // page (GET /api/intercept/history) and the task's intercept list. Best-effort: a DB
 // error is swallowed so logging never changes the tool call's outcome. The pending list
 // (status='pending') is unaffected, so it still shows only asks awaiting a decision.
-func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolName string, input []byte, status string) {
+func (i *Interceptor) Log(ctx context.Context, convID string, dec Decision, toolName string, input []byte, status string) {
 	taskID, agentName := taskInfoFromCtx(ctx)
 	audit := auditFor(ctx, dec, input, status)
 	risk := string(ScoreRisk(toolName, input))
@@ -805,7 +813,7 @@ func (i *Interceptor) Log(ctx context.Context, convID int64, dec Decision, toolN
 }
 
 func decisionDecidedBy(dec Decision) string {
-	if dec.RuleID != 0 {
+	if dec.RuleID != "" {
 		return "rule"
 	}
 	if strings.HasPrefix(strings.ToLower(dec.Message), "[model]") {
@@ -822,7 +830,7 @@ func decisionDecidedBy(dec Decision) string {
 // pending record is still created (conversation_id = NULL) so the approvals
 // page shows it and the sidebar badge lights up. The worker thread blocks just
 // like in a chat session — the user must visit the approvals page to unblock it.
-func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision, toolName string, input []byte) bool {
+func (i *Interceptor) HandleAsk(ctx context.Context, convID string, dec Decision, toolName string, input []byte) bool {
 	ruleID := dec.RuleID
 	taskID, agentName := taskInfoFromCtx(ctx)
 	taskEmit := taskEmitFromCtx(ctx)
@@ -866,11 +874,11 @@ func (i *Interceptor) HandleAsk(ctx context.Context, convID int64, dec Decision,
 	})
 	activity := db.Activity{
 		Kind:    "intercept_request",
-		Summary: fmt.Sprintf("tool %s requests approval (#%d)", toolName, pendingID),
+		Summary: fmt.Sprintf("tool %s requests approval (#%s)", toolName, pendingID),
 		Detail:  string(detail),
 	}
 
-	if convID != 0 {
+	if convID != "" {
 		// Chat session: write inline card to the conversation stream.
 		_, _ = i.db.AppendConvActivity(convID, activity)
 	} else if taskEmit != nil {
@@ -933,20 +941,16 @@ func (i *Interceptor) shouldAutoApproveAsk(ctx context.Context, taskID string, d
 	if dec.PossibleMatch || dec.DenyRuleMatch || strings.HasPrefix(strings.ToLower(dec.Message), "possible match:") {
 		return false
 	}
-	numericTaskID, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil || numericTaskID <= 0 {
-		return false
-	}
-	turbo, err := i.db.TaskTurboEnabled(ctx, numericTaskID)
+	turbo, err := i.db.TaskTurboEnabled(ctx, taskID)
 	if err != nil || !turbo {
 		return false
 	}
-	return !i.targetsBlocked(ctx, numericTaskID, toolName, input)
+	return !i.targetsBlocked(ctx, taskID, toolName, input)
 }
 
 // targetsBlocked fails closed when block rules cannot be read. It matches only
 // the literal targets in the tool call and never resolves a hostname.
-func (i *Interceptor) targetsBlocked(ctx context.Context, taskID int64, toolName string, input []byte) bool {
+func (i *Interceptor) targetsBlocked(ctx context.Context, taskID string, toolName string, input []byte) bool {
 	targets := ExtractTargets(toolTargetText(toolName, input))
 	if len(targets) == 0 {
 		return false
@@ -997,12 +1001,12 @@ func toolTargetText(toolName string, input []byte) string {
 var ErrAlreadyDecided = errors.New("this approval has already been handled or does not exist, please refresh the records")
 
 // Decide resolves a pending request. Called by the HTTP decide endpoint.
-func (i *Interceptor) Decide(pendingID int64, allowed bool) error {
+func (i *Interceptor) Decide(pendingID string, allowed bool) error {
 	return i.DecideWithNote(pendingID, allowed, "")
 }
 
 // DecideWithNote resolves a pending request with an optional human note.
-func (i *Interceptor) DecideWithNote(pendingID int64, allowed bool, note string) error {
+func (i *Interceptor) DecideWithNote(pendingID string, allowed bool, note string) error {
 	status := "denied"
 	if allowed {
 		status = "allowed"

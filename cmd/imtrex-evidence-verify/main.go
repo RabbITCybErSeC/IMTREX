@@ -12,7 +12,6 @@ import (
 	"os"
 	"path"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -54,8 +53,8 @@ type evidenceSnapshot struct {
 }
 
 type evidenceBinding struct {
-	ID         int64            `json:"id,string"`
-	FindingID  int64            `json:"finding_id,string"`
+	ID         string           `json:"id"`
+	FindingID  string           `json:"finding_id"`
 	SnapshotID string           `json:"snapshot_id"`
 	Role       string           `json:"role"`
 	Note       string           `json:"note"`
@@ -273,7 +272,7 @@ func collectEvidenceBindings(entries map[string][]byte) ([]evidenceAttachments, 
 			continue
 		}
 		segments := strings.Split(name, "/")
-		if len(segments) != 4 || !isPositiveDecimal(segments[1]) || !isPositiveDecimal(segments[2]) || !isAllowedAttachmentName(segments[3]) {
+		if len(segments) != 4 || !isRecordID(segments[1]) || !isRecordID(segments[2]) || !isAllowedAttachmentName(segments[3]) {
 			structuralProblems = append(structuralProblems, fmt.Sprintf("invalid evidence attachment path: %s", name))
 			continue
 		}
@@ -306,17 +305,17 @@ func isRootMarkdownFile(name string) bool {
 	return strings.HasSuffix(name, ".md") && !strings.Contains(name, "/")
 }
 
-func isPositiveDecimal(value string) bool {
-	if value == "" {
+func isRecordID(value string) bool {
+	if len(value) != 15 {
 		return false
 	}
 	for index := 0; index < len(value); index++ {
-		if value[index] < '0' || value[index] > '9' {
+		character := value[index]
+		if (character < 'a' || character > 'z') && (character < '0' || character > '9') {
 			return false
 		}
 	}
-	parsed, err := strconv.ParseInt(value, 10, 64)
-	return err == nil && parsed > 0
+	return true
 }
 
 func isAllowedAttachmentName(name string) bool {
@@ -345,11 +344,11 @@ func checkEvidenceBinding(attachments evidenceAttachments) BindingCheck {
 		return check
 	}
 	check.SnapshotID = binding.Snapshot.ID
-	if strconv.FormatInt(binding.FindingID, 10) != attachments.findingID {
-		check.Problems = append(check.Problems, fmt.Sprintf("manifest finding_id %d does not match attachment path finding ID %s", binding.FindingID, attachments.findingID))
+	if binding.FindingID != attachments.findingID {
+		check.Problems = append(check.Problems, fmt.Sprintf("manifest finding_id %s does not match attachment path finding ID %s", binding.FindingID, attachments.findingID))
 	}
-	if strconv.FormatInt(binding.ID, 10) != attachments.bindingID {
-		check.Problems = append(check.Problems, fmt.Sprintf("manifest binding id %d does not match attachment path binding ID %s", binding.ID, attachments.bindingID))
+	if binding.ID != attachments.bindingID {
+		check.Problems = append(check.Problems, fmt.Sprintf("manifest binding id %s does not match attachment path binding ID %s", binding.ID, attachments.bindingID))
 	}
 	if binding.SnapshotID != binding.Snapshot.ID {
 		check.Problems = append(check.Problems, fmt.Sprintf("manifest snapshot_id %q does not match snapshot id %q", binding.SnapshotID, binding.Snapshot.ID))

@@ -33,10 +33,10 @@ type ToolService interface {
 type MCPService interface {
 	CheckReady() error
 	ListMCP() (any, error)
-	SaveMCP(ctx context.Context, request MCPConfigRequest) (int64, error)
-	DeleteMCP(id int64) error
-	MCPTools(id int64) ([]db.MCPTool, error)
-	RefreshMCP(ctx context.Context, id int64) ([]db.MCPTool, error)
+	SaveMCP(ctx context.Context, request MCPConfigRequest) (string, error)
+	DeleteMCP(id string) error
+	MCPTools(id string) ([]db.MCPTool, error)
+	RefreshMCP(ctx context.Context, id string) ([]db.MCPTool, error)
 }
 
 type SkillService interface {
@@ -92,7 +92,7 @@ type CustomToolTestResult struct {
 }
 
 type MCPConfigRequest struct {
-	ID        int64           `json:"id"`
+	ID        string          `json:"id"`
 	Name      string          `json:"name"`
 	Transport string          `json:"transport"`
 	Command   string          `json:"command,omitempty"`
@@ -151,10 +151,6 @@ func (handler *ToolsSkillsHandler) RegisterRoutes(engine *gin.Engine) {
 	engine.DELETE("/api/tools/custom/:key", handler.deleteCustomTool)
 	engine.POST("/api/tools/:key/reset", handler.resetTool)
 
-	engine.GET("/api/mcp", handler.listMCP)
-	engine.POST("/api/mcp", handler.saveMCP)
-	engine.DELETE("/api/mcp/:id", handler.deleteMCP)
-	engine.GET("/api/mcp/:id/tools", handler.mcpTools)
 	engine.POST("/api/mcp/:id/refresh", handler.refreshMCP)
 
 	engine.GET("/api/skills", handler.listSkills)
@@ -265,19 +261,19 @@ func (handler *ToolsSkillsHandler) saveMCP(ginCtx *gin.Context) {
 }
 
 func (handler *ToolsSkillsHandler) deleteMCP(ginCtx *gin.Context) {
-	id, _ := strconv.ParseInt(ginCtx.Param("id"), 10, 64)
+	id := ginCtx.Param("id")
 	err := handler.mcp.DeleteMCP(id)
 	writeResult(ginCtx, http.StatusOK, gin.H{"deleted": id}, err)
 }
 
 func (handler *ToolsSkillsHandler) mcpTools(ginCtx *gin.Context) {
-	id, _ := strconv.ParseInt(ginCtx.Param("id"), 10, 64)
+	id := ginCtx.Param("id")
 	tools, err := handler.mcp.MCPTools(id)
 	writeResult(ginCtx, http.StatusOK, gin.H{"tools": tools}, err)
 }
 
 func (handler *ToolsSkillsHandler) refreshMCP(ginCtx *gin.Context) {
-	id, _ := strconv.ParseInt(ginCtx.Param("id"), 10, 64)
+	id := ginCtx.Param("id")
 	tools, err := handler.mcp.RefreshMCP(ginCtx.Request.Context(), id)
 	writeResult(ginCtx, http.StatusOK, gin.H{"tools": tools}, err)
 }

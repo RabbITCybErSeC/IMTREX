@@ -38,13 +38,13 @@ type sideQuestionState struct {
 	outputTokens int
 }
 
-func sideModel(cfg agent.Config, id int64, name string) sidequestion.Model {
+func sideModel(cfg agent.Config, id string, name string) sidequestion.Model {
 	b, _ := json.Marshal([]any{cfg.Format, cfg.BaseURL, cfg.Model, cfg.ThinkingType, cfg.ReasoningEffort, cfg.Stream, cfg.MaxTokensField, cfg.SessionHeaderKey})
 	h := sha256.Sum256(b)
 	return sidequestion.Model{ProfileID: id, Name: name, Format: string(cfg.Format), Model: cfg.Model, Identity: hex.EncodeToString(h[:]), Streaming: cfg.Stream, WindowTokens: cfg.CompactionWindow()}
 }
 
-func bindSideProvider(p llm.Provider, cfg agent.Config, id int64, name string) llm.Provider {
+func bindSideProvider(p llm.Provider, cfg agent.Config, id string, name string) llm.Provider {
 	return sidequestion.Bind(p, sideModel(cfg, id, name))
 }
 
@@ -149,9 +149,8 @@ func (s *Server) drainTaskSideQuestions(ctx context.Context, taskID string) erro
 	if s.side == nil {
 		return nil
 	}
-	id, _ := strconv.ParseInt(taskID, 10, 64)
 	s.side.commands.Lock()
-	done := s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.TaskID == id })
+	done := s.cancelSideWhere(func(p sidequestion.Parent) bool { return p.TaskID == taskID })
 	s.side.commands.Unlock()
 	for _, ch := range done {
 		select {
@@ -165,19 +164,18 @@ func (s *Server) drainTaskSideQuestions(ctx context.Context, taskID string) erro
 	s.side.mu.Lock()
 	defer s.side.mu.Unlock()
 	for _, snap := range s.side.pending {
-		if snap.Parent.TaskID == id {
+		if snap.Parent.TaskID == taskID {
 			return errors.New("the side-question context has not been saved yet, please retry")
 		}
 	}
 	return nil
 }
 
-func (s *Server) cancelWorkerSide(taskID string, expID, iid int64) {
+func (s *Server) cancelWorkerSide(taskID string, expID, iid string) {
 	if s.side == nil {
 		return
 	}
-	id, _ := strconv.ParseInt(taskID, 10, 64)
-	p := sidequestion.Parent{TaskID: id, ExplorationID: expID, IntentID: iid}
+	p := sidequestion.Parent{TaskID: taskID, ExplorationID: expID, IntentID: iid}
 	s.side.commands.Lock()
 	defer s.side.commands.Unlock()
 	s.cancelSideWhere(func(parent sidequestion.Parent) bool { return parent == p })
@@ -187,7 +185,7 @@ func (s *Server) sideProvider(model sidequestion.Model) (llm.Provider, error) {
 	var p llm.Provider
 	var cfg agent.Config
 	var ok bool
-	if model.ProfileID > 0 {
+	if model.ProfileID != "" {
 		// Validate the persisted reference even if a previous provider is cached.
 		current, exists := s.loadProfileConfig(model.ProfileID)
 		if !exists || sideModel(current, model.ProfileID, model.Name).Identity != model.Identity {
@@ -215,9 +213,9 @@ func (s *Server) runSide(ctx context.Context, cancel context.CancelFunc, e sideq
 		delete(s.side.runs, e.ID)
 		s.side.mu.Unlock()
 	}()
-	ctx = transcript.WithSessionID(ctx, fmt.Sprintf("exp%d-btw-%s", parent.ExplorationID, e.ID))
-	if parent.TaskID > 0 {
-		ctx = llmrec.WithTaskID(ctx, strconv.FormatInt(parent.TaskID, 10))
+	ctx = transcript.WithSessionID(ctx, fmt.Sprintf("exp%s-btw-%s", parent.ExplorationID, e.ID))
+	if parent.TaskID != "" {
+		ctx = llmrec.WithTaskID(ctx, parent.TaskID)
 	}
 	// Deletions can race between request insertion and registration. Observe the
 	// persisted lifecycle even while a provider is blocked without emitting text.

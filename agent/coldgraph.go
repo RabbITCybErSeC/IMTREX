@@ -24,16 +24,16 @@ import (
 
 // cgNode is the minimal node view the cold-graph algorithms need.
 type cgNode struct {
-	ID    int64
+	ID    string
 	Kind  string
 	State string
 }
 
 // cgEdge is one exploration edge (From = parent/upstream, To = child/downstream).
 type cgEdge struct {
-	From int64
+	From string
 	Rel  string
-	To   int64
+	To   string
 }
 
 // coldParams are the tunable thresholds (cold-digest §7).
@@ -48,16 +48,16 @@ func defaultColdParams() coldParams { return coldParams{R: 6, K: 2} }
 // derived view layer (kind=digest nodes, rel=covers edges) is filtered out at
 // construction so it can never distort causal reachability or grouping (§2/§3).
 type coldGraph struct {
-	nodes    map[int64]cgNode
-	children map[int64][]int64 // From → [To]   (downstream)
-	parents  map[int64][]int64 // To   → [From] (upstream)
+	nodes    map[string]cgNode
+	children map[string][]string // From → [To]   (downstream)
+	parents  map[string][]string // To   → [From] (upstream)
 }
 
 func newColdGraph(nodes []cgNode, edges []cgEdge) *coldGraph {
 	g := &coldGraph{
-		nodes:    make(map[int64]cgNode, len(nodes)),
-		children: map[int64][]int64{},
-		parents:  map[int64][]int64{},
+		nodes:    make(map[string]cgNode, len(nodes)),
+		children: map[string][]string{},
+		parents:  map[string][]string{},
 	}
 	for _, n := range nodes {
 		g.nodes[n.ID] = n
@@ -102,9 +102,9 @@ func foldableKind(k string) bool { return k == db.KindIntent || k == db.KindFact
 // running intent's freshly produced facts stay hot). Everything else is cold-
 // eligible. "Any live branch keeps the whole chain hot" falls out of ancestor
 // marking. Iterative (no recursion) to tolerate deep chains and cycles.
-func (g *coldGraph) hotSet() map[int64]bool {
-	hot := map[int64]bool{}
-	var stack []int64
+func (g *coldGraph) hotSet() map[string]bool {
+	hot := map[string]bool{}
+	var stack []string
 	for _, n := range g.nodes {
 		if isLiveIntent(n) {
 			stack = append(stack, n.ID)
@@ -133,8 +133,8 @@ func (g *coldGraph) hotSet() map[int64]bool {
 
 // structuralCold is the set of foldable nodes that are currently not hot — i.e.
 // settled + blood-inactive (§2 rules 1+2), before the ≥R debounce is applied.
-func (g *coldGraph) structuralCold(hot map[int64]bool) map[int64]bool {
-	cold := map[int64]bool{}
+func (g *coldGraph) structuralCold(hot map[string]bool) map[string]bool {
+	cold := map[string]bool{}
 	for id, n := range g.nodes {
 		if foldableKind(n.Kind) && !hot[id] {
 			cold[id] = true
@@ -147,7 +147,7 @@ func (g *coldGraph) structuralCold(hot map[int64]bool) map[int64]bool {
 // round a node went cold; Set=false clears the stamp (the node revived / turned
 // hot again).
 type stampOp struct {
-	ID    int64
+	ID    string
 	Set   bool
 	Round int64
 }
@@ -158,9 +158,9 @@ type stampOp struct {
 // what preserves "how long it has been cold" (§2.3: measure the round it turned
 // cold, not the round it last turned hot). coldSince maps node id → stamp (nil =
 // unstamped / hot).
-func computeStampOps(structCold map[int64]bool, coldSince map[int64]*int64, roundNo int64) []stampOp {
+func computeStampOps(structCold map[string]bool, coldSince map[string]*int64, roundNo int64) []stampOp {
 	var ops []stampOp
-	seen := map[int64]bool{}
+	seen := map[string]bool{}
 	for id := range structCold {
 		seen[id] = true
 		if coldSince[id] == nil {
@@ -180,8 +180,8 @@ func computeStampOps(structCold map[int64]bool, coldSince map[int64]*int64, roun
 // eligibleCold narrows structuralCold to nodes that have been continuously cold
 // for ≥R rounds (§2.3 / §3②). A node with no stamp, or one that has not yet
 // aged R rounds, is held in the hot region a while longer (bias to conservative).
-func (g *coldGraph) eligibleCold(structCold map[int64]bool, coldSince map[int64]*int64, roundNo int64, p coldParams) map[int64]bool {
-	out := map[int64]bool{}
+func (g *coldGraph) eligibleCold(structCold map[string]bool, coldSince map[string]*int64, roundNo int64, p coldParams) map[string]bool {
+	out := map[string]bool{}
 	for id := range structCold {
 		if cs := coldSince[id]; cs != nil && roundNo-*cs >= int64(p.R) {
 			out[id] = true
@@ -194,8 +194,8 @@ func (g *coldGraph) eligibleCold(structCold map[int64]bool, coldSince map[int64]
 // parent nodes that anchor them (SS3.1 "a parent is an anchor, not a member"): anchors are fed to the
 // compressor as context but never become members / never get a covers edge.
 type block struct {
-	Members []int64 // sorted; the nodes this digest covers
-	Anchors []int64 // sorted; external (non-member) parents, context only
+	Members []string // sorted; the nodes this digest covers
+	Anchors []string // sorted; external (non-member) parents, context only
 }
 
 // group partitions `set` into foldable blocks (§3 + §3.1). Two passes of
@@ -207,7 +207,7 @@ type block struct {
 //	        disturbing any already-formed ≥2 block.
 //
 // Only components of size ≥K survive (§3① skips degenerate singletons).
-func (g *coldGraph) group(set map[int64]bool, p coldParams) []block {
+func (g *coldGraph) group(set map[string]bool, p coldParams) []block {
 	uf := newUnionFind(set)
 	// rule ①: real cold↔cold edges.
 	for from := range set {
@@ -219,7 +219,7 @@ func (g *coldGraph) group(set map[int64]bool, p coldParams) []block {
 	}
 	// rule ②: leftover singletons sharing a common parent.
 	comps := uf.components()
-	byParent := map[int64][]int64{}
+	byParent := map[string][]string{}
 	for _, ids := range comps {
 		if len(ids) != 1 {
 			continue // only rescue singletons; never re-shuffle ≥2 blocks
@@ -248,11 +248,11 @@ func (g *coldGraph) group(set map[int64]bool, p coldParams) []block {
 			continue
 		}
 		sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-		memberSet := make(map[int64]bool, len(ids))
+		memberSet := make(map[string]bool, len(ids))
 		for _, m := range ids {
 			memberSet[m] = true
 		}
-		anchorSet := map[int64]bool{}
+		anchorSet := map[string]bool{}
 		for _, m := range ids {
 			for _, par := range g.parents[m] {
 				if memberSet[par] {
@@ -265,7 +265,7 @@ func (g *coldGraph) group(set map[int64]bool, p coldParams) []block {
 				anchorSet[par] = true
 			}
 		}
-		anchors := make([]int64, 0, len(anchorSet))
+		anchors := make([]string, 0, len(anchorSet))
 		for a := range anchorSet {
 			anchors = append(anchors, a)
 		}
@@ -282,30 +282,30 @@ func (g *coldGraph) group(set map[int64]bool, p coldParams) []block {
 // (so an anchor's summary/state change also invalidates the cached body). A
 // re-compaction whose block matches an existing active digest's signature
 // reuses the stored body and skips the LLM entirely.
-func blockSignature(b block, contentVer map[int64]int) string {
+func blockSignature(b block, contentVer map[string]int) string {
 	h := sha256.New()
 	for _, m := range b.Members {
-		fmt.Fprintf(h, "m:%d:%d;", m, contentVer[m])
+		fmt.Fprintf(h, "m:%s:%d;", m, contentVer[m])
 	}
 	for _, a := range b.Anchors {
-		fmt.Fprintf(h, "a:%d:%d;", a, contentVer[a])
+		fmt.Fprintf(h, "a:%s:%d;", a, contentVer[a])
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 
 // --- union-find ---
 
-type unionFind struct{ parent map[int64]int64 }
+type unionFind struct{ parent map[string]string }
 
-func newUnionFind(set map[int64]bool) *unionFind {
-	uf := &unionFind{parent: make(map[int64]int64, len(set))}
+func newUnionFind(set map[string]bool) *unionFind {
+	uf := &unionFind{parent: make(map[string]string, len(set))}
 	for id := range set {
 		uf.parent[id] = id
 	}
 	return uf
 }
 
-func (u *unionFind) find(x int64) int64 {
+func (u *unionFind) find(x string) string {
 	for u.parent[x] != x {
 		u.parent[x] = u.parent[u.parent[x]]
 		x = u.parent[x]
@@ -313,15 +313,15 @@ func (u *unionFind) find(x int64) int64 {
 	return x
 }
 
-func (u *unionFind) union(a, b int64) {
+func (u *unionFind) union(a, b string) {
 	ra, rb := u.find(a), u.find(b)
 	if ra != rb {
 		u.parent[ra] = rb
 	}
 }
 
-func (u *unionFind) components() map[int64][]int64 {
-	out := map[int64][]int64{}
+func (u *unionFind) components() map[string][]string {
+	out := map[string][]string{}
 	for id := range u.parent {
 		r := u.find(id)
 		out[r] = append(out[r], id)

@@ -46,7 +46,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useNavigationHistory } from "@/hooks/use-navigation-history";
-import { api, http } from "@/lib/api";
+import { api, http, watchTaskRecords } from "@/lib/api";
 import type { LLMProfile, Task, TaskScopeRow } from "@/lib/types";
 
 import { AssetsTab } from "./_tabs/assets-tab";
@@ -137,8 +137,10 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
   const currentTitle = [currentLabel, activeProfile?.model, backupCount > 0 ? `${backupCount} standby` : ""]
     .filter(Boolean)
     .join(" · ");
-  let editorDescription = "Reordering the chain or changing the current configuration takes effect from the next LLM call.";
-  if (terminal) editorDescription = "The task has ended, so a change only affects the main agent conversation from here on.";
+  let editorDescription =
+    "Reordering the chain or changing the current configuration takes effect from the next LLM call.";
+  if (terminal)
+    editorDescription = "The task has ended, so a change only affects the main agent conversation from here on.";
   let saveLabel = "Save";
   if (exhausted) saveLabel = "Save and reset";
   if (saving) saveLabel = "Saving";
@@ -184,12 +186,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
   const save = async () => {
     setSaving(true);
     try {
-      const result = await api.updateTaskLLMProfiles(
-        task.id,
-        profileIDs.map(Number),
-        activeProfileID ? Number(activeProfileID) : undefined,
-        llmRotate,
-      );
+      const result = await api.updateTaskLLMProfiles(task.id, profileIDs, activeProfileID || undefined, llmRotate);
       if (result.switch_event) {
         toast.info(result.switch_event.summary, { id: `task-${task.id}-llm-${result.switch_event.seq}` });
       } else {
@@ -202,7 +199,7 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
       setOpen(false);
       onUpdated();
     } catch (error) {
-      toast.error("Update failed: " + (error as Error).message);
+      toast.error(`Update failed: ${(error as Error).message}`);
     } finally {
       setSaving(false);
     }
@@ -233,7 +230,8 @@ function TaskLLMControl({ task, profiles, onUpdated }: { task: Task; profiles: L
             <CircleAlertIcon />
             <AlertTitle>The configuration chain is out of quota</AlertTitle>
             <AlertDescription>
-              {task.llm_failover_reason ?? "Every selected configuration was judged out of credit. Saving the chain resets the failure state."}
+              {task.llm_failover_reason ??
+                "Every selected configuration was judged out of credit. Saving the chain resets the failure state."}
             </AlertDescription>
           </Alert>
         )}
@@ -271,7 +269,11 @@ function TaskDetailInner() {
   const searchParams = useSearchParams();
   const id = searchParams.get("id") ?? "";
   const historyDefaults = React.useMemo(() => ({ tab: "sessions" }), []);
-  const { params: historyParams, hydrated: historyHydrated, update: updateHistory } = useNavigationHistory(historyDefaults);
+  const {
+    params: historyParams,
+    hydrated: historyHydrated,
+    update: updateHistory,
+  } = useNavigationHistory(historyDefaults);
   const requestedTab = historyParams.tab ?? "sessions";
   const tab = TABS.some((item) => item.value === requestedTab) ? requestedTab : "sessions";
   const setTab = React.useCallback(
@@ -323,7 +325,7 @@ function TaskDetailInner() {
     };
   }, [id]);
 
-  async function approveScope(scopeIds?: number[]) {
+  async function approveScope(scopeIds?: string[]) {
     if (scopeApprovalBusy) return;
     setScopeApprovalBusy(true);
     try {
@@ -335,7 +337,7 @@ function TaskDetailInner() {
       const response = (await api.taskScope(id)) as unknown as TaskScopeResponse;
       setPendingScope(pendingScopeEntries(response));
     } catch (error) {
-      toast.error("Scope approval failed: " + (error as Error).message);
+      toast.error(`Scope approval failed: ${(error as Error).message}`);
     } finally {
       setScopeApprovalBusy(false);
     }
@@ -391,9 +393,23 @@ function TaskDetailInner() {
   }, [id]);
   React.useEffect(() => {
     load();
-    const timer = setInterval(load, 5000);
-    return () => clearInterval(timer);
-  }, [load]);
+    let alive = true;
+    let stop: (() => void) | undefined;
+    watchTaskRecords(id, (kind) => {
+      if (alive && (kind === "task" || kind === "nodes")) load();
+    })
+      .then((cleanup) => {
+        if (alive) stop = cleanup;
+        else cleanup();
+      })
+      .catch(() => {
+        // Realtime is best-effort; the initial load still renders the task.
+      });
+    return () => {
+      alive = false;
+      stop?.();
+    };
+  }, [id, load]);
 
   async function togglePause() {
     if (task && ["done", "failed", "timeout"].includes(task.status)) return;
@@ -403,7 +419,7 @@ function TaskDetailInner() {
       setPaused(next);
       toast.success(next ? "Exploration is paused" : "Exploration has resumed");
     } catch (e) {
-      toast.error("The operation failed: " + (e as Error).message);
+      toast.error(`The operation failed: ${(e as Error).message}`);
     }
   }
 
@@ -423,7 +439,9 @@ function TaskDetailInner() {
   if (!task) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 p-10 text-center">
-        <p className="text-muted-foreground">{loaded ? `Task ${id} was deleted or archived, or does not exist` : "Loading..."}</p>
+        <p className="text-muted-foreground">
+          {loaded ? `Task ${id} was deleted or archived, or does not exist` : "Loading..."}
+        </p>
         {loaded && (
           <Button asChild variant="outline">
             <Link href="/function/tasks">
@@ -439,7 +457,9 @@ function TaskDetailInner() {
   const terminal = ["done", "failed", "timeout"].includes(task.status);
   const archiveLifecycleEligible = terminal || paused || task.status === "paused";
   const canArchive = archiveLifecycleEligible && !task.archive_blocked_by_task_id;
-  let archiveDisabledReason = task.queued ? "A queued task must be paused first" : "A running task must be paused first";
+  let archiveDisabledReason = task.queued
+    ? "A queued task must be paused first"
+    : "A running task must be paused first";
   if (archiveLifecycleEligible && task.archive_blocked_by_task_id) {
     archiveDisabledReason = `The task is inherited directly by the unarchived task #${task.archive_blocked_by_task_id}; archive that one first`;
   }
@@ -478,14 +498,17 @@ function TaskDetailInner() {
               <ArrowLeftIcon />
             </Link>
           </Button>
-          <h1 className="min-w-0 flex-1 truncate text-sm font-semibold" title={task.name || task.description}>
+          <h1 className="min-w-0 flex-1 truncate font-semibold text-sm" title={task.name || task.description}>
             {task.name || task.description}
           </h1>
-          <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-muted-foreground sm:inline">
+          <code className="hidden rounded bg-muted px-1.5 py-0.5 font-mono text-muted-foreground text-xs sm:inline">
             {task.id}
           </code>
           <Button asChild variant="ghost" size="icon" className="size-7" title="Open task folder">
-            <Link href={`/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`} aria-label="Open task folder">
+            <Link
+              href={`/function/workspace?path=${encodeURIComponent(`tasks/${task.id}`)}`}
+              aria-label="Open task folder"
+            >
               <FolderOpenIcon />
             </Link>
           </Button>
@@ -499,8 +522,9 @@ function TaskDetailInner() {
                 <AlertDialogHeader>
                   <AlertDialogTitle>Archive task #{task.id}?</AlertDialogTitle>
                   <AlertDialogDescription>
-                    The task graph, the linked records, the exclusively owned assets and traffic, the working files and the LLM
-                    history are compressed into cold storage. Once archived it can be restored from the "Archived" tab of the task list.
+                    The task graph, the linked records, the exclusively owned assets and traffic, the working files and
+                    the LLM history are compressed into cold storage. Once archived it can be restored from the
+                    "Archived" tab of the task list.
                   </AlertDialogDescription>
                 </AlertDialogHeader>
                 <AlertDialogFooter>
@@ -522,12 +546,12 @@ function TaskDetailInner() {
             {controlLabel}
           </Button>
         </div>
-        <p className="truncate text-xs text-muted-foreground">{task.goal}</p>
+        <p className="truncate text-muted-foreground text-xs">{task.goal}</p>
         {pendingScope.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-xs">
             <CircleAlertIcon className="size-3.5 shrink-0 text-amber-600" />
             <span className="shrink-0 font-medium text-amber-700 dark:text-amber-300">Scope approval required</span>
-            <div className="flex min-w-0 max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto">
+            <div className="flex max-h-24 min-w-0 flex-wrap items-center gap-1.5 overflow-y-auto">
               {pendingScope.map((row) => (
                 <span key={row.id} className="inline-flex items-center gap-1 rounded bg-background/70 px-1.5 py-0.5">
                   <code className="max-w-[18rem] truncate font-mono">{scopeRowLabel(row)}</code>
@@ -561,7 +585,7 @@ function TaskDetailInner() {
               <TabsTrigger key={t.value} value={t.value}>
                 {t.label}
                 {t.value === "intercept" && interceptPendingCount > 0 && (
-                  <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-semibold leading-none text-white">
+                  <span className="ml-1.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-amber-500 px-1 font-semibold text-[10px] text-white leading-none">
                     {interceptPendingCount > 99 ? "99+" : interceptPendingCount}
                   </span>
                 )}

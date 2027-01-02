@@ -35,15 +35,8 @@ func TestTaskCredentialToolsSchemaAndEnvelope(t *testing.T) {
 		t.Fatalf("save_task_credential schema rejects valid input: %v", err)
 	}
 
-	dsn, _, err := db.DSN()
-	if err != nil {
-		t.Skipf("no database config (%v) — skipping DB part", err)
-	}
-	repository, err := db.Open(dsn)
-	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping DB part", err)
-	}
-	t.Cleanup(func() { _ = repository.Close() })
+	isolateSecretKey(t)
+	repository := db.OpenTest(t)
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	task, err := repository.CreateTask("credential tools "+suffix, "verify agent credential tools", nil, 0, 0)
 	if err != nil {
@@ -53,7 +46,7 @@ func TestTaskCredentialToolsSchemaAndEnvelope(t *testing.T) {
 
 	toolSet = NewToolSet(repository.Exploration(task.ExplorationID), "worker")
 	toolSet.SetTaskID(task.ID)
-	saveResult, err := saveTool.Call(context.Background(), json.RawMessage(`{"label":"Agent account","username":"tester","password":"agent-secret","role":"user","notes":"registered in test"}`), nil)
+	saveResult, err := toolSet.SaveTaskCredentialTool().Call(context.Background(), json.RawMessage(`{"label":"Agent account","username":"tester","password":"agent-secret","role":"user","notes":"registered in test"}`), nil)
 	if err != nil || saveResult.IsError {
 		t.Fatalf("save_task_credential = %q, %v", saveResult.Flatten(), err)
 	}
@@ -65,7 +58,7 @@ func TestTaskCredentialToolsSchemaAndEnvelope(t *testing.T) {
 		t.Fatalf("saved source = %v, want agent", saved["source"])
 	}
 	var rawPassword string
-	if err := repository.QueryRow(`SELECT password_enc FROM task_credentials WHERE task_id=$1`, task.ID).Scan(&rawPassword); err != nil {
+	if err := testQueryRow(repository, `SELECT password_enc FROM task_credentials WHERE task_id=$1`, task.ID).Scan(&rawPassword); err != nil {
 		t.Fatalf("read raw password_enc: %v", err)
 	}
 	if !strings.HasPrefix(rawPassword, "enc:v1:") || strings.Contains(rawPassword, "agent-secret") {
@@ -195,15 +188,8 @@ func TestAskOperatorOutOfScopeTargetWarning(t *testing.T) {
 		t.Fatalf("no-task out-of-scope flag = %v, want true", noTaskPayload["contains_target_text"])
 	}
 
-	dsn, _, err := db.DSN()
-	if err != nil {
-		t.Skipf("no database config (%v) — skipping", err)
-	}
-	repository, err := db.Open(dsn)
-	if err != nil {
-		t.Skipf("postgres unavailable (%v) — skipping", err)
-	}
-	t.Cleanup(func() { _ = repository.Close() })
+	isolateSecretKey(t)
+	repository := db.OpenTest(t)
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	task, err := repository.CreateTask("target warning "+suffix, "Test the web application at https://target.example.com thoroughly", nil, 0, 0)
 	if err != nil {

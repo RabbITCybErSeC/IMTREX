@@ -40,7 +40,7 @@ interface TemplateDraft {
   name: string;
   description: string;
   goal: string;
-  categoryID: number | null;
+  categoryID: string | null;
   interceptRules: AssetInterceptRuleInput[];
 }
 
@@ -54,7 +54,7 @@ interface TaskTemplateManagerProps {
   seed: TemplateSeed | null;
   onCreated: (template: TaskTemplate) => void;
   onUpdated: (template: TaskTemplate) => void;
-  onDeleted: (id: number) => void;
+  onDeleted: (id: string) => void;
 }
 
 const emptyDraft = (): TemplateDraft => ({
@@ -84,7 +84,7 @@ function TaskTemplateManager({
   onUpdated,
   onDeleted,
 }: TaskTemplateManagerProps) {
-  const [selectedID, setSelectedID] = React.useState<number | null>(null);
+  const [selectedID, setSelectedID] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState<TemplateDraft>(emptyDraft);
   const [saving, setSaving] = React.useState(false);
   const [deleteOpen, setDeleteOpen] = React.useState(false);
@@ -207,7 +207,10 @@ function TaskTemplateManager({
         <SheetContent className="grid h-full w-full! max-w-none! grid-rows-[auto_minmax(0,1fr)_auto] gap-0 overflow-hidden p-0 sm:w-[48rem]! sm:max-w-[48rem]!">
           <SheetHeader className="border-b px-6 py-5">
             <SheetTitle>Task template manager</SheetTitle>
-            <SheetDescription>Templates store the description, goal, category and task-level intercept/allow rules; edits do not affect tasks already created.</SheetDescription>
+            <SheetDescription>
+              Templates store the description, goal, category and task-level intercept/allow rules; edits do not affect
+              tasks already created.
+            </SheetDescription>
           </SheetHeader>
           <div className="grid min-h-0 overflow-y-auto lg:grid-cols-[15rem_minmax(0,1fr)] lg:overflow-hidden">
             <div className="flex min-h-0 flex-col border-b p-3 lg:border-r lg:border-b-0">
@@ -276,7 +279,7 @@ function TaskTemplateManager({
                     className="w-full"
                     value={draft.categoryID == null ? "" : String(draft.categoryID)}
                     onChange={(event) =>
-                      patchDraft({ categoryID: event.target.value === "" ? null : Number(event.target.value) })
+                      patchDraft({ categoryID: event.target.value === "" ? null : event.target.value })
                     }
                   >
                     <NativeSelectOption value="">Uncategorized</NativeSelectOption>
@@ -286,7 +289,9 @@ function TaskTemplateManager({
                       </NativeSelectOption>
                     ))}
                   </NativeSelect>
-                  <FieldDescription>Pre-fills this category when the template is applied (can still be changed).</FieldDescription>
+                  <FieldDescription>
+                    Pre-fills this category when the template is applied (can still be changed).
+                  </FieldDescription>
                 </Field>
                 <Field>
                   <FieldLabel>Task-level intercept / allow rules</FieldLabel>
@@ -295,7 +300,8 @@ function TaskTemplateManager({
                     onChange={(rules) => patchDraft({ interceptRules: rules })}
                   />
                   <FieldDescription>
-                    Pre-fills these task-level rules when the template is applied (intercept/allow; new tasks only, not global).
+                    Pre-fills these task-level rules when the template is applied (intercept/allow; new tasks only, not
+                    global).
                   </FieldDescription>
                 </Field>
               </FieldGroup>
@@ -347,10 +353,10 @@ function TaskTemplateManager({
 interface TaskTemplateControlsProps {
   description: string;
   goal: string;
-  categoryID?: number;
+  categoryID?: string;
   interceptRules?: AssetInterceptRuleInput[];
-  selectedTemplateID: number | null;
-  onSelectedTemplateIDChange: (id: number | null) => void;
+  selectedTemplateID: string | null;
+  onSelectedTemplateIDChange: (id: string | null) => void;
   onApply: (template: TaskTemplate) => void;
   portalContainer?: React.RefObject<HTMLElement | null>;
 }
@@ -428,7 +434,7 @@ export function TaskTemplateControls({
     setTemplates((current) => [template, ...current.filter((item) => item.id !== template.id)]);
   };
 
-  const deleteTemplate = (id: number) => {
+  const deleteTemplate = (id: string) => {
     setTemplates((current) => current.filter((template) => template.id !== id));
     if (selectedTemplateID === id) onSelectedTemplateIDChange(null);
   };
@@ -498,7 +504,10 @@ export function TaskTemplateControls({
             </ComboboxList>
           </ComboboxContent>
         </Combobox>
-        <FieldDescription>Selecting a template copies its description, goal, category and task-level rules; the task stays unlinked from the template.</FieldDescription>
+        <FieldDescription>
+          Selecting a template copies its description, goal, category and task-level rules; the task stays unlinked from
+          the template.
+        </FieldDescription>
       </Field>
 
       <AlertDialog
@@ -512,7 +521,9 @@ export function TaskTemplateControls({
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Use template "{pendingTemplate?.name}"?</AlertDialogTitle>
-            <AlertDialogDescription>The description and goal you have entered will be overwritten by the template content.</AlertDialogDescription>
+            <AlertDialogDescription>
+              The description and goal you have entered will be overwritten by the template content.
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

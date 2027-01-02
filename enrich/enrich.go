@@ -17,7 +17,6 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -66,7 +65,7 @@ const (
 
 type job struct {
 	kind jobKind
-	id   int64  // asset id (domain for DNS, site for HTTP)
+	id   string // asset id (domain for DNS, site for HTTP)
 	arg  string // host (DNS) or url (HTTP)
 }
 
@@ -186,13 +185,13 @@ func buildClient(proxy func() string) *http.Client {
 
 // ResolveDomain enqueues a DNS resolution for a domain asset (ungated unless a
 // target gate scope covers it). host is the FQDN. No-op for an empty engine.
-func (e *Engine) ResolveDomain(id int64, host string) { e.enqueue(job{jobDNS, id, host}) }
+func (e *Engine) ResolveDomain(id string, host string) { e.enqueue(job{jobDNS, id, host}) }
 
 // ProbeSite enqueues an HTTP probe for a web-asset (site). rawURL is the site URL.
-func (e *Engine) ProbeSite(id int64, rawURL string) { e.enqueue(job{jobHTTP, id, rawURL}) }
+func (e *Engine) ProbeSite(id string, rawURL string) { e.enqueue(job{jobHTTP, id, rawURL}) }
 
 // ResolveDomainNow performs one synchronous, gate-checked DNS resolution.
-func (e *Engine) ResolveDomainNow(ctx context.Context, id int64, host string) error {
+func (e *Engine) ResolveDomainNow(ctx context.Context, id string, host string) error {
 	if e == nil || id0(id) || strings.TrimSpace(host) == "" {
 		return nil
 	}
@@ -200,7 +199,7 @@ func (e *Engine) ResolveDomainNow(ctx context.Context, id int64, host string) er
 }
 
 // ProbeSiteNow performs one synchronous, gate-checked HTTP probe.
-func (e *Engine) ProbeSiteNow(ctx context.Context, id int64, rawURL string) error {
+func (e *Engine) ProbeSiteNow(ctx context.Context, id string, rawURL string) error {
 	if e == nil || id0(id) || strings.TrimSpace(rawURL) == "" {
 		return nil
 	}
@@ -214,11 +213,11 @@ func (e *Engine) enqueue(j job) {
 	select {
 	case e.jobs <- j:
 	default: // queue full → drop (best-effort enrichment)
-		log.Printf("[enrich] queue full, dropping job kind=%d id=%d", j.kind, j.id)
+		log.Printf("[enrich] queue full, dropping job kind=%d id=%s", j.kind, j.id)
 	}
 }
 
-func id0(id int64) bool { return id <= 0 }
+func id0(id string) bool { return id == "" }
 
 // Close stops the workers (idempotent).
 func (e *Engine) Close() {
@@ -251,7 +250,7 @@ func (e *Engine) worker() {
 
 // onCooldown returns true (skip) if this (kind,id) ran within the cooldown window.
 func (e *Engine) onCooldown(j job) bool {
-	key := string(rune(j.kind)) + ":" + itoa(j.id)
+	key := string(rune(j.kind)) + ":" + j.id
 	if v, ok := e.cool.Load(key); ok {
 		if t, ok := v.(time.Time); ok && time.Since(t) < cooldown {
 			return true
@@ -261,13 +260,11 @@ func (e *Engine) onCooldown(j job) bool {
 	return false
 }
 
-func itoa(n int64) string { return strconv.FormatInt(n, 10) }
-
 // authorizeTarget enforces the target gate for an enrichment job. It returns
 // the gated scope that must be used for pinned dialing, whether a gate is in
 // force, and a TargetError when the target is not covered. Uncovered hostnames
 // are rejected before any resolver call.
-func (e *Engine) authorizeTarget(ctx context.Context, assetID int64, target intercept.Target) (intercept.TargetScope, bool, error) {
+func (e *Engine) authorizeTarget(ctx context.Context, assetID string, target intercept.Target) (intercept.TargetScope, bool, error) {
 	if e == nil || e.gate == nil {
 		return intercept.TargetScope{}, false, nil
 	}
@@ -288,7 +285,7 @@ func (e *Engine) authorizeTarget(ctx context.Context, assetID int64, target inte
 		}
 		return true, nil
 	}
-	if e.scope.TaskID > 0 || e.scope.ConversationID > 0 {
+	if e.scope.TaskID != "" || e.scope.ConversationID != "" {
 		gated, err := checkScope(e.scope)
 		return e.scope, gated, err
 	}
@@ -336,7 +333,7 @@ func (e *Engine) pinnedProbeClient(scope intercept.TargetScope) *http.Client {
 
 // ---- DNS ----
 
-func (e *Engine) doDNS(ctx context.Context, id int64, host string) error {
+func (e *Engine) doDNS(ctx context.Context, id string, host string) error {
 	host = strings.TrimSpace(host)
 	if host == "" {
 		return nil
@@ -397,7 +394,7 @@ func (e *Engine) doDNS(ctx context.Context, id int64, host string) error {
 
 var reTitle = regexp.MustCompile(`(?is)<title[^>]*>(.*?)</title>`)
 
-func (e *Engine) doHTTP(ctx context.Context, id int64, rawURL string) error {
+func (e *Engine) doHTTP(ctx context.Context, id string, rawURL string) error {
 	host := hostOf(rawURL)
 	if host == "" {
 		return nil

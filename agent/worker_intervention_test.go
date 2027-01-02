@@ -7,7 +7,7 @@ import (
 )
 
 func TestWorkerSessionIDIsStablePerIntent(t *testing.T) {
-	if got := WorkerSessionID(12, 34); got != "exp12-worker-i34" {
+	if got := WorkerSessionID("12", "34"); got != "exp12-worker-i34" {
 		t.Fatalf("session id = %q, want exp12-worker-i34", got)
 	}
 }

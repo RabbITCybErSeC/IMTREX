@@ -10,17 +10,40 @@ import (
 	"testing"
 	"time"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	actool "github.com/RabbITCybErSeC/IMTREX/internal/agentkit/tool"
 )
 
-func setupIngestTest(t *testing.T) (*db.DB, *ToolSet, int64, int64, string, func()) {
+type testRowScanner struct{ query *dbx.Query }
+
+func (scanner testRowScanner) Scan(dest ...any) error { return scanner.query.Row(dest...) }
+
+func testQuery(d *db.DB, query string, args ...any) *dbx.Query {
+	params := dbx.Params{}
+	for index, arg := range args {
+		name := "p" + fmt.Sprint(index+1)
+		params[name] = arg
+		query = strings.ReplaceAll(query, "$"+fmt.Sprint(index+1), "{:"+name+"}")
+	}
+	return d.NonconcurrentDB().NewQuery(query).Bind(params)
+}
+
+func testQueryRow(d *db.DB, query string, args ...any) testRowScanner {
+	return testRowScanner{query: testQuery(d, query, args...)}
+}
+
+func testExec(d *db.DB, query string, args ...any) error {
+	_, err := testQuery(d, query, args...).Execute()
+	return err
+}
+
+func setupIngestTest(t *testing.T) (*db.DB, *ToolSet, string, string, string, func()) {
 	t.Helper()
 	d := testDB(t)
 	suffix := fmt.Sprintf("%d", time.Now().UnixNano())
 	task, err := d.CreateTask("ingest "+suffix, "deterministic scanner output ingestion", nil, 0, 0)
 	if err != nil {
-		_ = d.Close()
 		t.Fatalf("CreateTask: %v", err)
 	}
 	toolSet := NewToolSet(d.Exploration(task.ExplorationID), "worker")
@@ -28,7 +51,6 @@ func setupIngestTest(t *testing.T) (*db.DB, *ToolSet, int64, int64, string, func
 	toolSet.SetAssetStore(d.Assets(), d.Companies())
 	cleanup := func() {
 		_, _ = d.DeleteTaskCascade(task.ID, true, true)
-		_ = d.Close()
 	}
 	return d, toolSet, task.ID, task.ExplorationID, suffix, cleanup
 }
@@ -116,7 +138,7 @@ func TestIngestScanOutputFormats(t *testing.T) {
 		t.Fatalf("nmap summary = %v", nmapSummary)
 	}
 	var nmapPorts int
-	if err := d.QueryRow(`SELECT cardinality(open_ports) FROM assets WHERE type='ip' AND ip='198.51.100.41'`).Scan(&nmapPorts); err != nil {
+	if err := testQueryRow(d, `SELECT json_array_length(open_ports) FROM assets WHERE type='ip' AND ip='198.51.100.41'`).Scan(&nmapPorts); err != nil {
 		t.Fatalf("read nmap ip asset: %v", err)
 	}
 	if nmapPorts != 2 {
@@ -130,21 +152,21 @@ func TestIngestScanOutputFormats(t *testing.T) {
 		t.Fatalf("nuclei summary = %v", nucleiSummary)
 	}
 	var storedNucleiURL string
-	if err := d.QueryRow(`SELECT COALESCE(url,'') FROM assets WHERE type='service' AND url LIKE $1 LIMIT 1`, "%"+nucleiHost+"%").Scan(&storedNucleiURL); err != nil {
+	if err := testQueryRow(d, `SELECT COALESCE(url,'') FROM assets WHERE type='service' AND url LIKE $1 LIMIT 1`, "%"+nucleiHost+"%").Scan(&storedNucleiURL); err != nil {
 		t.Fatalf("read nuclei asset: %v", err)
 	}
 	if strings.Contains(storedNucleiURL, "user:pass@") || storedNucleiURL != "https://"+nucleiHost {
 		t.Fatalf("nuclei stored url = %q", storedNucleiURL)
 	}
 	var factCount int
-	if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND source='tool_output' AND payload::text LIKE $2`, explorationID, "%tech-detect%").Scan(&factCount); err != nil {
+	if err := testQueryRow(d, `SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND source='tool_output' AND payload LIKE $2`, explorationID, "%tech-detect%").Scan(&factCount); err != nil {
 		t.Fatalf("count nuclei fact: %v", err)
 	}
 	if factCount != 1 {
 		t.Fatalf("nuclei fact count = %d, want 1", factCount)
 	}
 	var leakedFacts int
-	if err := d.QueryRow(`SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND payload::text LIKE '%user:pass@%'`, explorationID).Scan(&leakedFacts); err != nil {
+	if err := testQueryRow(d, `SELECT count(*) FROM exploration_nodes WHERE exploration_id=$1 AND payload LIKE '%user:pass@%'`, explorationID).Scan(&leakedFacts); err != nil {
 		t.Fatalf("check nuclei fact leak: %v", err)
 	}
 	if leakedFacts != 0 {
@@ -159,7 +181,7 @@ func TestIngestScanOutputFormats(t *testing.T) {
 	}
 	var httpxURL, httpxTitle string
 	var httpxStatus, httpxTech int
-	if err := d.QueryRow(`SELECT COALESCE(url,''), COALESCE(page_title,''), COALESCE(status_code,0), COALESCE(array_length(technologies,1),0)
+	if err := testQueryRow(d, `SELECT COALESCE(url,''), COALESCE(page_title,''), COALESCE(status_code,0), COALESCE(json_array_length(technologies),0)
 		FROM assets WHERE type='service' AND url LIKE $1`, "%"+httpxHost+"%").Scan(&httpxURL, &httpxTitle, &httpxStatus, &httpxTech); err != nil {
 		t.Fatalf("read httpx asset: %v", err)
 	}
@@ -174,14 +196,14 @@ func TestIngestScanOutputFormats(t *testing.T) {
 		t.Fatalf("ffuf summary = %v", ffufSummary)
 	}
 	var ffufURL string
-	if err := d.QueryRow(`SELECT COALESCE(url,'') FROM assets WHERE type='endpoint' AND url LIKE $1`, "%"+ffufHost+"%").Scan(&ffufURL); err != nil {
+	if err := testQueryRow(d, `SELECT COALESCE(url,'') FROM assets WHERE type='endpoint' AND url LIKE $1`, "%"+ffufHost+"%").Scan(&ffufURL); err != nil {
 		t.Fatalf("read ffuf endpoint: %v", err)
 	}
 	if ffufURL != "https://"+ffufHost+"/admin" {
 		t.Fatalf("ffuf endpoint url = %q", ffufURL)
 	}
 	var leakedAssets int
-	if err := d.QueryRow(`SELECT count(*) FROM assets WHERE url LIKE '%user:pass@%' OR COALESCE(domain,'') LIKE '%user:pass@%'`).Scan(&leakedAssets); err != nil {
+	if err := testQueryRow(d, `SELECT count(*) FROM assets WHERE url LIKE '%user:pass@%' OR COALESCE(domain,'') LIKE '%user:pass@%'`).Scan(&leakedAssets); err != nil {
 		t.Fatalf("check asset credential leak: %v", err)
 	}
 	if leakedAssets != 0 {
@@ -224,21 +246,21 @@ func TestIngestBbotScopesOverlongAndFacts(t *testing.T) {
 	}
 
 	var inScopeAssets int
-	if err := d.QueryRow(`SELECT count(*) FROM assets WHERE domain LIKE $1 OR url LIKE $1`, "%"+inScopeHost+"%").Scan(&inScopeAssets); err != nil {
+	if err := testQueryRow(d, `SELECT count(*) FROM assets WHERE domain LIKE $1 OR url LIKE $1`, "%"+inScopeHost+"%").Scan(&inScopeAssets); err != nil {
 		t.Fatalf("count in-scope assets: %v", err)
 	}
 	if inScopeAssets == 0 {
 		t.Fatalf("in-scope bbot event was not inserted as an asset")
 	}
 	var storedURL string
-	if err := d.QueryRow(`SELECT COALESCE(url,'') FROM assets WHERE type='service' AND url LIKE $1 LIMIT 1`, "%"+inScopeHost+"/app%").Scan(&storedURL); err != nil {
+	if err := testQueryRow(d, `SELECT COALESCE(url,'') FROM assets WHERE type='service' AND url LIKE $1 LIMIT 1`, "%"+inScopeHost+"/app%").Scan(&storedURL); err != nil {
 		t.Fatalf("read bbot URL asset: %v", err)
 	}
 	if storedURL != "https://"+inScopeHost+"/app" {
 		t.Fatalf("bbot URL asset = %q, want stripped URL", storedURL)
 	}
 	var webStatus int
-	if err := d.QueryRow(`SELECT COALESCE(status_code,0) FROM assets WHERE type='service' AND url LIKE $1`, "%"+webHost+"/login").Scan(&webStatus); err != nil {
+	if err := testQueryRow(d, `SELECT COALESCE(status_code,0) FROM assets WHERE type='service' AND url LIKE $1`, "%"+webHost+"/login").Scan(&webStatus); err != nil {
 		t.Fatalf("read bbot HTTP_RESPONSE asset: %v", err)
 	}
 	if webStatus != 200 {
@@ -247,14 +269,14 @@ func TestIngestBbotScopesOverlongAndFacts(t *testing.T) {
 
 	for _, host := range []string{outOfScopeHost, intelHost} {
 		var assetCount int
-		if err := d.QueryRow(`SELECT count(*) FROM assets WHERE domain LIKE $1 OR url LIKE $1`, "%"+host+"%").Scan(&assetCount); err != nil {
+		if err := testQueryRow(d, `SELECT count(*) FROM assets WHERE domain LIKE $1 OR url LIKE $1`, "%"+host+"%").Scan(&assetCount); err != nil {
 			t.Fatalf("count out-of-scope assets: %v", err)
 		}
 		if assetCount != 0 {
 			t.Fatalf("out-of-scope host %s reached asset storage (%d rows)", host, assetCount)
 		}
 		var scopeCount int
-		if err := d.QueryRow(`SELECT count(*) FROM task_scope WHERE task_id=$1 AND domain LIKE $2`, taskID, "%"+host+"%").Scan(&scopeCount); err != nil {
+		if err := testQueryRow(d, `SELECT count(*) FROM task_scope WHERE task_id=$1 AND domain LIKE $2`, taskID, "%"+host+"%").Scan(&scopeCount); err != nil {
 			t.Fatalf("count out-of-scope scope rows: %v", err)
 		}
 		if scopeCount != 0 {
@@ -262,7 +284,7 @@ func TestIngestBbotScopesOverlongAndFacts(t *testing.T) {
 		}
 	}
 	var outFactSummaries []string
-	rows, err := d.Query(`SELECT COALESCE(payload->>'summary','') FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND (payload::text LIKE $2 OR payload::text LIKE $3)`, explorationID, "%out-of-scope%", "%intel-%")
+	rows, err := testQuery(d, `SELECT COALESCE(json_extract(payload, '$.summary'), '') FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND (payload LIKE $2 OR payload LIKE $3)`, explorationID, "%out-of-scope%", "%intel-%").Rows()
 	if err != nil {
 		t.Fatalf("query bbot facts: %v", err)
 	}
@@ -279,7 +301,7 @@ func TestIngestBbotScopesOverlongAndFacts(t *testing.T) {
 		t.Fatalf("out-of-scope intel facts = %d (%v), want 2", len(outFactSummaries), outFactSummaries)
 	}
 	var intelFactPayload string
-	if err := d.QueryRow(`SELECT payload::text FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND payload::text LIKE $2 LIMIT 1`, explorationID, "%"+intelHost+"%").Scan(&intelFactPayload); err != nil {
+	if err := testQueryRow(d, `SELECT payload FROM exploration_nodes WHERE exploration_id=$1 AND kind='fact' AND payload LIKE $2 LIMIT 1`, explorationID, "%"+intelHost+"%").Scan(&intelFactPayload); err != nil {
 		t.Fatalf("read intel fact payload: %v", err)
 	}
 	if strings.Contains(intelFactPayload, "user:pass@") {
@@ -377,7 +399,7 @@ func TestURLUserinfoStripped(t *testing.T) {
 		t.Fatalf("UpsertHTTPService: %v", err)
 	}
 	var storedHTTPS string
-	if err := d.QueryRow(`SELECT COALESCE(url,'') FROM assets WHERE id=$1`, httpsID).Scan(&storedHTTPS); err != nil {
+	if err := testQueryRow(d, `SELECT COALESCE(url,'') FROM assets WHERE id=$1`, httpsID).Scan(&storedHTTPS); err != nil {
 		t.Fatalf("read https asset: %v", err)
 	}
 	if storedHTTPS != "https://url-"+suffix+".example.com/app" {
@@ -390,7 +412,7 @@ func TestURLUserinfoStripped(t *testing.T) {
 		t.Fatalf("UpsertEndpoint: %v", err)
 	}
 	var storedEndpoint string
-	if err := d.QueryRow(`SELECT COALESCE(url,'') FROM assets WHERE id=$1`, endpointID).Scan(&storedEndpoint); err != nil {
+	if err := testQueryRow(d, `SELECT COALESCE(url,'') FROM assets WHERE id=$1`, endpointID).Scan(&storedEndpoint); err != nil {
 		t.Fatalf("read endpoint asset: %v", err)
 	}
 	if storedEndpoint != "http://endpoint-"+suffix+".example.com/x" {
@@ -403,7 +425,7 @@ func TestURLUserinfoStripped(t *testing.T) {
 		t.Fatalf("UpsertHTTPService malformed: %v", err)
 	}
 	var storedMalformed string
-	if err := d.QueryRow(`SELECT COALESCE(url,'') FROM assets WHERE id=$1`, malformedID).Scan(&storedMalformed); err != nil {
+	if err := testQueryRow(d, `SELECT COALESCE(url,'') FROM assets WHERE id=$1`, malformedID).Scan(&storedMalformed); err != nil {
 		t.Fatalf("read malformed https asset: %v", err)
 	}
 	if strings.Contains(storedMalformed, "user:pass@") || storedMalformed != "https://[::1" {

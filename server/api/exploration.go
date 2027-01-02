@@ -14,8 +14,14 @@ import (
 	"time"
 
 	"github.com/RabbITCybErSeC/IMTREX/db"
+	"github.com/RabbITCybErSeC/IMTREX/sharedbrowser"
 	"github.com/RabbITCybErSeC/IMTREX/traffic"
 	"github.com/gin-gonic/gin"
+)
+
+const (
+	maxTrafficCaptureBodyBytes = 32 << 20
+	maxTrafficCaptureExchanges = 500
 )
 
 // ExplorationService defines business operations for exploration graph, activity
@@ -25,11 +31,11 @@ type ExplorationService interface {
 	Intents(task string, limit int, before int64, hasBefore bool, hasPage bool) (any, error)
 	Graph(task string) (map[string]any, error)
 	Nodes(query ExplorationNodesQuery) (map[string]any, error)
-	Activity(task string, since int64, limit int, intentID *int64) (any, int64, error)
+	Activity(task string, since int64, limit int, intentID *string) (any, int64, error)
 	ActivityHistory(task string, session string, before int64, limit int) (map[string]any, error)
 	MainSessions(task string) (any, int, error)
 	NewMainSession(task string) (map[string]any, error)
-	StreamActivity(task string, intentID *int64) (*ActivityStreamSession, error)
+	StreamActivity(task string, intentID *string) (*ActivityStreamSession, error)
 	ActivityDetail(task string, seq int64) (string, error)
 
 	TokenStats(task string) (map[string]any, error)
@@ -120,6 +126,10 @@ type trafficHARService interface {
 	ExportTrafficHAR(ctx context.Context, query TrafficPageQuery) ([]byte, traffic.HARExportMeta, error)
 }
 
+type trafficCaptureService interface {
+	IngestTrafficCapture(ctx context.Context, batch sharedbrowser.CaptureBatch) (int, error)
+}
+
 // ActivitySSEEvent represents one activity record framed for SSE delivery.
 type ActivitySSEEvent struct {
 	ID   int64
@@ -162,6 +172,7 @@ func (handler *ExplorationHandler) RegisterRoutes(engine *gin.Engine) {
 	engine.GET("/api/tokens/conversations", handler.conversationTokens)
 
 	engine.GET("/api/traffic", handler.getTraffic)
+	engine.POST("/api/traffic", handler.postTrafficCapture)
 	engine.GET("/api/traffic/stream", handler.getTrafficStream)
 	engine.GET("/api/traffic/hosts", handler.getTrafficHosts)
 	engine.POST("/api/traffic/retention/run", handler.runTrafficRetention)
@@ -226,11 +237,10 @@ func (handler *ExplorationHandler) nodes(ginCtx *gin.Context) {
 func (handler *ExplorationHandler) activity(ginCtx *gin.Context) {
 	since := int64(queryIntDefault(ginCtx, "since", 0))
 	limit := queryIntDefault(ginCtx, "limit", 300)
-	var intentPtr *int64
+	var intentPtr *string
 	if rawIntent := ginCtx.Query("intent"); rawIntent != "" {
-		if parsed, err := strconv.ParseInt(rawIntent, 10, 64); err == nil {
-			intentPtr = &parsed
-		}
+		parsed := rawIntent
+		intentPtr = &parsed
 	}
 	items, cursor, err := handler.service.Activity(ginCtx.Query("task"), since, limit, intentPtr)
 	if err != nil {
@@ -275,11 +285,10 @@ func (handler *ExplorationHandler) newMainSession(ginCtx *gin.Context) {
 }
 
 func (handler *ExplorationHandler) streamActivity(ginCtx *gin.Context) {
-	var intentPtr *int64
+	var intentPtr *string
 	if rawIntent := ginCtx.Query("intent"); rawIntent != "" {
-		if parsed, err := strconv.ParseInt(rawIntent, 10, 64); err == nil {
-			intentPtr = &parsed
-		}
+		parsed := rawIntent
+		intentPtr = &parsed
 	}
 	session, err := handler.service.StreamActivity(ginCtx.Query("task"), intentPtr)
 	if err != nil {
@@ -404,6 +413,33 @@ func (handler *ExplorationHandler) getTraffic(ginCtx *gin.Context) {
 		Company: ginCtx.Query("company"),
 	})
 	WriteJSON(ginCtx, http.StatusOK, payload)
+}
+
+func (handler *ExplorationHandler) postTrafficCapture(ginCtx *gin.Context) {
+	capture, ok := handler.service.(trafficCaptureService)
+	if !ok {
+		WriteError(ginCtx, &ServiceError{Kind: ErrUnavailable, Message: "traffic capture is unavailable"})
+		return
+	}
+	var batch sharedbrowser.CaptureBatch
+	if err := BindJSON(ginCtx, maxTrafficCaptureBodyBytes, &batch); err != nil {
+		WriteError(ginCtx, err)
+		return
+	}
+	if len(batch.Exchanges) == 0 {
+		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: "exchanges must not be empty"})
+		return
+	}
+	if len(batch.Exchanges) > maxTrafficCaptureExchanges {
+		WriteError(ginCtx, &ServiceError{Kind: ErrValidation, Message: fmt.Sprintf("at most %d exchanges may be submitted at once", maxTrafficCaptureExchanges)})
+		return
+	}
+	imported, err := capture.IngestTrafficCapture(ginCtx.Request.Context(), batch)
+	if err != nil {
+		WriteError(ginCtx, err)
+		return
+	}
+	WriteJSON(ginCtx, http.StatusOK, map[string]any{"imported": imported})
 }
 
 func (handler *ExplorationHandler) getTrafficStream(ginCtx *gin.Context) {

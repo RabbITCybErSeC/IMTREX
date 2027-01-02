@@ -14,7 +14,7 @@ type Router struct {
 	Bridges   BridgeLoader
 }
 
-func (router *Router) Handle(ctx context.Context, bridgeID int64, message InboundMessage) error {
+func (router *Router) Handle(ctx context.Context, bridgeID string, message InboundMessage) error {
 	if router.Bridges == nil {
 		return fmt.Errorf("chat bridge loader is not configured")
 	}

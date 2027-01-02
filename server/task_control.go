@@ -21,7 +21,7 @@ type taskControlResult struct {
 }
 
 type intentControlResult struct {
-	ID      int64             `json:"id"`
+	ID      string            `json:"id"`
 	State   string            `json:"state"`
 	Deleted *db.IntentCleanup `json:"deleted,omitempty"`
 }
@@ -162,7 +162,7 @@ func intentSummaryOf(n *db.Node) string {
 	return ""
 }
 
-func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid int64, action, reason, mode string) (intentControlResult, error) {
+func (s *Server) applyIntentControl(ctx context.Context, t *Task, iid string, action, reason, mode string) (intentControlResult, error) {
 	out := intentControlResult{ID: iid}
 	node, err := t.Store.GetNode(iid)
 	if err != nil {

@@ -42,26 +42,12 @@ type TargetDecision struct {
 	Source     string    `json:"source,omitempty"`
 	Reason     string    `json:"reason,omitempty"`
 	PinnedIPs  []string  `json:"pinned_ips,omitempty"`
-	PinID      int64     `json:"pin_id,omitempty"`
-	ApprovalID int64     `json:"approval_id,omitempty"`
+	PinID      string    `json:"pin_id,omitempty"`
+	ApprovalID string    `json:"approval_id,omitempty"`
 	ErrorCode  string    `json:"error_code,omitempty"`
 }
 
-// TargetPin is one operator-approved destination pin. PinnedIPs are the only
-// addresses the direct platform dialer may connect to for this host.
-type TargetPin struct {
-	ID                int64      `json:"id"`
-	ScopeType         string     `json:"scope_type"`
-	ScopeID           string     `json:"scope_id"`
-	TargetKey         string     `json:"target_key"`
-	Host              string     `json:"host"`
-	Port              int        `json:"port"`
-	PinnedIPs         []string   `json:"pinned_ips"`
-	NameOnlyEffective bool       `json:"name_only_effective"`
-	CreatedBy         string     `json:"created_by"`
-	RevokedAt         *time.Time `json:"revoked_at,omitempty"`
-	CreatedAt         time.Time  `json:"created_at"`
-}
+type TargetPin = db.TargetPin
 
 // Resolver is the DNS boundary injected into TargetGate so unit tests can prove
 // zero lookups on unapproved hostnames without touching real DNS.
@@ -91,28 +77,25 @@ const (
 // TargetScope selects the task or conversation scope that owns pins, grants and
 // gate switches.
 type TargetScope struct {
-	TaskID         int64
-	ConversationID int64
+	TaskID         string
+	ConversationID string
 }
 
 func (s TargetScope) ScopeType() string {
-	if s.TaskID > 0 {
+	if s.TaskID != "" {
 		return "task"
 	}
-	if s.ConversationID > 0 {
+	if s.ConversationID != "" {
 		return "conversation"
 	}
 	return ""
 }
 
 func (s TargetScope) ScopeID() string {
-	if s.TaskID > 0 {
-		return strconv.FormatInt(s.TaskID, 10)
+	if s.TaskID != "" {
+		return s.TaskID
 	}
-	if s.ConversationID > 0 {
-		return strconv.FormatInt(s.ConversationID, 10)
-	}
-	return ""
+	return s.ConversationID
 }
 
 // TargetError carries a stable machine-readable error code for target-gate
@@ -166,7 +149,7 @@ type TargetStore interface {
 	TurboEnabled(ctx context.Context, scope TargetScope) (bool, error)
 	ActivePins(ctx context.Context, scope TargetScope, host string) ([]TargetPin, error)
 	SavePin(ctx context.Context, pin TargetPin) (*TargetPin, error)
-	AssetRules(ctx context.Context, taskID int64) (block, allow []db.AssetInterceptRule, err error)
+	AssetRules(ctx context.Context, taskID string) (block, allow []db.AssetInterceptRule, err error)
 	ScopeGrants(ctx context.Context, scope TargetScope) ([]db.TargetScopeGrant, error)
 }
 
@@ -184,7 +167,7 @@ type TargetApprovalRequest struct {
 // TargetApprovalResult is the operator decision for one target approval.
 type TargetApprovalResult struct {
 	Approved     bool
-	ApprovalID   int64
+	ApprovalID   string
 	Reason       string
 	ErrorCode    string
 	GateDisabled bool
@@ -193,7 +176,7 @@ type TargetApprovalResult struct {
 // TargetApprover opens and waits on target approval requests.
 type TargetApprover interface {
 	RequestTargetApproval(ctx context.Context, request TargetApprovalRequest) (TargetApprovalResult, error)
-	RejectTargetApproval(ctx context.Context, approvalID int64, reason string) error
+	RejectTargetApproval(ctx context.Context, approvalID string, reason string) error
 }
 
 // TargetGate evaluates declared targets against asset block rules, stored
@@ -207,7 +190,7 @@ type TargetGate struct {
 
 // NewTargetGate builds the DB-backed target gate. A nil database returns nil so
 // callers without task persistence preserve their ungated behavior.
-func NewTargetGate(database *db.DB, resolver Resolver) *TargetGate {
+func NewTargetGate(database *db.Store, resolver Resolver) *TargetGate {
 	if database == nil {
 		return nil
 	}
@@ -555,7 +538,7 @@ func (g *TargetGate) decisionFromApproval(ctx context.Context, scope TargetScope
 		timeout = TargetApprovalTimeout
 	}
 	turbo := false
-	if g.Store != nil && scope.TaskID > 0 {
+	if g.Store != nil && scope.TaskID != "" {
 		if enabled, turboErr := g.Store.TurboEnabled(ctx, scope); turboErr == nil {
 			turbo = enabled
 		}
@@ -604,7 +587,7 @@ func (g *TargetGate) decisionFromApproval(ctx context.Context, scope TargetScope
 		if resolveErr != nil {
 			reason += ": " + resolveErr.Error()
 		}
-		if result.ApprovalID > 0 {
+		if result.ApprovalID != "" {
 			_ = g.Approver.RejectTargetApproval(ctx, result.ApprovalID, TargetErrorDenied+": "+reason)
 		}
 		return TargetDecision{Target: target.Key, Allowed: false, Source: "approval", Reason: reason, ApprovalID: result.ApprovalID, ErrorCode: TargetErrorDenied}
@@ -612,7 +595,7 @@ func (g *TargetGate) decisionFromApproval(ctx context.Context, scope TargetScope
 	candidateIPs := append(append([]string{}, ips...), resolved...)
 	gateDecision := db.EvaluateAssetGate(blockRules, allowRules, domains, candidateIPs, urls)
 	if !gateDecision.Allowed {
-		if result.ApprovalID > 0 {
+		if result.ApprovalID != "" {
 			_ = g.Approver.RejectTargetApproval(ctx, result.ApprovalID, TargetErrorDenied+": "+gateDecision.Reason)
 		}
 		return TargetDecision{Target: target.Key, Allowed: false, Source: "approval", Reason: gateDecision.Reason, ApprovalID: result.ApprovalID, ErrorCode: TargetErrorDenied}
@@ -623,7 +606,7 @@ func (g *TargetGate) decisionFromApproval(ctx context.Context, scope TargetScope
 	}
 	savedPin, saveErr := g.saveTargetPin(ctx, scope, target, resolved, pinCreator)
 	if saveErr != nil {
-		if result.ApprovalID > 0 {
+		if result.ApprovalID != "" {
 			_ = g.Approver.RejectTargetApproval(ctx, result.ApprovalID, TargetErrorDenied+": could not persist the target pin")
 		}
 		return TargetDecision{Target: target.Key, Allowed: false, Source: "approval", Reason: "could not persist the target pin: " + saveErr.Error(), ApprovalID: result.ApprovalID, ErrorCode: TargetErrorDenied}
@@ -790,21 +773,21 @@ func TargetGateFromContext(ctx context.Context) (*TargetGate, TargetScope) {
 // --- DB-backed store and operator approval waiter ---
 
 type dbTargetStore struct {
-	database *db.DB
+	database *db.Store
 }
 
 func (s *dbTargetStore) GateEnabled(ctx context.Context, scope TargetScope) (bool, error) {
-	if scope.TaskID > 0 {
+	if scope.TaskID != "" {
 		return s.database.TaskTargetGateEnabled(ctx, scope.TaskID)
 	}
-	if scope.ConversationID > 0 {
+	if scope.ConversationID != "" {
 		return s.database.ConversationTargetGateEnabled(ctx, scope.ConversationID)
 	}
 	return false, nil
 }
 
 func (s *dbTargetStore) TurboEnabled(ctx context.Context, scope TargetScope) (bool, error) {
-	if scope.TaskID <= 0 {
+	if scope.TaskID == "" {
 		return false, nil
 	}
 	return s.database.TaskTurboEnabled(ctx, scope.TaskID)
@@ -817,33 +800,32 @@ func (s *dbTargetStore) ActivePins(ctx context.Context, scope TargetScope, host 
 	}
 	out := make([]TargetPin, 0, len(savedPins))
 	for _, pin := range savedPins {
-		out = append(out, TargetPin(pin))
+		out = append(out, pin)
 	}
 	return out, nil
 }
 
 func (s *dbTargetStore) SavePin(ctx context.Context, pin TargetPin) (*TargetPin, error) {
-	savedPin, err := s.database.SaveTargetPin(ctx, db.TargetPin(pin))
+	savedPin, err := s.database.SaveTargetPin(ctx, pin)
 	if err != nil {
 		return nil, err
 	}
-	converted := TargetPin(*savedPin)
-	return &converted, nil
+	return savedPin, nil
 }
 
-func (s *dbTargetStore) AssetRules(ctx context.Context, taskID int64) (block, allow []db.AssetInterceptRule, err error) {
+func (s *dbTargetStore) AssetRules(ctx context.Context, taskID string) (block, allow []db.AssetInterceptRule, err error) {
 	return s.database.TargetAssetRules(ctx, taskID)
 }
 
 func (s *dbTargetStore) ScopeGrants(ctx context.Context, scope TargetScope) ([]db.TargetScopeGrant, error) {
-	if scope.TaskID <= 0 {
+	if scope.TaskID == "" {
 		return nil, nil
 	}
 	return s.database.TaskScopeGrants(ctx, scope.TaskID)
 }
 
 type dbTargetApprover struct {
-	database     *db.DB
+	database     *db.Store
 	pollInterval time.Duration
 }
 
@@ -851,7 +833,7 @@ func (a *dbTargetApprover) RequestTargetApproval(ctx context.Context, request Ta
 	if a == nil || a.database == nil {
 		return TargetApprovalResult{}, fmt.Errorf("target approval database is unavailable")
 	}
-	if request.Scope.TaskID > 0 {
+	if request.Scope.TaskID != "" {
 		if enabled, stateErr := a.database.TaskTargetGateEnabled(ctx, request.Scope.TaskID); stateErr == nil && !enabled {
 			return TargetApprovalResult{Approved: true, GateDisabled: true, Reason: "target gate switched off"}, nil
 		}
@@ -861,16 +843,16 @@ func (a *dbTargetApprover) RequestTargetApproval(ctx context.Context, request Ta
 		timeout = TargetApprovalTimeout
 	}
 	taskID, agentName := taskInfoFromCtx(ctx)
-	if taskID == "" && request.Scope.TaskID > 0 {
-		taskID = strconv.FormatInt(request.Scope.TaskID, 10)
+	if taskID == "" && request.Scope.TaskID != "" {
+		taskID = request.Scope.TaskID
 	}
 	conversationID := ConvIDFromContext(ctx)
-	if conversationID == 0 {
+	if conversationID == "" {
 		conversationID = request.Scope.ConversationID
 	}
 	input, _ := json.Marshal(map[string]any{"host": request.Target.Host})
 	reason := "[target-gate] approve outbound connection to " + request.Target.Host
-	pendingID, err := a.database.CreateInterceptPendingWithRisk(0, conversationID, taskID, agentName, targetApprovalToolName, input, reason, "medium")
+	pendingID, err := a.database.CreateInterceptPendingWithRisk("", conversationID, taskID, agentName, targetApprovalToolName, input, reason, "medium")
 	if err != nil {
 		return TargetApprovalResult{}, err
 	}
@@ -887,10 +869,10 @@ func (a *dbTargetApprover) RequestTargetApproval(ctx context.Context, request Ta
 	detail, _ := json.Marshal(map[string]any{"pending_id": pendingID, "host": request.Target.Host, "target_gate": true})
 	activity := db.Activity{
 		Kind:    "intercept_request",
-		Summary: fmt.Sprintf("target gate requests approval for %s (#%d)", request.Target.Host, pendingID),
+		Summary: fmt.Sprintf("target gate requests approval for %s (#%s)", request.Target.Host, pendingID),
 		Detail:  string(detail),
 	}
-	if conversationID != 0 {
+	if conversationID != "" {
 		_, _ = a.database.AppendConvActivity(conversationID, activity)
 	} else if emit := taskEmitFromCtx(ctx); emit != nil {
 		emit(activity)
@@ -913,10 +895,10 @@ func (a *dbTargetApprover) RequestTargetApproval(ctx context.Context, request Ta
 			_, _ = a.database.ResolveInterceptWithDecidedBy(pendingID, "timeout", "deny", TargetErrorDenied+": target approval timed out", "system")
 			return TargetApprovalResult{Approved: false, ApprovalID: pendingID, Reason: "target approval timed out", ErrorCode: TargetErrorDenied}, nil
 		case <-ticker.C:
-			if request.Scope.TaskID > 0 {
+			if request.Scope.TaskID != "" {
 				enabled, stateErr := a.database.TaskTargetGateEnabled(ctx, request.Scope.TaskID)
 				if stateErr == nil && !enabled {
-					_, _ = a.database.ClosePendingTargetApprovals(ctx, strconv.FormatInt(request.Scope.TaskID, 10), "target gate switched off; retry the tool call")
+					_, _ = a.database.ClosePendingTargetApprovals(ctx, request.Scope.TaskID, "target gate switched off; retry the tool call")
 					return TargetApprovalResult{Approved: true, ApprovalID: pendingID, GateDisabled: true, Reason: "target gate switched off"}, nil
 				}
 			}
@@ -940,6 +922,6 @@ func (a *dbTargetApprover) RequestTargetApproval(ctx context.Context, request Ta
 	}
 }
 
-func (a *dbTargetApprover) RejectTargetApproval(ctx context.Context, approvalID int64, reason string) error {
+func (a *dbTargetApprover) RejectTargetApproval(ctx context.Context, approvalID string, reason string) error {
 	return a.database.DenyTargetApproval(ctx, approvalID, reason)
 }

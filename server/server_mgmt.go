@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -64,11 +63,11 @@ var reAgentKey = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 const taskDeleteDrainTimeout = 10 * time.Second
 
 func canonicalTaskID(raw string) (string, bool) {
-	n, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || n <= 0 {
+	id := db.ParseExpID(raw)
+	if id == "" {
 		return "", false
 	}
-	return strconv.FormatInt(n, 10), true
+	return id, true
 }
 
 // beginTaskDelete serializes the delete barrier with pause, resume, admission,
@@ -91,8 +90,8 @@ func (s *Server) abortTaskDelete(taskID string) {
 	s.concMu.Lock()
 	defer s.concMu.Unlock()
 	keepPaused := true
-	if id, err := strconv.ParseInt(taskID, 10, 64); err == nil && s.m != nil && s.m.pg != nil {
-		if persisted, getErr := s.m.pg.GetTask(id); getErr == nil && persisted != nil {
+	if s.m != nil && s.m.pg != nil {
+		if persisted, getErr := s.m.pg.GetTask(taskID); getErr == nil && persisted != nil {
 			keepPaused = persisted.Paused || persisted.Queued
 		} else if task, ok := s.m.Task(taskID); ok {
 			state := task.lifecycleSnapshot()
@@ -538,7 +537,7 @@ func walkSkillFiles(root string) ([]string, error) {
 
 func (s *Server) restoreTasksAfterProfileDelete(pg *db.DB) {
 	for _, task := range s.m.List() {
-		if taskID, err := strconv.ParseInt(task.ID, 10, 64); err == nil {
+		if taskID := task.ID; taskID != "" {
 			if pt, err := pg.GetTask(taskID); err == nil && pt != nil {
 				s.syncTaskLLMState(pt)
 				// Deleting the active entry may advance the task to a ready successor,
@@ -554,22 +553,6 @@ func (s *Server) restoreTasksAfterProfileDelete(pg *db.DB) {
 			}
 		}
 	}
-}
-
-// proxyMatchesRedacted reports whether an incoming proxy containing "***@" refers
-// to the same scheme/host/path as the stored proxy so redacted UI echoes can be preserved.
-func proxyMatchesRedacted(incoming, stored string) bool {
-	if !strings.Contains(incoming, "***@") || strings.TrimSpace(stored) == "" {
-		return false
-	}
-	inURL, errIn := url.Parse(strings.TrimSpace(incoming))
-	storedURL, errStored := url.Parse(strings.TrimSpace(stored))
-	if errIn != nil || errStored != nil || inURL.Host == "" {
-		return false
-	}
-	return strings.EqualFold(inURL.Scheme, storedURL.Scheme) &&
-		strings.EqualFold(inURL.Host, storedURL.Host) &&
-		inURL.Path == storedURL.Path
 }
 
 // --- prompt template helpers (Go text/template + a catalog allowlist) ---

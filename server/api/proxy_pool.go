@@ -12,10 +12,10 @@ const maxProxyPoolBodyBytes int64 = 32 << 10
 type ProxyPoolService interface {
 	ListProxyPool(ctx context.Context) (any, error)
 	CreateProxyPool(ctx context.Context, req ProxyPoolRequest) (any, error)
-	UpdateProxyPool(ctx context.Context, id int64, req ProxyPoolRequest) (any, error)
-	DeleteProxyPool(ctx context.Context, id int64) error
-	ActivateProxyPool(ctx context.Context, id int64) (any, error)
-	CheckProxyPool(ctx context.Context, id int64) (any, error)
+	UpdateProxyPool(ctx context.Context, id string, req ProxyPoolRequest) (any, error)
+	DeleteProxyPool(ctx context.Context, id string) error
+	ActivateProxyPool(ctx context.Context, id string) (any, error)
+	CheckProxyPool(ctx context.Context, id string) (any, error)
 }
 
 type ProxyPoolRequest struct {
@@ -65,7 +65,7 @@ func (handler *ProxyPoolHandler) createProxyPool(ginCtx *gin.Context) {
 }
 
 func (handler *ProxyPoolHandler) updateProxyPool(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid proxy pool id")
+	id, ok := parsePathID(ginCtx, "id", "invalid proxy pool id")
 	if !ok {
 		return
 	}
@@ -83,7 +83,7 @@ func (handler *ProxyPoolHandler) updateProxyPool(ginCtx *gin.Context) {
 }
 
 func (handler *ProxyPoolHandler) deleteProxyPool(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid proxy pool id")
+	id, ok := parsePathID(ginCtx, "id", "invalid proxy pool id")
 	if !ok {
 		return
 	}
@@ -95,7 +95,7 @@ func (handler *ProxyPoolHandler) deleteProxyPool(ginCtx *gin.Context) {
 }
 
 func (handler *ProxyPoolHandler) activateProxyPool(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid proxy pool id")
+	id, ok := parsePathID(ginCtx, "id", "invalid proxy pool id")
 	if !ok {
 		return
 	}
@@ -108,7 +108,7 @@ func (handler *ProxyPoolHandler) activateProxyPool(ginCtx *gin.Context) {
 }
 
 func (handler *ProxyPoolHandler) checkProxyPool(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid proxy pool id")
+	id, ok := parsePathID(ginCtx, "id", "invalid proxy pool id")
 	if !ok {
 		return
 	}

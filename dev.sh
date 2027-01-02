@@ -11,10 +11,13 @@ cleanup() { kill 0 2>/dev/null || true; }
 trap cleanup EXIT INT TERM
 
 # Backend (plain go run, frontend not embedded); the number of concurrent work agents is configured under "System settings".
+# The opt-in PocketBase Admin UI stays loopback-only at 127.0.0.1:8090.
+export IMTREX_PB_ADMIN_UI=true
+export IMTREX_PB_ADMIN_ADDR=127.0.0.1:8090
 go run ./cmd/imtrex -addr :8787 -proxy 127.0.0.1:8788 &
 
 # Frontend with hot reload (Vite/Next dev server, /api proxied to :8787).
 ( cd web && npm run dev ) &
 
-echo "[dev] backend :8787 / proxy :8788 / frontend http://localhost:5173  (Ctrl-C to quit)"
+echo "[dev] backend :8787 / proxy :8788 / pb admin http://127.0.0.1:8090/_/ / frontend http://localhost:5173  (Ctrl-C to quit)"
 wait

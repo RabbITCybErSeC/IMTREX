@@ -1,89 +1,105 @@
 package db
 
 import (
+	"database/sql"
+	"errors"
 	"sync"
-	"time"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 var (
-	closeHookMu sync.Mutex
-	closeHooks  = map[*DB][]func(){}
+	closeHookMutex sync.Mutex
+	closeHooks     = map[*Store][]func(){}
 )
 
-// RegisterCloseHook runs hook once before this DB closes its underlying pool.
-// It lets asynchronous writers flush state that must survive a restart.
-func (d *DB) RegisterCloseHook(hook func()) {
-	if d == nil || hook == nil {
+func (store *Store) RegisterCloseHook(hook func()) {
+	if store == nil || hook == nil {
 		return
 	}
-	closeHookMu.Lock()
-	closeHooks[d] = append(closeHooks[d], hook)
-	closeHookMu.Unlock()
+	closeHookMutex.Lock()
+	closeHooks[store] = append(closeHooks[store], hook)
+	closeHookMutex.Unlock()
 }
 
-func runCloseHooks(d *DB) {
-	closeHookMu.Lock()
-	hooks := closeHooks[d]
-	delete(closeHooks, d)
-	closeHookMu.Unlock()
+func runCloseHooks(store *Store) {
+	closeHookMutex.Lock()
+	hooks := closeHooks[store]
+	delete(closeHooks, store)
+	closeHookMutex.Unlock()
 	for _, hook := range hooks {
 		hook()
 	}
 }
 
-// LLM failover health: one row per profile tracking its circuit-breaker state.
-// The authoritative copy lives in memory (llmpool.Registry); this table only
-// survives a restart so a cooling-off window isn't silently reset by one.
-
-// LLMHealth is one profile's circuit-breaker state.
-type LLMHealth struct {
-	ProfileID int64      `json:"profile_id"`
-	Fails     int        `json:"fails"`      // consecutive failures; cleared on success
-	Trips     int        `json:"trips"`      // total trips, drives the backoff ladder
-	OpenUntil *time.Time `json:"open_until"` // nil/past = closed (healthy)
-	LastError string     `json:"last_error"`
-	LastAt    time.Time  `json:"last_at"`
-}
-
-// LoadLLMHealth returns the profiles still in an UNEXPIRED cooling-off window or
-// with a degraded failure count, ordered by their last update so startup replay
-// applies the same sequence. Expired tripped rows (fails reset to zero) are
-// deliberately skipped: after a restart a profile that has finished cooling
-// should be treated as healthy again and re-probed on its next call.
-func (d *DB) LoadLLMHealth() ([]LLMHealth, error) {
-	rows, err := d.Query(`SELECT profile_id,fails,trips,open_until,COALESCE(last_error,''),last_at
+func (store *Store) LoadLLMHealth() ([]LLMHealth, error) {
+	rows, err := store.NonconcurrentDB().NewQuery(`
+SELECT COALESCE(profile_id, ''), COALESCE(fails, 0), COALESCE(trips, 0), COALESCE(open_until, ''),
+       COALESCE(last_error, ''), COALESCE(last_at, '')
 FROM llm_profile_health
-WHERE (open_until IS NOT NULL AND open_until > now()) OR COALESCE(fails,0) > 0
-ORDER BY last_at ASC, profile_id ASC`)
+WHERE (COALESCE(open_until, '') != '' AND open_until > {:now}) OR COALESCE(fails, 0) > 0
+ORDER BY last_at ASC, profile_id ASC`).Bind(dbx.Params{"now": pbNow()}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []LLMHealth
+	var healthRows []LLMHealth
 	for rows.Next() {
-		var h LLMHealth
-		if err := rows.Scan(&h.ProfileID, &h.Fails, &h.Trips, &h.OpenUntil, &h.LastError, &h.LastAt); err != nil {
+		var health LLMHealth
+		var openUntil, lastAt string
+		if err := rows.Scan(&health.ProfileID, &health.Fails, &health.Trips, &openUntil, &health.LastError, &lastAt); err != nil {
 			return nil, err
 		}
-		out = append(out, h)
+		health.OpenUntil = parseOptionalTime(sql.NullString{String: openUntil, Valid: openUntil != ""})
+		health.LastAt = parsePBTime(lastAt)
+		healthRows = append(healthRows, health)
 	}
-	return out, rows.Err()
+	return healthRows, rows.Err()
 }
 
-// SaveLLMHealth upserts one profile's circuit-breaker state.
-func (d *DB) SaveLLMHealth(h LLMHealth) error {
-	_, err := d.Exec(`
-INSERT INTO llm_profile_health(profile_id,fails,trips,open_until,last_error,last_at)
-VALUES ($1,$2,$3,$4,$5,now())
-ON CONFLICT (profile_id) DO UPDATE SET
-  fails=EXCLUDED.fails, trips=EXCLUDED.trips, open_until=EXCLUDED.open_until,
-  last_error=EXCLUDED.last_error, last_at=now()`,
-		h.ProfileID, h.Fails, h.Trips, h.OpenUntil, h.LastError)
-	return err
+func (store *Store) SaveLLMHealth(health LLMHealth) error {
+	return store.withTransaction("save llm health", func(txApp core.App) error {
+		record, err := findByField(txApp, "llm_profile_health", "profile_id", health.ProfileID)
+		if err != nil {
+			return err
+		}
+		if record == nil {
+			collection, err := txApp.FindCollectionByNameOrId("llm_profile_health")
+			if err != nil {
+				return err
+			}
+			record = core.NewRecord(collection)
+			record.Set("profile_id", health.ProfileID)
+		}
+		record.Set("fails", health.Fails)
+		record.Set("trips", health.Trips)
+		record.Set("last_error", health.LastError)
+		record.Set("last_at", pbNow())
+		if health.OpenUntil != nil {
+			record.Set("open_until", formatPBTime(*health.OpenUntil))
+		} else {
+			record.Set("open_until", "")
+		}
+		if err := txApp.Save(record); err != nil {
+			return err
+		}
+		if health.OpenUntil == nil {
+			return nil
+		}
+		return nil
+	})
 }
 
-// ClearLLMHealth drops one profile's state (manual "recover now" from the UI).
-func (d *DB) ClearLLMHealth(profileID int64) error {
-	_, err := d.Exec(`DELETE FROM llm_profile_health WHERE profile_id=$1`, profileID)
-	return err
+func (store *Store) ClearLLMHealth(profileID string) error {
+	return store.withTransaction("clear llm health", func(txApp core.App) error {
+		record, err := findByField(txApp, "llm_profile_health", "profile_id", profileID)
+		if err != nil || record == nil {
+			return err
+		}
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return txApp.Delete(record)
+	})
 }

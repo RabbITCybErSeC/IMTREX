@@ -56,7 +56,8 @@ export const RETRY_LAYERS = {
     where: "SDK - before a 200 is received",
     trigger:
       "It cannot connect or has not got a 200 yet: a connection reset / a read or write timeout / a DNS failure and other network-layer errors, plus HTTP 408, 429, 500, 502, 503 and 504.",
-    skips: "Every other status code (400 / 401 / 403 / 404 / 413 / 422 and so on) is a deterministic refusal that would fail the same way again, so it is raised straight away.",
+    skips:
+      "Every other status code (400 / 401 / 403 / 404 / 413 / 422 and so on) is a deterministic refusal that would fail the same way again, so it is raised straight away.",
     desc: "Resends the identical request. Once the stream has started (a 200 is already in hand), a mid-stream disconnect is no longer this layer's business.",
     attemptsLabel: "Retry count",
     defAttempts: 3,
@@ -68,7 +69,8 @@ export const RETRY_LAYERS = {
     where: "SDK - the openai format only",
     trigger:
       "HTTP 200 with a normal stop finish_reason, but the whole response holds not one content block -- an empty gateway frame, a dropped thinking frame or a sampling hiccup all look like this.",
-    skips: "Having no content because max_tokens truncated it does not count (that is solved by raising the output cap; resending would just hit it again).",
+    skips:
+      "Having no content because max_tokens truncated it does not count (that is solved by raising the output cap; resending would just hit it again).",
     desc: "Resends the whole prompt, so it is expensive on a long context and the count should stay small.",
     attemptsLabel: "Retry count",
     defAttempts: 2,
@@ -93,7 +95,8 @@ export const RETRY_LAYERS = {
     where: "This project - process-level, one global instance",
     trigger:
       "It trips when transient failures (429, 5xx, network errors) accumulate consecutively to the threshold; a deterministic failure such as being out of credit (402), an invalid key (401 / 403) or a missing model (404) ignores the threshold and trips on the first one.",
-    skips: "One success resets it to zero, so a configuration that hiccups occasionally is never slowly accumulated into a trip.",
+    skips:
+      "One success resets it to zero, so a configuration that hiccups occasionally is never slowly accumulated into a trip.",
     desc: "Once tripped it enters a cooldown, during which the round-robin skips that configuration outright. The state is persisted and survives a restart.",
     attemptsLabel: "Consecutive failures before tripping",
     defAttempts: 3,
@@ -105,7 +108,8 @@ export const RETRY_LAYERS = {
     where: "This project - process-level, one global instance",
     trigger:
       "None of the layers before it caught it: the worker ended with model_error -- either every inner retry was used up, or the stream broke after it had started delivering output (at which point a replay is unsafe and the whole thing has to start over).",
-    skips: "An exhausted quota is already handled by the round-robin switching configurations and is not rerun here; when the task is paused, terminated or entering its wrap-up it yields immediately rather than holding up the backoff.",
+    skips:
+      "An exhausted quota is already handled by the round-robin switching configurations and is not rerun here; when the task is paused, terminated or entering its wrap-up it yields immediately rather than holding up the backoff.",
     desc: "Runs the whole intent again from the start. It is the outermost layer, so one rerun multiplies the counts of every layer inside it again.",
     attemptsLabel: "Rerun count",
     defAttempts: 2,
@@ -242,8 +246,10 @@ export function ProfileRetryFields({
       <div className="grid gap-0.5">
         <Label className="text-sm">Retry overrides</Label>
         <p className="text-muted-foreground text-xs">
-          They apply to this configuration only and override the global defaults under "Retries and backoff". Leaving a box empty follows the global value; a count of -1 turns that layer off;
-          setting an interval replaces the exponential backoff with that fixed interval. The breaker and the intent rerun are process-level and can only be changed on the global page.
+          They apply to this configuration only and override the global defaults under "Retries and backoff". Leaving a
+          box empty follows the global value; a count of -1 turns that layer off; setting an interval replaces the
+          exponential backoff with that fixed interval. The breaker and the intent rerun are process-level and can only
+          be changed on the global page.
         </p>
       </div>
       {(["connect", "empty", "stream"] as const).map((k) => (
@@ -312,11 +318,16 @@ export function RetryPolicyPanel() {
     <div className="grid gap-4">
       <div className="rounded-lg border bg-muted/30 p-3 text-muted-foreground text-xs leading-relaxed">
         One failed model call passes through five retry layers in turn, from the inside out:
-        <span className="text-foreground"> connect -&gt; empty response -&gt; the same-provider safety window -&gt; the round-robin breaker -&gt; intent rerun</span>
+        <span className="text-foreground">
+          {" "}
+          connect -&gt; empty response -&gt; the same-provider safety window -&gt; the round-robin breaker -&gt; intent
+          rerun
+        </span>
         . An outer layer only gets its turn once the inner one is exhausted, so the counts
         <span className="text-foreground"> multiply</span>
-        -- max out every layer and one hiccup can burn dozens of requests.
-        Leaving everything empty gives the current defaults, exactly the behaviour of not having this page at all. The first three layers can be overridden in each model configuration.
+        -- max out every layer and one hiccup can burn dozens of requests. Leaving everything empty gives the current
+        defaults, exactly the behaviour of not having this page at all. The first three layers can be overridden in each
+        model configuration.
       </div>
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">

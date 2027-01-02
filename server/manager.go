@@ -1,7 +1,6 @@
 package server
 
 import (
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,34 +29,34 @@ import (
 // sharing the process-wide asset store. ID is the PG task id as a string; ExpID
 // is the exploration the task owns.
 type Task struct {
-	ID           string `json:"id"`
-	ExpID        int64  `json:"exploration_id"`
-	Name         string `json:"name"` // the optional task name; empty = unnamed
-	CategoryID   *int64 `json:"category_id,omitempty"`
-	CategoryName string `json:"category_name,omitempty"`
-	PinnedAt     int64  `json:"pinned_at,omitempty"`
-	Description  string `json:"description"`
-	Goal         string `json:"goal"`
-	CreatedAt    int64  `json:"created_at"`
-	CompletedAt  int64  `json:"completed_at,omitempty"` // the unix seconds when it entered a terminal state; 0 = not finished
-	Paused       bool   `json:"paused"`
-	Queued       bool   `json:"queued"` // suspended by the concurrency cap, waiting for a slot to start automatically; true = it has not started yet
+	ID           string  `json:"id"`
+	ExpID        string  `json:"exploration_id"`
+	Name         string  `json:"name"` // the optional task name; empty = unnamed
+	CategoryID   *string `json:"category_id,omitempty"`
+	CategoryName string  `json:"category_name,omitempty"`
+	PinnedAt     int64   `json:"pinned_at,omitempty"`
+	Description  string  `json:"description"`
+	Goal         string  `json:"goal"`
+	CreatedAt    int64   `json:"created_at"`
+	CompletedAt  int64   `json:"completed_at,omitempty"` // the unix seconds when it entered a terminal state; 0 = not finished
+	Paused       bool    `json:"paused"`
+	Queued       bool    `json:"queued"` // suspended by the concurrency cap, waiting for a slot to start automatically; true = it has not started yet
 	// QueuedAt is an internal Unix-nanosecond ordering key. It is deliberately
 	// finer than CreatedAt so several tasks enqueued in the same second retain
 	// their real FIFO order.
-	QueuedAt           int64   `json:"queued_at,omitempty"`
-	QueueMode          string  `json:"queue_mode,omitempty"`
-	ParentRef          string  `json:"parent_ref,omitempty"`     // the parent task id (recorded by an orchestration spawn)
-	LLMProfileID       *int64  `json:"llm_profile_id,omitempty"` // the LLM configuration this task's planner/worker runs on; nil = use the globally active one
-	LLMProfileIDs      []int64 `json:"llm_profile_ids,omitempty"`
-	ActiveLLMProfileID *int64  `json:"active_llm_profile_id,omitempty"`
-	LLMChainRevision   int64   `json:"-"`
-	LLMFailoverState   string  `json:"llm_failover_state,omitempty"`
-	LLMFailoverReason  string  `json:"llm_failover_reason,omitempty"`
-	LLMRotate          bool    `json:"llm_rotate,omitempty"`
-	SourceTaskIDs      []int64 `json:"source_task_ids,omitempty"`
-	CompanyIDs         []int64 `json:"company_ids,omitempty"`
-	Status             string  `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty or anything else is derived from the runtime state)
+	QueuedAt           int64    `json:"queued_at,omitempty"`
+	QueueMode          string   `json:"queue_mode,omitempty"`
+	ParentRef          string   `json:"parent_ref,omitempty"`     // the parent task id (recorded by an orchestration spawn)
+	LLMProfileID       *string  `json:"llm_profile_id,omitempty"` // the LLM configuration this task's planner/worker runs on; nil = use the globally active one
+	LLMProfileIDs      []string `json:"llm_profile_ids,omitempty"`
+	ActiveLLMProfileID *string  `json:"active_llm_profile_id,omitempty"`
+	LLMChainRevision   int64    `json:"-"`
+	LLMFailoverState   string   `json:"llm_failover_state,omitempty"`
+	LLMFailoverReason  string   `json:"llm_failover_reason,omitempty"`
+	LLMRotate          bool     `json:"llm_rotate,omitempty"`
+	SourceTaskIDs      []string `json:"source_task_ids,omitempty"`
+	CompanyIDs         []string `json:"company_ids,omitempty"`
+	Status             string   `json:"status"` // persisted lifecycle status (done/failed/timeout are terminal; empty or anything else is derived from the runtime state)
 	// The task-level timeout (see docs/task-timeout-and-wrapup-design.md). DeadlineAt/FirstRunAt are unix seconds, 0 = unset/not run.
 	TimeoutSeconds       int                    `json:"timeout_seconds"`
 	PlanHeartbeatSeconds int                    `json:"plan_heartbeat_seconds"` // the planner heartbeat interval (seconds)
@@ -92,9 +91,9 @@ type taskLifecycleState struct {
 	CompletedAt   int64
 	FirstRunAt    int64
 	DeadlineAt    int64
-	SourceTaskIDs []int64
-	CompanyIDs    []int64
-	CategoryID    *int64
+	SourceTaskIDs []string
+	CompanyIDs    []string
+	CategoryID    *string
 	CategoryName  string
 }
 
@@ -119,9 +118,9 @@ func (t *Task) lifecycleSnapshotLocked() taskLifecycleState {
 		CompletedAt:   t.CompletedAt,
 		FirstRunAt:    t.FirstRunAt,
 		DeadlineAt:    t.DeadlineAt,
-		SourceTaskIDs: append([]int64(nil), t.SourceTaskIDs...),
-		CompanyIDs:    append([]int64(nil), t.CompanyIDs...),
-		CategoryID:    cloneInt64Ptr(t.CategoryID),
+		SourceTaskIDs: append([]string(nil), t.SourceTaskIDs...),
+		CompanyIDs:    append([]string(nil), t.CompanyIDs...),
+		CategoryID:    cloneStringPtr(t.CategoryID),
 		CategoryName:  t.CategoryName,
 	}
 }
@@ -145,22 +144,22 @@ func (t *Task) updateLifecycle(update func(*taskLifecycleState)) {
 	t.DeadlineAt = state.DeadlineAt
 	t.SourceTaskIDs = append(t.SourceTaskIDs[:0], state.SourceTaskIDs...)
 	t.CompanyIDs = append(t.CompanyIDs[:0], state.CompanyIDs...)
-	t.CategoryID = cloneInt64Ptr(state.CategoryID)
+	t.CategoryID = cloneStringPtr(state.CategoryID)
 	t.CategoryName = state.CategoryName
 	t.lifecycleMu.Unlock()
 }
 
 type taskLLMState struct {
-	ProfileID      *int64
-	ProfileIDs     []int64
-	ActiveID       *int64
+	ProfileID      *string
+	ProfileIDs     []string
+	ActiveID       *string
 	ChainRevision  int64
 	FailoverState  string
 	FailoverReason string
 	LLMRotate      bool
 }
 
-func cloneInt64Ptr(value *int64) *int64 {
+func cloneStringPtr(value *string) *string {
 	if value == nil {
 		return nil
 	}
@@ -172,9 +171,9 @@ func (t *Task) llmStateSnapshot() taskLLMState {
 	t.llmMu.RLock()
 	defer t.llmMu.RUnlock()
 	return taskLLMState{
-		ProfileID:      cloneInt64Ptr(t.LLMProfileID),
-		ProfileIDs:     append(make([]int64, 0, len(t.LLMProfileIDs)), t.LLMProfileIDs...),
-		ActiveID:       cloneInt64Ptr(t.ActiveLLMProfileID),
+		ProfileID:      cloneStringPtr(t.LLMProfileID),
+		ProfileIDs:     append(make([]string, 0, len(t.LLMProfileIDs)), t.LLMProfileIDs...),
+		ActiveID:       cloneStringPtr(t.ActiveLLMProfileID),
 		ChainRevision:  t.LLMChainRevision,
 		FailoverState:  t.LLMFailoverState,
 		FailoverReason: t.LLMFailoverReason,
@@ -182,14 +181,14 @@ func (t *Task) llmStateSnapshot() taskLLMState {
 	}
 }
 
-func (t *Task) setLLMState(profileID, activeID *int64, profileIDs []int64, revision int64, state, reason string) bool {
+func (t *Task) setLLMState(profileID, activeID *string, profileIDs []string, revision int64, state, reason string) bool {
 	t.llmMu.Lock()
 	defer t.llmMu.Unlock()
 	if revision < t.LLMChainRevision {
 		return false
 	}
-	t.LLMProfileID = cloneInt64Ptr(profileID)
-	t.ActiveLLMProfileID = cloneInt64Ptr(activeID)
+	t.LLMProfileID = cloneStringPtr(profileID)
+	t.ActiveLLMProfileID = cloneStringPtr(activeID)
 	t.LLMProfileIDs = append(t.LLMProfileIDs[:0], profileIDs...)
 	t.LLMChainRevision = revision
 	t.LLMFailoverState = state
@@ -355,12 +354,9 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	dsn, source, err := pgdb.DSN()
-	if err != nil {
-		return nil, err
-	}
-	log.Printf("[pg] database configuration source: %s", source)
-	pg, err := pgdb.Open(dsn)
+	pbDataDir := config.PBDataDir()
+	log.Printf("[pb] data dir: %s", pbDataDir)
+	pg, err := pgdb.Open(pbDataDir)
 	if err != nil {
 		return nil, err
 	}
@@ -385,8 +381,8 @@ func NewManager(dir, proxyAddr string) (*Manager, error) {
 		if err != nil {
 			log.Printf("[traffic] disabled: %v", err)
 		} else {
-			err = tr.RecoverHostDeleteStages(func(_ int64, taskID int64) (bool, error) {
-				if taskID <= 0 {
+			err = tr.RecoverHostDeleteStages(func(_ string, taskID string) (bool, error) {
+				if taskID == "" {
 					return false, errors.New("the archived traffic staging journal has no task ID")
 				}
 				task, taskErr := pg.GetTask(taskID)
@@ -856,20 +852,20 @@ func unixNanoOrZero(t *time.Time) int64 {
 
 func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Interceptor) *Task {
 	return &Task{
-		ID: strconv.FormatInt(pt.ID, 10), ExpID: pt.ExplorationID,
+		ID: pt.ID, ExpID: pt.ExplorationID,
 		Name:       pt.Name,
-		CategoryID: cloneInt64Ptr(pt.CategoryID), CategoryName: pt.CategoryName,
+		CategoryID: cloneStringPtr(pt.CategoryID), CategoryName: pt.CategoryName,
 		PinnedAt:    unixOrZero(pt.PinnedAt),
 		Description: pt.Description, Goal: pt.Goal, CreatedAt: pt.CreatedAt.Unix(), Paused: pt.Paused, Queued: pt.Queued,
 		QueuedAt: unixNanoOrZero(pt.QueuedAt), QueueMode: pt.QueueMode,
 		CompletedAt: unixOrZero(pt.CompletedAt), Status: pt.Status, ParentRef: pt.ParentRef,
 		LLMProfileID:  pt.LLMProfileID,
-		LLMProfileIDs: append([]int64(nil), pt.LLMProfileIDs...), ActiveLLMProfileID: pt.ActiveLLMProfileID,
+		LLMProfileIDs: append([]string(nil), pt.LLMProfileIDs...), ActiveLLMProfileID: pt.ActiveLLMProfileID,
 		LLMChainRevision: pt.LLMChainRevision,
 		LLMFailoverState: pt.LLMFailoverState, LLMFailoverReason: pt.LLMFailoverReason,
 		LLMRotate:      pt.LLMRotate,
-		SourceTaskIDs:  append([]int64(nil), pt.SourceTaskIDs...),
-		CompanyIDs:     append([]int64(nil), pt.CompanyIDs...),
+		SourceTaskIDs:  append([]string(nil), pt.SourceTaskIDs...),
+		CompanyIDs:     append([]string(nil), pt.CompanyIDs...),
 		TimeoutSeconds: pt.TimeoutSeconds, PlanHeartbeatSeconds: pt.PlanHeartbeatSeconds,
 		CoverageEnabled: pt.CoverageEnabled,
 		FirstRunAt:      unixOrZero(pt.FirstRunAt), DeadlineAt: unixOrZero(pt.DeadlineAt),
@@ -882,11 +878,10 @@ func taskFromPG(pt *pgdb.Task, store *pgdb.ExplorationStore, ic *intercept.Inter
 func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task, error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	id, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil || id <= 0 {
+	if taskID == "" {
 		return nil, nil
 	}
-	updated, err := m.pg.UpdateTask(id, patch)
+	updated, err := m.pg.UpdateTask(taskID, patch)
 	if err != nil || updated == nil {
 		return nil, err
 	}
@@ -905,10 +900,10 @@ func (m *Manager) UpdateTaskMetadata(taskID string, patch pgdb.TaskPatch) (*Task
 
 // CreateTask creates a task + its exploration and makes it active.
 // timeoutSeconds is the task-level wall-clock budget (0 = unlimited).
-func (m *Manager) CreateTask(description, goal string, llmProfileID *int64, timeoutSeconds, planHeartbeatSeconds int) (*Task, error) {
-	var ids []int64
+func (m *Manager) CreateTask(description, goal string, llmProfileID *string, timeoutSeconds, planHeartbeatSeconds int) (*Task, error) {
+	var ids []string
 	if llmProfileID != nil {
-		ids = []int64{*llmProfileID}
+		ids = []string{*llmProfileID}
 	}
 	return m.CreateTaskWithOptions(description, goal, pgdb.TaskCreateOptions{
 		LLMProfileIDs: ids, TimeoutSeconds: timeoutSeconds, PlanHeartbeatSeconds: planHeartbeatSeconds,
@@ -934,7 +929,7 @@ func (m *Manager) CreateTaskWithOptions(description, goal string, opts pgdb.Task
 
 // RenameTaskCategory persists a category name and refreshes every live task DTO
 // that references it. taskStateMu keeps this ordered with task reassignment.
-func (m *Manager) RenameTaskCategory(id int64, name string) (*pgdb.TaskCategory, error) {
+func (m *Manager) RenameTaskCategory(id string, name string) (*pgdb.TaskCategory, error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	category, err := m.pg.RenameTaskCategory(id, name)
@@ -954,7 +949,7 @@ func (m *Manager) RenameTaskCategory(id int64, name string) (*pgdb.TaskCategory,
 }
 
 // DeleteTaskCategory moves all affected live tasks to the uncategorized bucket.
-func (m *Manager) DeleteTaskCategory(id int64) (bool, error) {
+func (m *Manager) DeleteTaskCategory(id string) (bool, error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
 	deleted, err := m.pg.DeleteTaskCategory(id)
@@ -975,14 +970,13 @@ func (m *Manager) DeleteTaskCategory(id int64) (bool, error) {
 }
 
 // SetTaskCategory updates one live task without interrupting its runtime.
-func (m *Manager) SetTaskCategory(taskID string, categoryID *int64) (*pgdb.TaskCategory, error) {
+func (m *Manager) SetTaskCategory(taskID string, categoryID *string) (*pgdb.TaskCategory, error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	id, err := strconv.ParseInt(taskID, 10, 64)
-	if err != nil || id <= 0 {
+	if taskID == "" {
 		return nil, pgdb.ErrTaskCategoryTaskNotFound
 	}
-	category, err := m.pg.SetTaskCategory(id, categoryID)
+	category, err := m.pg.SetTaskCategory(taskID, categoryID)
 	if err != nil {
 		return nil, err
 	}
@@ -991,7 +985,7 @@ func (m *Manager) SetTaskCategory(taskID string, categoryID *int64) (*pgdb.TaskC
 	m.mu.RUnlock()
 	if task != nil {
 		task.updateLifecycle(func(state *taskLifecycleState) {
-			state.CategoryID = cloneInt64Ptr(categoryID)
+			state.CategoryID = cloneStringPtr(categoryID)
 			state.CategoryName = ""
 			if category != nil {
 				state.CategoryName = category.Name
@@ -1005,18 +999,15 @@ func (m *Manager) SetTaskCategory(taskID string, categoryID *int64) (*pgdb.TaskC
 // database write and the in-memory refresh share taskStateMu, so a concurrent
 // single-task update cannot interleave and leave a live DTO stale. The returned
 // set holds the ids that were actually moved; callers report the rest as gone.
-func (m *Manager) SetTasksCategory(taskIDs []string, categoryID *int64) (map[string]bool, *pgdb.TaskCategory, error) {
+func (m *Manager) SetTasksCategory(taskIDs []string, categoryID *string) (map[string]bool, *pgdb.TaskCategory, error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	numeric := make([]int64, 0, len(taskIDs))
 	for _, taskID := range taskIDs {
-		id, err := strconv.ParseInt(taskID, 10, 64)
-		if err != nil || id <= 0 {
+		if taskID == "" {
 			return nil, nil, pgdb.ErrTaskCategoryTaskNotFound
 		}
-		numeric = append(numeric, id)
 	}
-	updatedIDs, category, err := m.pg.SetTasksCategory(numeric, categoryID)
+	updatedIDs, category, err := m.pg.SetTasksCategory(taskIDs, categoryID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1027,8 +1018,7 @@ func (m *Manager) SetTasksCategory(taskIDs []string, categoryID *int64) (map[str
 	updated := make(map[string]bool, len(updatedIDs))
 	m.mu.RLock()
 	tasks := make([]*Task, 0, len(updatedIDs))
-	for _, id := range updatedIDs {
-		taskID := strconv.FormatInt(id, 10)
+	for _, taskID := range updatedIDs {
 		updated[taskID] = true
 		if task := m.tasks[taskID]; task != nil {
 			tasks = append(tasks, task)
@@ -1037,7 +1027,7 @@ func (m *Manager) SetTasksCategory(taskIDs []string, categoryID *int64) (map[str
 	m.mu.RUnlock()
 	for _, task := range tasks {
 		task.updateLifecycle(func(state *taskLifecycleState) {
-			state.CategoryID = cloneInt64Ptr(categoryID)
+			state.CategoryID = cloneStringPtr(categoryID)
 			state.CategoryName = categoryName
 		})
 	}
@@ -1048,7 +1038,7 @@ func (m *Manager) SetTasksCategory(taskIDs []string, categoryID *int64) (map[str
 // one manager-level critical section. This closes the gap where a task could
 // commit its company scope immediately before registration and miss the
 // post-delete in-memory sweep.
-func (m *Manager) DeleteCompanyWithAssets(id int64, deleteAssets bool) (int64, error) {
+func (m *Manager) DeleteCompanyWithAssets(id string, deleteAssets bool) (int64, error) {
 	m.companyMu.Lock()
 	defer m.companyMu.Unlock()
 	assetsDeleted, err := m.pg.Companies().DeleteCompanyWithAssets(id, deleteAssets)
@@ -1058,7 +1048,7 @@ func (m *Manager) DeleteCompanyWithAssets(id int64, deleteAssets bool) (int64, e
 	m.mu.Lock()
 	for _, task := range m.tasks {
 		task.updateLifecycle(func(state *taskLifecycleState) {
-			companyIDs := make([]int64, 0, len(state.CompanyIDs))
+			companyIDs := make([]string, 0, len(state.CompanyIDs))
 			for _, companyID := range state.CompanyIDs {
 				if companyID != id {
 					companyIDs = append(companyIDs, companyID)
@@ -1074,15 +1064,11 @@ func (m *Manager) DeleteCompanyWithAssets(id int64, deleteAssets bool) (int64, e
 // ReplaceTaskLLMProfiles resets a task's ordered provider chain and mirrors the
 // committed state onto the live task handle. Terminal tasks are editable too —
 // their main agent conversation keeps running on the chain after the task finishes.
-func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []int64, activeProfileID int64, rotate ...*bool) (int64, error) {
-	n, err := strconv.ParseInt(id, 10, 64)
-	if err != nil {
+func (m *Manager) ReplaceTaskLLMProfiles(id string, profileIDs []string, activeProfileID string, rotate ...*bool) (int64, error) {
+	if err := m.pg.ReplaceTaskLLMProfiles(id, profileIDs, activeProfileID, rotate...); err != nil {
 		return 0, err
 	}
-	if err := m.pg.ReplaceTaskLLMProfiles(n, profileIDs, activeProfileID, rotate...); err != nil {
-		return 0, err
-	}
-	pt, err := m.pg.GetTask(n)
+	pt, err := m.pg.GetTask(id)
 	if err != nil || pt == nil {
 		return 0, err
 	}
@@ -1120,7 +1106,7 @@ func (m *Manager) LoadExisting() []*Task {
 	defer m.mu.Unlock()
 	var loaded []*Task
 	for _, pt := range pts {
-		id := strconv.FormatInt(pt.ID, 10)
+		id := pt.ID
 		if _, ok := m.tasks[id]; ok {
 			continue
 		}
@@ -1149,11 +1135,7 @@ func (m *Manager) LoadExisting() []*Task {
 func (m *Manager) SetTaskPaused(id string, paused bool) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	n, err := strconv.ParseInt(id, 10, 64)
-	if err != nil {
-		return err
-	}
-	if err := m.pg.SetPaused(n, paused); err != nil {
+	if err := m.pg.SetPaused(id, paused); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -1177,55 +1159,11 @@ func (m *Manager) SetTaskPaused(id string, paused bool) error {
 func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued bool, mode string, preservePosition bool) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	n, err := strconv.ParseInt(id, 10, 64)
+	admission, err := m.pg.ApplyTaskAdmission(id, expectedStatus, status, queued, mode, preservePosition)
 	if err != nil {
 		return err
 	}
-	if queued {
-		if mode != "bootstrap" && mode != "resume" {
-			return fmt.Errorf("invalid queue mode %q", mode)
-		}
-	} else {
-		mode = ""
-	}
-
-	var queuedAt, completedAt, firstRunAt, deadlineAt sql.NullTime
-	var committedMode string
-	err = m.pg.QueryRow(`UPDATE tasks
-	SET status=$2,
-	    completed_at=CASE
-	        WHEN $2 IN ('done','failed','timeout') THEN COALESCE(completed_at, now())
-	        ELSE NULL
-	    END,
-	    paused=false,
-	    queued=$3,
-	    queued_at=CASE
-	        WHEN NOT $3 THEN NULL
-	        WHEN $5 AND queued THEN COALESCE(queued_at, now())
-	        ELSE now()
-	    END,
-	    queue_mode=CASE
-	        WHEN NOT $3 THEN ''
-	        WHEN ($5 AND queued AND queue_mode='bootstrap') OR $4='bootstrap' THEN 'bootstrap'
-	        ELSE 'resume'
-	    END,
-	    first_run_at=CASE
-	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
-	        ELSE first_run_at
-	    END,
-	    deadline_at=CASE
-	        WHEN $6='timeout' AND $2 NOT IN ('done','failed','timeout') THEN NULL
-	        ELSE deadline_at
-	    END
-	WHERE id=$1 AND deleted_at IS NULL AND status=$6
-	RETURNING queued_at, queue_mode, completed_at, first_run_at, deadline_at`, n, status, queued, mode, preservePosition, expectedStatus).
-		Scan(&queuedAt, &committedMode, &completedAt, &firstRunAt, &deadlineAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("task %s lifecycle changed before admission (expected status %q)", id, expectedStatus)
-	}
-	if err != nil {
-		return err
-	}
+	committedMode := admission.QueueMode
 
 	m.mu.Lock()
 	if t := m.tasks[id]; t != nil {
@@ -1235,20 +1173,20 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 			state.Queued = queued
 			state.QueueMode = committedMode
 			state.QueuedAt = 0
-			if queuedAt.Valid {
-				state.QueuedAt = queuedAt.Time.UnixNano()
+			if admission.QueuedAt != nil {
+				state.QueuedAt = admission.QueuedAt.UnixNano()
 			}
 			state.CompletedAt = 0
-			if completedAt.Valid {
-				state.CompletedAt = completedAt.Time.Unix()
+			if admission.CompletedAt != nil {
+				state.CompletedAt = admission.CompletedAt.Unix()
 			}
 			state.FirstRunAt = 0
-			if firstRunAt.Valid {
-				state.FirstRunAt = firstRunAt.Time.Unix()
+			if admission.FirstRunAt != nil {
+				state.FirstRunAt = admission.FirstRunAt.Unix()
 			}
 			state.DeadlineAt = 0
-			if deadlineAt.Valid {
-				state.DeadlineAt = deadlineAt.Time.Unix()
+			if admission.DeadlineAt != nil {
+				state.DeadlineAt = admission.DeadlineAt.Unix()
 			}
 		})
 	}
@@ -1263,19 +1201,7 @@ func (m *Manager) ApplyTaskAdmission(id, expectedStatus, status string, queued b
 func (m *Manager) ApplyTaskPause(id string) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	n, err := strconv.ParseInt(id, 10, 64)
-	if err != nil {
-		return err
-	}
-	var mode string
-	err = m.pg.QueryRow(`UPDATE tasks
-		SET paused=true, queued=false, queued_at=NULL
-		WHERE id=$1 AND deleted_at IS NULL AND paused=false
-		  AND status NOT IN ('done','failed','timeout')
-		RETURNING COALESCE(queue_mode,'')`, n).Scan(&mode)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("task %s is unavailable for pause", id)
-	}
+	mode, err := m.pg.ApplyTaskPause(id)
 	if err != nil {
 		return err
 	}
@@ -1296,27 +1222,7 @@ func (m *Manager) ApplyTaskPause(id string) error {
 func (m *Manager) EnqueueTask(id, mode string) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	n, err := strconv.ParseInt(id, 10, 64)
-	if err != nil {
-		return err
-	}
-	if mode != "bootstrap" && mode != "resume" {
-		return fmt.Errorf("invalid queue mode %q", mode)
-	}
-	var queuedAt time.Time
-	var committedMode string
-	err = m.pg.QueryRow(`UPDATE tasks
-		SET queued=true,
-		    queued_at=CASE WHEN queued THEN COALESCE(queued_at, now()) ELSE now() END,
-		    queue_mode=CASE
-		        WHEN queue_mode='bootstrap' OR $2='bootstrap' THEN 'bootstrap'
-		        ELSE 'resume'
-		    END
-		WHERE id=$1 AND deleted_at IS NULL
-		RETURNING queued_at, queue_mode`, n, mode).Scan(&queuedAt, &committedMode)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("task %s is unavailable for enqueue", id)
-	}
+	queuedAt, committedMode, err := m.pg.ApplyTaskEnqueue(id, mode)
 	if err != nil {
 		return err
 	}
@@ -1337,11 +1243,7 @@ func (m *Manager) EnqueueTask(id, mode string) error {
 func (m *Manager) DequeueTask(id string, clearMode bool) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	n, err := strconv.ParseInt(id, 10, 64)
-	if err != nil {
-		return err
-	}
-	if err := m.pg.Dequeue(n, clearMode); err != nil {
+	if err := m.pg.Dequeue(id, clearMode); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -1373,17 +1275,13 @@ func (m *Manager) TaskStatus(id string) string {
 func (m *Manager) StampTaskFirstRun(id string) (int64, error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	n, err := strconv.ParseInt(id, 10, 64)
-	if err != nil {
-		return 0, err
-	}
 	m.mu.RLock()
 	timeout := 0
 	if t := m.tasks[id]; t != nil {
 		timeout = t.TimeoutSeconds
 	}
 	m.mu.RUnlock()
-	dl, err := m.pg.StampFirstRun(n, timeout)
+	dl, err := m.pg.StampFirstRun(id, timeout)
 	if err != nil {
 		return 0, err
 	}
@@ -1410,11 +1308,7 @@ func (m *Manager) StampTaskFirstRun(id string) (int64, error) {
 func (m *Manager) SetTaskStatusGuarded(id, status string) (won bool, err error) {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	n, err := strconv.ParseInt(id, 10, 64)
-	if err != nil {
-		return false, err
-	}
-	won, err = m.pg.SetTerminalStatusGuarded(n, status)
+	won, err = m.pg.SetTerminalStatusGuarded(id, status)
 	if err != nil || !won {
 		return won, err
 	}
@@ -1436,11 +1330,7 @@ func (m *Manager) SetTaskStatusGuarded(id, status string) (won bool, err error) 
 func (m *Manager) SetTaskStatus(id, status string) error {
 	m.taskStateMu.Lock()
 	defer m.taskStateMu.Unlock()
-	n, err := strconv.ParseInt(id, 10, 64)
-	if err != nil {
-		return err
-	}
-	if err := m.pg.SetStatus(n, status); err != nil {
+	if err := m.pg.SetStatus(id, status); err != nil {
 		return err
 	}
 	m.mu.Lock()
@@ -1469,16 +1359,15 @@ func (m *Manager) SetTaskStatus(id, status string) error {
 // database failure and purged only after its commit.
 func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResult, error) {
 	result := DeleteTaskResult{Deleted: id}
-	n, err := strconv.ParseInt(id, 10, 64)
-	if err != nil {
-		return result, err
+	if id == "" {
+		return result, errors.New("task id is required")
 	}
-	registered, err := m.pg.GetTask(n)
+	registered, err := m.pg.GetTask(id)
 	if err != nil {
 		return result, err
 	}
 	if registered == nil {
-		m.forgetTask(id, n)
+		m.forgetTask(id)
 		return result, nil
 	}
 
@@ -1508,7 +1397,7 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 	}
 
 	dbResult, err := m.pg.DeleteTaskCascadePrepared(
-		n, opts.DeleteAssets, opts.DeleteFindings, opts.DeleteLLMRecords, prepare,
+		id, opts.DeleteAssets, opts.DeleteFindings, opts.DeleteLLMRecords, prepare,
 	)
 	if err != nil {
 		return result, rollbackTaskDelete(err, trafficStage, fileStage)
@@ -1533,7 +1422,7 @@ func (m *Manager) DeleteTask(id string, opts DeleteTaskOptions) (DeleteTaskResul
 			finalizeErrs = append(finalizeErrs, fmt.Errorf("finalize task file deletion: %w", err))
 		}
 	}
-	m.forgetTask(id, n)
+	m.forgetTask(id)
 	if err := errors.Join(finalizeErrs...); err != nil {
 		return result, &taskDeleteCommittedError{err: err}
 	}
@@ -1567,14 +1456,14 @@ func rollbackTaskDelete(cause error, trafficStage *traffic.HostDeleteStage, file
 	return errors.Join(errs...)
 }
 
-func (m *Manager) forgetTask(id string, numericID int64) {
+func (m *Manager) forgetTask(id string) {
 	m.mu.Lock()
 	delete(m.tasks, id)
 	for _, task := range m.tasks {
 		task.updateLifecycle(func(state *taskLifecycleState) {
-			kept := make([]int64, 0, len(state.SourceTaskIDs))
+			kept := make([]string, 0, len(state.SourceTaskIDs))
 			for _, sourceID := range state.SourceTaskIDs {
-				if sourceID != numericID {
+				if sourceID != id {
 					kept = append(kept, sourceID)
 				}
 			}
@@ -1606,7 +1495,7 @@ type taskFileDeleteStage struct {
 // stageTaskFiles atomically renames the task workspace and owned transcripts to
 // a same-filesystem staging directory. The trailing dash in the transcript
 // prefix is significant: exploration 12 must not match exploration 123.
-func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDeleteStage, error) {
+func stageTaskFiles(dataDir, taskID string, explorationID string) (*taskFileDeleteStage, error) {
 	stage := &taskFileDeleteStage{}
 	var targets []string
 	taskDir := filepath.Join(dataDir, "tasks", taskID)
@@ -1624,7 +1513,7 @@ func stageTaskFiles(dataDir, taskID string, explorationID int64) (*taskFileDelet
 		}
 		entries = nil
 	}
-	prefix := fmt.Sprintf("exp%d-", explorationID)
+	prefix := fmt.Sprintf("exp%s-", explorationID)
 	for _, entry := range entries {
 		name := entry.Name()
 		if !strings.HasPrefix(name, prefix) || (!entry.IsDir() && !strings.HasSuffix(name, ".jsonl")) {
@@ -1701,7 +1590,7 @@ func (s *taskFileDeleteStage) rollback() error {
 }
 
 // deleteTaskFiles retains the standalone helper contract used by focused tests.
-func deleteTaskFiles(dataDir, taskID string, explorationID int64) (bool, error) {
+func deleteTaskFiles(dataDir, taskID string, explorationID string) (bool, error) {
 	stage, err := stageTaskFiles(dataDir, taskID, explorationID)
 	if err != nil {
 		return false, err
@@ -1767,9 +1656,7 @@ func (m *Manager) List() []*Task {
 		if iState.PinnedAt != jState.PinnedAt {
 			return iState.PinnedAt > jState.PinnedAt
 		}
-		ai, _ := strconv.ParseInt(out[i].ID, 10, 64)
-		aj, _ := strconv.ParseInt(out[j].ID, 10, 64)
-		return ai > aj
+		return out[i].ID > out[j].ID
 	})
 	return out
 }
@@ -1787,8 +1674,8 @@ func (t *Task) Notify() {
 // what triggered this wake-up. The planner reads the accumulated triggers next
 // round so it can spell out which intent finished (+ its output). Events pile up
 // (debounce) until the round drains them via drainTriggers.
-func (t *Task) NotifyDone(intentID int64) {
-	if intentID > 0 {
+func (t *Task) NotifyDone(intentID string) {
+	if intentID != "" {
 		t.trigMu.Lock()
 		t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "done", IntentID: intentID})
 		t.trigMu.Unlock()
@@ -1798,7 +1685,7 @@ func (t *Task) NotifyDone(intentID int64) {
 
 // NotifyFinding records that a worker reported a finding on intentID (summary),
 // then wakes the planner — so the round spells out which intent found what.
-func (t *Task) NotifyFinding(intentID int64, summary string) {
+func (t *Task) NotifyFinding(intentID string, summary string) {
 	t.trigMu.Lock()
 	t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "finding", IntentID: intentID, Detail: summary})
 	t.trigMu.Unlock()
@@ -1869,8 +1756,8 @@ func (t *Task) NotifyGoalEdited(oldText, newText string) {
 // summary is the intent's text captured before deletion — needed for hard delete,
 // where the node is gone by the time the planner reads the trigger. Applies to both
 // soft (state='deleted') and hard (physical cascade) delete.
-func (t *Task) NotifyCancelled(intentID int64, summary, reason string) {
-	if intentID > 0 {
+func (t *Task) NotifyCancelled(intentID string, summary, reason string) {
+	if intentID != "" {
 		t.trigMu.Lock()
 		t.pendingTriggers = append(t.pendingTriggers, agent.TriggerEvent{Kind: "cancelled", IntentID: intentID, Summary: summary, Detail: reason})
 		t.trigMu.Unlock()

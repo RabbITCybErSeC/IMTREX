@@ -209,7 +209,7 @@ func (service *systemService) Ready(ctx context.Context) bool {
 	}
 	pingContext, cancel := context.WithTimeout(ctx, readinessPingTimeout)
 	defer cancel()
-	return pg.PingContext(pingContext) == nil
+	return pg.Ping(pingContext) == nil
 }
 
 var defaultUpdateStatusCache = &updateStatusCache{}

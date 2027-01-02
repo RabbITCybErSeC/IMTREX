@@ -1,26 +1,30 @@
 package db
 
 import (
-	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
-// CompleteTaskArchive performs the hot-store compaction only after the external
-// package has been fully written and checksummed. The task/exploration rows remain
-// as minimal ID stubs; all heavyweight task-owned rows move into the package.
-func (d *DB) CompleteTaskArchive(
-	archiveID int64,
-	snapshot *TaskArchiveSnapshot,
-	archivePath, sha256 string,
-	originalSize, compressedSize int64,
-) error {
+var taskArchiveAllowedTables = map[string]bool{
+	"tasks": true, "explorations": true, "exploration_nodes": true, "exploration_edges": true,
+	"exploration_anchors": true, "task_constraints": true, "activity": true, "task_relations": true,
+	"task_asset_links": true, "task_llm_profiles": true, "task_scope": true, "findings": true,
+	"finding_traffic_bindings": true, "traffic_evidence_snapshots": true, "llm_records": true,
+	"llm_usage": true, "skill_usage": true, "tool_usage": true, "intercept_pending": true,
+	"side_question_sessions": true, "side_question_requests": true, "assets": true,
+}
+
+func (store *Store) CompleteTaskArchive(archiveID string, snapshot *TaskArchiveSnapshot, archivePath, sha256 string, originalSize, compressedSize int64) error {
 	if snapshot == nil || snapshot.FormatVersion != TaskArchiveFormatVersion {
 		return ErrTaskArchiveFormatMismatch
 	}
@@ -32,358 +36,575 @@ func (d *DB) CompleteTaskArchive(
 	if err != nil {
 		return err
 	}
-	tx, err := d.Begin()
+	return store.withTransaction("complete task archive", func(txApp core.App) error {
+		archive, err := txApp.FindRecordById("task_archives", archiveID)
+		if err != nil {
+			return err
+		}
+		taskID := archive.GetString("task_id")
+		task, err := txApp.FindRecordById("tasks", taskID)
+		if err != nil {
+			return err
+		}
+		explorationID := task.GetString("exploration_id")
+		if archive.GetString("state") != Archiving || taskID != snapshot.TaskID || explorationID != snapshot.ExplorationID {
+			return fmt.Errorf("%w: archive snapshot identity/state mismatch", ErrTaskArchiveState)
+		}
+		var dependent string
+		err = txApp.NonconcurrentDB().NewQuery(`
+SELECT child.id FROM task_relations relation
+JOIN tasks child ON child.id = relation.task_id AND COALESCE(child.deleted_at, '') = ''
+WHERE relation.source_task_id = {:task}
+LIMIT 1`).Bind(dbx.Params{"task": taskID}).Row(&dependent)
+		if err == nil {
+			return fmt.Errorf("%w: task %s", ErrTaskArchiveDependent, dependent)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		params := dbx.Params{"task": taskID, "exploration": explorationID}
+		for _, statement := range []struct {
+			collection string
+			condition  string
+		}{
+			{"intercept_pending", "COALESCE(task_id, '') = {:task}"},
+			{"llm_records", "COALESCE(task_id, '') = {:task}"},
+			{"llm_usage", "COALESCE(task_id, '') = {:task} OR exploration_id = {:exploration}"},
+			{"skill_usage", "task_id = {:task} OR exploration_id = {:exploration}"},
+			{"tool_usage", "task_id = {:task} OR exploration_id = {:exploration}"},
+			{"side_question_requests", "session_key IN (SELECT session_key FROM side_question_sessions WHERE task_id = {:task})"},
+			{"side_question_sessions", "task_id = {:task}"},
+			{"finding_retests", "finding_id IN (SELECT id FROM findings WHERE task_id = {:task})"},
+			{"finding_traffic_bindings", "finding_id IN (SELECT id FROM findings WHERE task_id = {:task})"},
+			{"findings", "task_id = {:task}"},
+			{"task_relations", "task_id = {:task} OR source_task_id = {:task}"},
+			{"task_asset_links", "task_id = {:task}"},
+			{"task_llm_profiles", "task_id = {:task}"},
+			{"task_scope", "task_id = {:task}"},
+			{"task_constraints", "exploration_id = {:exploration}"},
+			{"activity", "exploration_id = {:exploration}"},
+			{"exploration_edges", "exploration_id = {:exploration}"},
+			{"exploration_anchors", "node_id IN (SELECT id FROM exploration_nodes WHERE exploration_id = {:exploration})"},
+			{"exploration_nodes", "exploration_id = {:exploration}"},
+		} {
+			if err := deleteRecordsWhere(txApp, statement.collection, statement.condition, params); err != nil {
+				return fmt.Errorf("compact %s: %w", statement.collection, err)
+			}
+		}
+		if err := detachAndDeleteArchivedAssets(txApp, taskID, snapshot.ExclusiveAssetIDs); err != nil {
+			return err
+		}
+		exploration, err := txApp.FindRecordById("explorations", explorationID)
+		if err != nil {
+			return err
+		}
+		exploration.Set("description", "")
+		exploration.Set("goal", "")
+		exploration.Set("status", "open")
+		if err := txApp.Save(exploration); err != nil {
+			return err
+		}
+		task.Set("name", "")
+		task.Set("category_id", "")
+		task.Set("description", "")
+		task.Set("goal", "")
+		task.Set("paused", true)
+		task.Set("queued", false)
+		task.Set("queued_at", "")
+		task.Set("queue_mode", "")
+		task.Set("llm_profile_id", "")
+		task.Set("active_llm_profile_id", "")
+		task.Set("llm_chain_revision", task.GetInt("llm_chain_revision")+1)
+		task.Set("company_id", "")
+		task.Set("parent_ref", "")
+		task.Set("timeout_seconds", 0)
+		task.Set("coverage_enabled", true)
+		task.Set("pinned_at", "")
+		task.Set("first_run_at", "")
+		task.Set("deadline_at", "")
+		task.Set("archived_at", pbNow())
+		task.Set("deleted_at", pbNow())
+		if err := txApp.Save(task); err != nil {
+			return err
+		}
+		archive.Set("state", ArchiveReady)
+		archive.Set("phase", "complete")
+		archive.Set("progress", 100)
+		archive.Set("error", "")
+		archive.Set("archive_path", archivePath)
+		archive.Set("sha256", sha256)
+		archive.Set("original_size", originalSize)
+		archive.Set("compressed_size", compressedSize)
+		archive.Set("data_counts", string(countsRaw))
+		archive.Set("aggregate_stats", string(statsRaw))
+		archive.Set("format_version", snapshot.FormatVersion)
+		archive.Set("archived_at", pbNow())
+		archive.Set("warnings", "[]")
+		return txApp.Save(archive)
+	})
+}
+
+func detachAndDeleteArchivedAssets(txApp core.App, taskID string, exclusiveAssetIDs []string) error {
+	exclusive := make(map[string]bool, len(exclusiveAssetIDs))
+	for _, id := range exclusiveAssetIDs {
+		exclusive[id] = true
+	}
+	rows, err := txApp.NonconcurrentDB().NewQuery(`
+SELECT id FROM assets WHERE EXISTS (
+  SELECT 1 FROM json_each(CASE WHEN json_valid(task_ids) THEN task_ids ELSE '[]' END)
+  WHERE json_each.value = {:task}
+)`).Bind(dbx.Params{"task": taskID}).Rows()
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback() //nolint:errcheck
-	if err := coordinateWithSchemaMigration(tx); err != nil {
+	var assetIDs []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		assetIDs = append(assetIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
 		return err
 	}
-	var taskID, expID int64
-	var state string
-	if err := tx.QueryRow(`SELECT archive.task_id,task.exploration_id,archive.state
-FROM task_archives archive JOIN tasks task ON task.id=archive.task_id
-WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state); err != nil {
-		return err
-	}
-	if state != Archiving || taskID != snapshot.TaskID || expID != snapshot.ExplorationID {
-		return fmt.Errorf("%w: archive snapshot identity/state mismatch", ErrTaskArchiveState)
-	}
-	var dependent int64
-	err = tx.QueryRow(`SELECT child.id FROM task_relations relation
-JOIN tasks child ON child.id=relation.task_id AND child.deleted_at IS NULL
-WHERE relation.source_task_id=$1 LIMIT 1`, taskID).Scan(&dependent)
-	if err == nil {
-		return fmt.Errorf("%w: task %d", ErrTaskArchiveDependent, dependent)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	// Prevent task/asset ownership from changing while exclusivity is rechecked.
-	if _, err := tx.Exec(`LOCK TABLE assets, exploration_anchors IN SHARE ROW EXCLUSIVE MODE`); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM intercept_pending WHERE COALESCE(task_id,'')=$1`, strconv.FormatInt(taskID, 10)); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM llm_records WHERE COALESCE(task_id,'')=$1`, strconv.FormatInt(taskID, 10)); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM llm_usage WHERE COALESCE(task_id,'')=$1 OR exploration_id=$2`, strconv.FormatInt(taskID, 10), expID); err != nil {
-		return err
-	}
-	for _, table := range []string{"skill_usage", "tool_usage"} {
-		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE task_id=$1 OR exploration_id=$2`, taskID, expID); err != nil {
+	rows.Close()
+	for _, assetID := range assetIDs {
+		record, err := txApp.FindRecordById("assets", assetID)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		taskIDs := record.GetStringSlice("task_ids")
+		remaining := make([]string, 0, len(taskIDs))
+		for _, candidate := range taskIDs {
+			if candidate != taskID {
+				remaining = append(remaining, candidate)
+			}
+		}
+		if exclusive[assetID] && record.GetString("company_id") == "" && !assetSharedWithOtherTask(txApp, assetID, taskID, taskIDs) {
+			if err := txApp.Delete(record); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(remaining) == len(taskIDs) {
+			continue
+		}
+		record.Set("task_ids", remaining)
+		if err := txApp.Save(record); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`DELETE FROM side_question_sessions WHERE task_id=$1`, taskID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM findings WHERE task_id=$1`, taskID); err != nil {
-		return err
-	}
-	for _, statement := range []struct {
-		query string
-		args  []any
-	}{
-		{`DELETE FROM task_relations WHERE task_id=$1 OR source_task_id=$1`, []any{taskID}},
-		{`DELETE FROM task_asset_links WHERE task_id=$1`, []any{taskID}},
-		{`DELETE FROM task_llm_profiles WHERE task_id=$1`, []any{taskID}},
-		{`DELETE FROM task_scope WHERE task_id=$1`, []any{taskID}},
-		{`DELETE FROM task_constraints WHERE exploration_id=$1`, []any{expID}},
-		{`DELETE FROM activity WHERE exploration_id=$1`, []any{expID}},
-		{`DELETE FROM exploration_nodes WHERE exploration_id=$1`, []any{expID}},
-	} {
-		if _, err := tx.Exec(statement.query, statement.args...); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.Exec(`UPDATE assets SET task_ids=array_remove(task_ids,$1) WHERE $1=ANY(task_ids)`, taskID); err != nil {
-		return err
-	}
-	if len(snapshot.ExclusiveAssetIDs) > 0 {
-		if _, err := tx.Exec(`DELETE FROM assets asset
-WHERE asset.id=ANY($2::bigint[]) AND asset.company_id IS NULL
-AND NOT EXISTS (SELECT 1 FROM tasks task WHERE task.id<>$1 AND task.deleted_at IS NULL AND task.id=ANY(asset.task_ids))
-AND NOT EXISTS (
- SELECT 1 FROM exploration_anchors anchor JOIN exploration_nodes node ON node.id=anchor.node_id
- JOIN tasks task ON task.exploration_id=node.exploration_id
- WHERE anchor.asset_id=asset.id AND task.id<>$1 AND task.deleted_at IS NULL
-)`, taskID, snapshot.ExclusiveAssetIDs); err != nil {
-			return err
-		}
-	}
-	if _, err := tx.Exec(`UPDATE explorations SET description='',goal='',status='open' WHERE id=$1`, expID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE tasks SET
- name='',category_id=NULL,description='',goal='',paused=true,queued=false,queued_at=NULL,queue_mode='',
- llm_profile_id=NULL,active_llm_profile_id=NULL,llm_chain_revision=llm_chain_revision+1,
- company_id=NULL,parent_ref=NULL,timeout_seconds=0,coverage_enabled=true,pinned_at=NULL,
- first_run_at=NULL,deadline_at=NULL,archived_at=now(),deleted_at=now()
-WHERE id=$1`, taskID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`UPDATE task_archives SET
-	 state=$2,phase='ready',progress=100,error='',archive_path=$3,sha256=$4,
-	 original_size=$5,compressed_size=$6,data_counts=$7,aggregate_stats=$8,
-	 format_version=$9,archived_at=now(),warnings='[]'
-WHERE id=$1`, archiveID, ArchiveReady, archivePath, sha256, originalSize, compressedSize,
-		string(countsRaw), string(statsRaw), snapshot.FormatVersion); err != nil {
-		return err
-	}
-	return tx.Commit()
+	return nil
 }
 
-// RestoreTaskArchive restores PostgreSQL rows from a verified manifest. It is
-// idempotent for accounting/traffic retry scenarios and returns non-fatal
-// warnings for global objects that intentionally are not recreated.
-func (d *DB) RestoreTaskArchive(archiveID int64, snapshot *TaskArchiveSnapshot, remainingTimeoutSeconds int64) ([]string, error) {
-	return d.restoreTaskArchive(archiveID, snapshot, remainingTimeoutSeconds, nil)
+func (store *Store) RestoreTaskArchive(archiveID string, snapshot *TaskArchiveSnapshot, remainingTimeoutSeconds int64) ([]string, error) {
+	return store.restoreTaskArchive(archiveID, snapshot, remainingTimeoutSeconds, nil)
 }
 
-// RestoreTaskArchiveWithLLMRecords restores a v2 package whose heavyweight LLM
-// record history is stored as a sequence of JSON objects outside manifest.json.
-func (d *DB) RestoreTaskArchiveWithLLMRecords(
-	archiveID int64,
-	snapshot *TaskArchiveSnapshot,
-	remainingTimeoutSeconds int64,
-	llmRecords io.Reader,
-) ([]string, error) {
+func (store *Store) RestoreTaskArchiveWithLLMRecords(archiveID string, snapshot *TaskArchiveSnapshot, remainingTimeoutSeconds int64, llmRecords io.Reader) ([]string, error) {
 	if llmRecords == nil {
 		return nil, errors.New("nil streamed LLM record reader")
 	}
-	return d.restoreTaskArchive(archiveID, snapshot, remainingTimeoutSeconds, llmRecords)
+	readers := map[string]io.Reader{}
+	if snapshot != nil && snapshot.StreamedTables["llm_records"] != "" {
+		readers["llm_records"] = llmRecords
+	}
+	return store.restoreTaskArchive(archiveID, snapshot, remainingTimeoutSeconds, readers)
 }
 
-func (d *DB) restoreTaskArchive(
-	archiveID int64,
-	snapshot *TaskArchiveSnapshot,
-	remainingTimeoutSeconds int64,
-	llmRecords io.Reader,
-) ([]string, error) {
-	if snapshot == nil || !IsTaskArchiveFormatSupported(snapshot.FormatVersion) {
-		return nil, ErrTaskArchiveFormatMismatch
-	}
-	streamedLLMRecords := snapshot.StreamedTables["llm_records"]
-	if (len(snapshot.StreamedTables) > 0 && snapshot.FormatVersion < 2) ||
-		len(snapshot.StreamedTables) > 1 ||
-		(len(snapshot.StreamedTables) == 1 && streamedLLMRecords != TaskArchiveLLMRecordsPath) {
-		return nil, fmt.Errorf("%w: unsupported streamed table metadata", ErrTaskArchiveFormatMismatch)
-	}
-	if streamedLLMRecords != "" && llmRecords == nil {
-		return nil, fmt.Errorf("%w: streamed LLM records are missing", ErrTaskArchiveFormatMismatch)
-	}
-	tx, err := d.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback() //nolint:errcheck
-	if err := coordinateWithSchemaMigration(tx); err != nil {
-		return nil, err
-	}
-	var taskID, expID int64
-	var state string
-	if err := tx.QueryRow(`SELECT archive.task_id,task.exploration_id,archive.state
-FROM task_archives archive JOIN tasks task ON task.id=archive.task_id
-WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state); err != nil {
-		return nil, err
-	}
-	if state != Restoring || taskID != snapshot.TaskID || expID != snapshot.ExplorationID {
-		return nil, fmt.Errorf("%w: restore snapshot identity/state mismatch", ErrTaskArchiveState)
-	}
-	warnings := []string{}
-	assetMap, assetWarnings, err := restoreArchiveAssets(tx, taskID, snapshot.Tables["assets"])
-	if err != nil {
-		return nil, err
-	}
-	warnings = append(warnings, assetWarnings...)
+func (store *Store) RestoreTaskArchiveWithStreams(archiveID string, snapshot *TaskArchiveSnapshot, remainingTimeoutSeconds int64, readers map[string]io.Reader) ([]string, error) {
+	return store.restoreTaskArchive(archiveID, snapshot, remainingTimeoutSeconds, readers)
+}
 
-	// The task row exists as an archived stub. Restore its global references only
-	// when the current instance still owns them; never recreate categories/profiles.
-	taskRows, err := decodeArchiveRows(snapshot.Tables["tasks"])
-	if err != nil || len(taskRows) != 1 {
-		return nil, fmt.Errorf("restore task row: expected one row: %w", err)
+func (store *Store) RestoreTaskArchiveFromDirectory(archiveID string, snapshot *TaskArchiveSnapshot, remainingTimeoutSeconds int64, extractedDir string) ([]string, error) {
+	if err := validateTaskArchiveSnapshot(snapshot, nil, true); err != nil {
+		return nil, err
 	}
-	taskRow := taskRows[0]
-	categoryID, _ := jsonInt64(taskRow["category_id"])
-	if categoryID > 0 && !rowExists(tx, "task_categories", categoryID) {
-		taskRow["category_id"] = nil
-		warnings = append(warnings, fmt.Sprintf("task category %d was deleted, so it was restored as uncategorized", categoryID))
-	}
-	companyID, _ := jsonInt64(taskRow["company_id"])
-	if companyID > 0 && !rowExists(tx, "companies", companyID) {
-		taskRow["company_id"] = nil
-		warnings = append(warnings, fmt.Sprintf("task company %d was deleted, so the company link was skipped", companyID))
-	}
-	for _, key := range []string{"llm_profile_id", "active_llm_profile_id"} {
-		profileID, _ := jsonInt64(taskRow[key])
-		if profileID > 0 && !rowExists(tx, "llm_profiles", profileID) {
-			taskRow[key] = nil
-			warnings = append(warnings, fmt.Sprintf("LLM configuration %d was deleted, so it was removed from the task configuration", profileID))
+	readers := make(map[string]io.Reader, len(snapshot.StreamedTables))
+	var files []*os.File
+	defer func() {
+		for _, file := range files {
+			_ = file.Close()
 		}
-	}
-	if err := restoreExplorationStub(tx, snapshot.Tables["explorations"], expID); err != nil {
-		return nil, err
-	}
-	if err := restoreTaskStub(tx, taskRow, taskID, remainingTimeoutSeconds); err != nil {
-		return nil, err
-	}
-
-	remappedTables, err := remapArchiveAssetReferences(snapshot.Tables, assetMap)
-	if err != nil {
-		return nil, err
-	}
-	remappedTables["findings"], err = normalizeArchivedFindingVersions(remappedTables["findings"])
-	if err != nil {
-		return nil, err
-	}
-	// Insert graph rows in foreign-key order. The archived stub has no graph rows,
-	// so an ID conflict signals external corruption and must stop the restore.
-	for _, table := range []string{"exploration_nodes", "exploration_edges", "exploration_anchors", "task_constraints", "activity"} {
-		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
-			return nil, fmt.Errorf("restore %s: %w", table, err)
+	}()
+	for table, relative := range snapshot.StreamedTables {
+		path := filepath.Join(extractedDir, filepath.FromSlash(relative))
+		resolved, err := filepath.Rel(extractedDir, path)
+		if err != nil || resolved == ".." || strings.HasPrefix(resolved, ".."+string(filepath.Separator)) {
+			return nil, fmt.Errorf("%w: unsafe streamed archive path %q", ErrTaskArchiveFormatMismatch, relative)
 		}
-	}
-	if warning, err := restoreTaskRelations(tx, taskID, remappedTables["task_relations"]); err != nil {
-		return nil, err
-	} else {
-		warnings = append(warnings, warning...)
-	}
-	for _, table := range []string{"side_question_sessions", "side_question_requests"} {
-		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
-			return nil, fmt.Errorf("restore %s: %w", table, err)
-		}
-	}
-	if warning, err := restoreTaskScopes(tx, remappedTables["task_scope"]); err != nil {
-		return nil, err
-	} else {
-		warnings = append(warnings, warning...)
-	}
-	if warning, err := restoreTaskLLMProfiles(tx, remappedTables["task_llm_profiles"]); err != nil {
-		return nil, err
-	} else {
-		warnings = append(warnings, warning...)
-	}
-	for _, table := range []string{"task_asset_links", "findings"} {
-		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
-			return nil, fmt.Errorf("restore %s: %w", table, err)
-		}
-	}
-	if err := restoreFindingTrafficTx(tx, snapshot); err != nil {
-		return nil, fmt.Errorf("restore finding traffic: %w", err)
-	}
-	if streamedLLMRecords != "" {
-		count, err := insertArchiveJSONSequenceRows(tx, "llm_records", llmRecords)
+		file, err := os.Open(path)
 		if err != nil {
-			return nil, fmt.Errorf("restore llm_records: %w", err)
+			return nil, fmt.Errorf("%w: open streamed %s: %v", ErrTaskArchiveFormatMismatch, table, err)
 		}
-		if expected := snapshot.DataCounts["llm_records"]; count != expected {
-			return nil, fmt.Errorf("restore llm_records: row count %d does not match manifest %d", count, expected)
-		}
-	} else if err := insertArchiveRows(tx, "llm_records", remappedTables["llm_records"]); err != nil {
-		return nil, fmt.Errorf("restore llm_records: %w", err)
+		files = append(files, file)
+		readers[table] = file
 	}
-	for _, table := range []string{"llm_usage", "skill_usage", "tool_usage"} {
-		if err := insertArchiveRows(tx, table, remappedTables[table]); err != nil {
-			return nil, fmt.Errorf("restore %s: %w", table, err)
-		}
-	}
-	if err := restoreInterceptRows(tx, remappedTables["intercept_pending"]); err != nil {
-		return nil, err
-	}
-	warningsRaw, _ := json.Marshal(warnings)
-	if _, err := tx.Exec(`UPDATE task_archives SET warnings=$2,phase='database_restored',progress=85,error='' WHERE id=$1`, archiveID, string(warningsRaw)); err != nil {
-		return nil, err
-	}
-	return warnings, tx.Commit()
+	return store.restoreTaskArchive(archiveID, snapshot, remainingTimeoutSeconds, readers)
 }
 
-func restoreExplorationStub(tx *sql.Tx, raw json.RawMessage, expID int64) error {
-	_, err := tx.Exec(`UPDATE explorations current SET
- description=archived.description,goal=archived.goal,status=archived.status,
- created_at=archived.created_at,updated_at=archived.updated_at
-FROM json_populate_record(NULL::explorations,$2::json) archived
-WHERE current.id=$1 AND archived.id=$1`, expID, string(firstArchiveRow(raw)))
-	return err
+func validateTaskArchiveSnapshot(snapshot *TaskArchiveSnapshot, readers map[string]io.Reader, allowDirectory bool) error {
+	if snapshot == nil || snapshot.FormatVersion != TaskArchiveFormatVersion {
+		return ErrTaskArchiveFormatMismatch
+	}
+	for table := range snapshot.StreamedTables {
+		if !taskArchiveAllowedTables[table] {
+			return fmt.Errorf("%w: unknown streamed table %q", ErrTaskArchiveFormatMismatch, table)
+		}
+		if snapshot.StreamedTables[table] != taskArchiveJSONLPath(table) {
+			return fmt.Errorf("%w: unsupported streamed table metadata for %s", ErrTaskArchiveFormatMismatch, table)
+		}
+		if !allowDirectory && (readers == nil || readers[table] == nil) {
+			return fmt.Errorf("%w: streamed %s data is missing", ErrTaskArchiveFormatMismatch, table)
+		}
+	}
+	for table := range snapshot.Tables {
+		if !taskArchiveAllowedTables[table] {
+			return fmt.Errorf("%w: unknown archive table %q", ErrTaskArchiveFormatMismatch, table)
+		}
+	}
+	return nil
 }
 
-func restoreTaskStub(tx *sql.Tx, row map[string]any, taskID, remaining int64) error {
-	raw, err := json.Marshal(row)
+func (store *Store) restoreTaskArchive(archiveID string, snapshot *TaskArchiveSnapshot, remainingTimeoutSeconds int64, readers map[string]io.Reader) ([]string, error) {
+	if err := validateTaskArchiveSnapshot(snapshot, readers, false); err != nil {
+		return nil, err
+	}
+	var warnings []string
+	err := store.withTransaction("restore task archive", func(txApp core.App) error {
+		warnings = []string{}
+		archive, err := txApp.FindRecordById("task_archives", archiveID)
+		if err != nil {
+			return err
+		}
+		taskID := archive.GetString("task_id")
+		task, err := txApp.FindRecordById("tasks", taskID)
+		if err != nil {
+			return err
+		}
+		explorationID := task.GetString("exploration_id")
+		if archive.GetString("state") != Restoring || taskID != snapshot.TaskID || explorationID != snapshot.ExplorationID {
+			return fmt.Errorf("%w: restore snapshot identity/state mismatch", ErrTaskArchiveState)
+		}
+		tables := make(map[string][]map[string]any, len(taskArchiveTables))
+		for _, table := range taskArchiveTables {
+			if table == "llm_records" {
+				continue
+			}
+			rows, err := readTaskArchiveTable(snapshot, table, readers)
+			if err != nil {
+				return err
+			}
+			tables[table] = rows
+		}
+		assetMap, assetWarnings, err := restoreArchiveAssets(txApp, taskID, tables["assets"])
+		if err != nil {
+			return err
+		}
+		warnings = append(warnings, assetWarnings...)
+		taskRows := tables["tasks"]
+		if len(taskRows) != 1 {
+			return fmt.Errorf("restore task row: expected one row")
+		}
+		if err := restoreExplorationStub(txApp, explorationID, tables["explorations"]); err != nil {
+			return err
+		}
+		if err := restoreTaskStub(txApp, taskID, taskRows[0], remainingTimeoutSeconds, &warnings); err != nil {
+			return err
+		}
+		if err := remapArchiveAssetReferences(tables, assetMap); err != nil {
+			return err
+		}
+		normalizeArchivedFindingVersions(tables["findings"])
+		for _, table := range []string{"exploration_nodes", "exploration_edges", "exploration_anchors", "task_constraints", "activity"} {
+			if err := insertArchiveRows(txApp, table, tables[table]); err != nil {
+				return fmt.Errorf("restore %s: %w", table, err)
+			}
+		}
+		relationWarnings, err := restoreTaskRelations(txApp, taskID, tables["task_relations"])
+		if err != nil {
+			return err
+		}
+		warnings = append(warnings, relationWarnings...)
+		for _, table := range []string{"side_question_sessions", "side_question_requests"} {
+			if err := insertArchiveRows(txApp, table, tables[table]); err != nil {
+				return fmt.Errorf("restore %s: %w", table, err)
+			}
+		}
+		scopeWarnings, err := restoreTaskScopes(txApp, taskID, tables["task_scope"])
+		if err != nil {
+			return err
+		}
+		warnings = append(warnings, scopeWarnings...)
+		profileWarnings, err := restoreTaskLLMProfiles(txApp, taskID, tables["task_llm_profiles"])
+		if err != nil {
+			return err
+		}
+		warnings = append(warnings, profileWarnings...)
+		for _, table := range []string{"task_asset_links", "findings"} {
+			if err := insertArchiveRows(txApp, table, tables[table]); err != nil {
+				return fmt.Errorf("restore %s: %w", table, err)
+			}
+		}
+		if err := restoreFindingTrafficTx(txApp, snapshot, tables["traffic_evidence_snapshots"], tables["finding_traffic_bindings"]); err != nil {
+			return fmt.Errorf("restore finding traffic: %w", err)
+		}
+		if err := restoreLLMRecords(txApp, snapshot, readers); err != nil {
+			return fmt.Errorf("restore llm_records: %w", err)
+		}
+		for _, table := range []string{"llm_usage", "skill_usage", "tool_usage"} {
+			if err := insertArchiveRows(txApp, table, tables[table]); err != nil {
+				return fmt.Errorf("restore %s: %w", table, err)
+			}
+		}
+		if err := restoreInterceptRows(txApp, tables["intercept_pending"]); err != nil {
+			return err
+		}
+		warningsRaw, _ := json.Marshal(warnings)
+		archive.Set("warnings", string(warningsRaw))
+		archive.Set("phase", "database_restored")
+		archive.Set("progress", 85)
+		archive.Set("error", "")
+		return txApp.Save(archive)
+	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	_, err = tx.Exec(`UPDATE tasks current SET
- name=archived.name,category_id=archived.category_id,description=archived.description,goal=archived.goal,
- status=archived.status,paused=archived.paused,queued=false,queued_at=NULL,queue_mode='',
- llm_profile_id=archived.llm_profile_id,active_llm_profile_id=archived.active_llm_profile_id,
- llm_chain_revision=archived.llm_chain_revision,company_id=archived.company_id,parent_ref=archived.parent_ref,
- timeout_seconds=archived.timeout_seconds,plan_heartbeat_seconds=archived.plan_heartbeat_seconds,
- coverage_enabled=archived.coverage_enabled,pinned_at=archived.pinned_at,first_run_at=archived.first_run_at,
- deadline_at=CASE WHEN archived.paused AND $3>0 THEN now()+make_interval(secs=>$3::double precision)
-                  ELSE archived.deadline_at END,
- deleted_at=NULL,archived_at=NULL,completed_at=archived.completed_at,
- created_at=archived.created_at,updated_at=archived.updated_at
-FROM json_populate_record(NULL::tasks,$2::json) archived
-WHERE current.id=$1 AND archived.id=$1`, taskID, string(raw), remaining)
-	return err
+	return warnings, nil
 }
 
-func firstArchiveRow(raw json.RawMessage) json.RawMessage {
-	var rows []json.RawMessage
-	if json.Unmarshal(raw, &rows) != nil || len(rows) == 0 {
-		return json.RawMessage("{}")
+func restoreLLMRecords(txApp core.App, snapshot *TaskArchiveSnapshot, readers map[string]io.Reader) error {
+	var count int64
+	if snapshot.StreamedTables["llm_records"] != "" {
+		decoder := json.NewDecoder(readers["llm_records"])
+		for {
+			var row map[string]any
+			if err := decoder.Decode(&row); errors.Is(err, io.EOF) {
+				break
+			} else if err != nil {
+				return err
+			}
+			if row == nil {
+				return errors.New("streamed archive row must be a JSON object")
+			}
+			if err := insertArchiveRecord(txApp, "llm_records", row, true, false); err != nil {
+				return err
+			}
+			count++
+		}
+	} else {
+		rows, err := readTaskArchiveTable(snapshot, "llm_records", readers)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if err := insertArchiveRecord(txApp, "llm_records", row, true, false); err != nil {
+				return err
+			}
+			count++
+		}
 	}
-	return rows[0]
+	if expected, ok := snapshot.DataCounts["llm_records"]; ok && count != expected {
+		return fmt.Errorf("row count %d does not match manifest %d", count, expected)
+	}
+	return nil
 }
 
-func decodeArchiveRows(raw json.RawMessage) ([]map[string]any, error) {
-	if len(raw) == 0 {
+func readTaskArchiveTable(snapshot *TaskArchiveSnapshot, table string, readers map[string]io.Reader) ([]map[string]any, error) {
+	if relative, ok := snapshot.StreamedTables[table]; ok && relative != "" {
+		reader := readers[table]
+		if reader == nil {
+			return nil, fmt.Errorf("%w: streamed %s data is missing", ErrTaskArchiveFormatMismatch, table)
+		}
+		rows, err := decodeJSONLArchiveRows(reader)
+		if err != nil {
+			return nil, err
+		}
+		if expected, ok := snapshot.DataCounts[table]; ok && int64(len(rows)) != expected {
+			return nil, fmt.Errorf("restore %s: row count %d does not match manifest %d", table, len(rows), expected)
+		}
+		return rows, nil
+	}
+	raw := snapshot.Tables[table]
+	if len(raw) == 0 || string(raw) == "null" || string(raw) == "[]" {
 		return nil, nil
 	}
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.UseNumber()
 	var rows []map[string]any
-	if err := decoder.Decode(&rows); err != nil {
-		return nil, err
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, fmt.Errorf("decode archived %s: %w", table, err)
 	}
 	return rows, nil
 }
 
-func rowExists(tx *sql.Tx, table string, id int64) bool {
-	if table != "task_categories" && table != "llm_profiles" && table != "companies" && table != "tasks" && table != "assets" {
-		return false
+func decodeJSONLArchiveRows(reader io.Reader) ([]map[string]any, error) {
+	decoder := json.NewDecoder(reader)
+	var rows []map[string]any
+	for {
+		var row map[string]any
+		if err := decoder.Decode(&row); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return nil, err
+		}
+		if row == nil {
+			return nil, errors.New("streamed archive row must be a JSON object")
+		}
+		rows = append(rows, row)
 	}
-	var exists bool
-	_ = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM `+table+` WHERE id=$1)`, id).Scan(&exists)
-	return exists
+	return rows, nil
 }
 
-func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
-	// json_populate_recordset inserts NULL for absent columns, bypassing SQL
-	// defaults. Preserve compatibility with v3 archives predating side memory.
-	if (table == "side_question_sessions" || table == "side_question_requests") && len(raw) > 0 {
-		var rows []map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &rows); err != nil {
-			return err
-		}
-		field := "memory"
-		if table == "side_question_requests" {
-			field = "context_info"
-		}
-		for _, row := range rows {
-			if len(row[field]) == 0 || string(row[field]) == "null" {
-				row[field] = json.RawMessage(`{}`)
+func archiveRowString(row map[string]any, key string) string {
+	value, exists := row[key]
+	if !exists || value == nil {
+		return ""
+	}
+	if text, ok := value.(string); ok {
+		return text
+	}
+	return fmt.Sprint(value)
+}
+
+func archiveRowInt64(row map[string]any, key string) int64 {
+	value, exists := row[key]
+	if !exists || value == nil {
+		return 0
+	}
+	switch typed := value.(type) {
+	case float64:
+		return int64(typed)
+	case int64:
+		return typed
+	case int:
+		return int64(typed)
+	case json.Number:
+		parsed, _ := typed.Int64()
+		return parsed
+	case string:
+		var parsed int64
+		_, _ = fmt.Sscan(typed, &parsed)
+		return parsed
+	default:
+		return 0
+	}
+}
+
+func archiveRowStrings(row map[string]any, key string) []string {
+	value, exists := row[key]
+	if !exists || value == nil {
+		return nil
+	}
+	switch typed := value.(type) {
+	case []string:
+		return typed
+	case []any:
+		out := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text, ok := item.(string); ok && text != "" {
+				out = append(out, text)
 			}
 		}
-		var err error
-		raw, err = json.Marshal(rows)
-		if err != nil {
-			return err
+		return out
+	case string:
+		return decodeStringArray(typed)
+	default:
+		return nil
+	}
+}
+
+func archiveRecordID(id string) bool {
+	if len(id) != core.DefaultIdLength {
+		return false
+	}
+	for _, character := range id {
+		if (character < 'a' || character > 'z') && (character < '0' || character > '9') {
+			return false
 		}
 	}
+	return true
+}
+
+func archiveRecordExists(app core.App, collectionName, id string) bool {
+	if id == "" {
+		return false
+	}
+	record, err := app.FindRecordById(collectionName, id)
+	return err == nil && record != nil
+}
+
+func insertArchiveRecord(txApp core.App, collectionName string, row map[string]any, preserveID, skipExisting bool) error {
+	id := archiveRowString(row, "id")
+	if preserveID {
+		if !archiveRecordID(id) {
+			return fmt.Errorf("archived %s record has invalid id %q", collectionName, id)
+		}
+		if archiveRecordExists(txApp, collectionName, id) {
+			if skipExisting {
+				return nil
+			}
+			return fmt.Errorf("restore %s: record %s already exists", collectionName, id)
+		}
+	}
+	collection, err := txApp.FindCachedCollectionByNameOrId(collectionName)
+	if err != nil {
+		return err
+	}
+	record := core.NewRecord(collection)
+	if preserveID {
+		record.Id = id
+	}
+	if err := applyArchiveRecordFields(record, row); err != nil {
+		return fmt.Errorf("restore %s: %w", collectionName, err)
+	}
+	if err := txApp.SaveNoValidate(record); err != nil {
+		if skipExisting && isArchiveUniqueConflict(err) {
+			return nil
+		}
+		return fmt.Errorf("restore %s: %w", collectionName, err)
+	}
+	if !preserveID {
+		row["id"] = record.Id
+	}
+	return nil
+}
+
+func isArchiveUniqueConflict(err error) bool {
+	if err == nil {
+		return false
+	}
+	message := strings.ToUpper(err.Error())
+	return strings.Contains(message, "UNIQUE CONSTRAINT FAILED")
+}
+
+func applyArchiveRecordFields(record *core.Record, row map[string]any) error {
+	collection := record.Collection()
+	for key, value := range row {
+		if key == "id" {
+			continue
+		}
+		field := collection.Fields.GetByName(key)
+		if field != nil {
+			if _, isAutodate := field.(*core.AutodateField); isAutodate {
+				prepared, err := field.PrepareValue(record, value)
+				if err != nil {
+					return err
+				}
+				record.SetRaw(key, prepared)
+				continue
+			}
+		}
+		record.Set(key, value)
+	}
+	return nil
+}
+
+func insertArchiveRows(txApp core.App, table string, rows []map[string]any) error {
 	allowed := map[string]bool{
 		"exploration_nodes": true, "exploration_edges": true, "exploration_anchors": true,
 		"task_constraints": true, "activity": true, "task_asset_links": true, "findings": true,
@@ -393,105 +614,169 @@ func insertArchiveRows(tx *sql.Tx, table string, raw json.RawMessage) error {
 	if !allowed[table] {
 		return fmt.Errorf("archive restore table %q is not allowed", table)
 	}
-	if rawRowCount(raw) == 0 {
-		return nil
+	for _, row := range rows {
+		if len(row) == 0 {
+			continue
+		}
+		if err := insertArchiveRecord(txApp, table, row, true, false); err != nil {
+			return err
+		}
 	}
-	_, err := tx.Exec(`INSERT INTO `+table+` SELECT * FROM json_populate_recordset(NULL::`+table+`,$1::json)`, string(raw))
-	return err
+	return nil
 }
 
-func insertArchiveJSONSequenceRows(tx *sql.Tx, table string, reader io.Reader) (int64, error) {
-	if table != "llm_records" {
-		return 0, fmt.Errorf("archive streamed restore table %q is not allowed", table)
+func restoreExplorationStub(txApp core.App, explorationID string, rows []map[string]any) error {
+	if len(rows) != 1 {
+		return fmt.Errorf("restore exploration row: expected one row")
 	}
-	statement, err := tx.Prepare(`INSERT INTO llm_records SELECT * FROM json_populate_record(NULL::llm_records,$1::json)`)
+	row := rows[0]
+	record, err := txApp.FindRecordById("explorations", explorationID)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	defer statement.Close()
-	decoder := json.NewDecoder(reader)
-	var count int64
-	for {
-		var raw json.RawMessage
-		if err := decoder.Decode(&raw); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return 0, err
+	for _, field := range []string{"description", "goal", "status", "round_no", "created", "updated"} {
+		if value, ok := row[field]; ok {
+			if err := applyArchiveRecordFields(record, map[string]any{field: value}); err != nil {
+				return err
+			}
 		}
-		trimmed := bytes.TrimSpace(raw)
-		if len(trimmed) == 0 || trimmed[0] != '{' {
-			return 0, errors.New("streamed archive row must be a JSON object")
-		}
-		if _, err := statement.Exec(string(trimmed)); err != nil {
-			return 0, err
-		}
-		count++
 	}
-	return count, nil
+	return txApp.Save(record)
 }
 
-func restoreArchiveAssets(tx *sql.Tx, taskID int64, raw json.RawMessage) (map[int64]int64, []string, error) {
-	rows, err := decodeArchiveRows(raw)
-	if err != nil {
-		return nil, nil, err
+func restoreTaskStub(txApp core.App, taskID string, row map[string]any, remaining int64, warnings *[]string) error {
+	categoryID := archiveRowString(row, "category_id")
+	if categoryID != "" && !archiveRecordExists(txApp, "task_categories", categoryID) {
+		row["category_id"] = ""
+		*warnings = append(*warnings, fmt.Sprintf("task category %s was deleted, so it was restored as uncategorized", categoryID))
 	}
-	mapping := make(map[int64]int64, len(rows))
+	companyID := archiveRowString(row, "company_id")
+	if companyID != "" && !archiveRecordExists(txApp, "companies", companyID) {
+		row["company_id"] = ""
+		*warnings = append(*warnings, fmt.Sprintf("task company %s was deleted, so the company link was skipped", companyID))
+	}
+	for _, key := range []string{"llm_profile_id", "active_llm_profile_id"} {
+		profileID := archiveRowString(row, key)
+		if profileID != "" && !archiveRecordExists(txApp, "llm_profiles", profileID) {
+			row[key] = ""
+			*warnings = append(*warnings, fmt.Sprintf("LLM configuration %s was deleted, so it was removed from the task configuration", profileID))
+		}
+	}
+	record, err := txApp.FindRecordById("tasks", taskID)
+	if err != nil {
+		return err
+	}
+	if err := applyArchiveRecordFields(record, row); err != nil {
+		return err
+	}
+	record.Set("queued", false)
+	record.Set("queued_at", "")
+	record.Set("queue_mode", "")
+	record.Set("deleted_at", "")
+	record.Set("archived_at", "")
+	if record.GetBool("paused") && remaining > 0 {
+		record.Set("deadline_at", formatPBTime(time.Now().UTC().Add(time.Duration(remaining)*time.Second)))
+	}
+	return txApp.Save(record)
+}
+
+func restoreArchiveAssets(txApp core.App, taskID string, rows []map[string]any) (map[string]string, []string, error) {
+	mapping := make(map[string]string, len(rows))
 	warnings := []string{}
 	for _, row := range rows {
-		oldID, ok := jsonInt64(row["id"])
-		if !ok || oldID <= 0 {
+		oldID := archiveRowString(row, "id")
+		if !archiveRecordID(oldID) {
 			return nil, nil, errors.New("archived asset has invalid id")
 		}
-		if companyID, ok := jsonInt64(row["company_id"]); ok && companyID > 0 && !rowExists(tx, "companies", companyID) {
-			row["company_id"] = nil
+		companyID := archiveRowString(row, "company_id")
+		if companyID != "" && !archiveRecordExists(txApp, "companies", companyID) {
+			row["company_id"] = ""
 			row["company_source"] = "explicit"
-			warnings = append(warnings, fmt.Sprintf("company %d of asset %d was deleted, so it was restored as unattributed", companyID, oldID))
+			warnings = append(warnings, fmt.Sprintf("company %s of asset %s was deleted, so it was restored as unattributed", companyID, oldID))
 		}
-		if existing, found, err := findArchiveAssetNaturalID(tx, row); err != nil {
+		if existing, found, err := findArchiveAssetNaturalID(txApp, row); err != nil {
 			return nil, nil, err
 		} else if found {
 			mapping[oldID] = existing
-			if _, err := tx.Exec(`UPDATE assets SET task_ids=CASE WHEN $1=ANY(task_ids) THEN task_ids ELSE array_append(task_ids,$1) END WHERE id=$2`, taskID, existing); err != nil {
+			if err := attachTaskToAsset(txApp, existing, taskID); err != nil {
 				return nil, nil, err
 			}
 			continue
 		}
 		candidate := oldID
-		if rowExists(tx, "assets", oldID) {
-			if err := tx.QueryRow(`SELECT nextval(pg_get_serial_sequence('assets','id'))`).Scan(&candidate); err != nil {
-				return nil, nil, err
-			}
-			row["id"] = candidate
-			warnings = append(warnings, fmt.Sprintf("asset ID %d is already taken, restored as %d", oldID, candidate))
+		preserveID := true
+		if archiveRecordExists(txApp, "assets", oldID) {
+			candidate = ""
+			preserveID = false
 		}
-		row["task_ids"] = mergeJSONTaskID(row["task_ids"], taskID)
-		assetRaw, _ := json.Marshal(row)
-		res, err := tx.Exec(`INSERT INTO assets SELECT * FROM json_populate_record(NULL::assets,$1::json) ON CONFLICT DO NOTHING`, string(assetRaw))
+		row["task_ids"] = mergeArchiveTaskID(row["task_ids"], taskID)
+		collection, err := txApp.FindCachedCollectionByNameOrId("assets")
 		if err != nil {
 			return nil, nil, err
 		}
-		inserted, _ := res.RowsAffected()
-		if inserted == 0 {
-			existing, found, findErr := findArchiveAssetNaturalID(tx, row)
-			if findErr != nil || !found {
-				return nil, nil, errors.Join(findErr, fmt.Errorf("could not restore asset %d", oldID))
-			}
-			candidate = existing
-			if _, err := tx.Exec(`UPDATE assets SET task_ids=CASE WHEN $1=ANY(task_ids) THEN task_ids ELSE array_append(task_ids,$1) END WHERE id=$2`, taskID, existing); err != nil {
-				return nil, nil, err
-			}
+		record := core.NewRecord(collection)
+		if preserveID {
+			record.Id = candidate
 		}
-		mapping[oldID] = candidate
+		if err := applyArchiveRecordFields(record, row); err != nil {
+			return nil, nil, err
+		}
+		if err := txApp.SaveNoValidate(record); err != nil {
+			existing, found, findErr := findArchiveAssetNaturalID(txApp, row)
+			if findErr == nil && found {
+				mapping[oldID] = existing
+				if attachErr := attachTaskToAsset(txApp, existing, taskID); attachErr != nil {
+					return nil, nil, attachErr
+				}
+				continue
+			}
+			return nil, nil, errors.Join(err, findErr)
+		}
+		if !preserveID {
+			warnings = append(warnings, fmt.Sprintf("asset ID %s is already taken, restored as %s", oldID, record.Id))
+		}
+		mapping[oldID] = record.Id
 	}
 	return mapping, warnings, nil
 }
 
-func mergeJSONTaskID(value any, taskID int64) []int64 {
-	out := []int64{}
-	seen := map[int64]bool{}
-	if values, ok := value.([]any); ok {
-		for _, item := range values {
-			if id, ok := jsonInt64(item); ok && id > 0 && !seen[id] {
+func attachTaskToAsset(txApp core.App, assetID, taskID string) error {
+	record, err := txApp.FindRecordById("assets", assetID)
+	if err != nil {
+		return err
+	}
+	taskIDs := record.GetStringSlice("task_ids")
+	for _, candidate := range taskIDs {
+		if candidate == taskID {
+			return nil
+		}
+	}
+	taskIDs = append(taskIDs, taskID)
+	record.Set("task_ids", taskIDs)
+	return txApp.SaveNoValidate(record)
+}
+
+func mergeArchiveTaskID(value any, taskID string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	switch typed := value.(type) {
+	case []string:
+		for _, id := range typed {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	case []any:
+		for _, item := range typed {
+			if id, ok := item.(string); ok && id != "" && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	case string:
+		for _, id := range decodeStringArray(typed) {
+			if id != "" && !seen[id] {
 				seen[id] = true
 				out = append(out, id)
 			}
@@ -503,162 +788,175 @@ func mergeJSONTaskID(value any, taskID int64) []int64 {
 	return out
 }
 
-func findArchiveAssetNaturalID(tx *sql.Tx, row map[string]any) (int64, bool, error) {
-	typeName, _ := row["type"].(string)
-	stringValue := func(key string) string {
-		value, _ := row[key].(string)
-		return value
-	}
+func findArchiveAssetNaturalID(txApp core.App, row map[string]any) (string, bool, error) {
+	typeName := archiveRowString(row, "type")
 	var query string
-	var args []any
+	var params dbx.Params
 	switch typeName {
 	case "root_domain":
-		query, args = `SELECT id FROM assets WHERE type='root_domain' AND domain=$1`, []any{stringValue("domain")}
+		query = `SELECT id FROM assets WHERE type = 'root_domain' AND domain = {:domain}`
+		params = dbx.Params{"domain": archiveRowString(row, "domain")}
 	case "ip":
-		query, args = `SELECT id FROM assets WHERE type='ip' AND ip=$1`, []any{stringValue("ip")}
+		query = `SELECT id FROM assets WHERE type = 'ip' AND ip = {:ip}`
+		params = dbx.Params{"ip": archiveRowString(row, "ip")}
 	case "subdomain":
-		query, args = `SELECT id FROM assets WHERE type='subdomain' AND domain=$1 AND COALESCE(record_type,'')=$2`, []any{stringValue("domain"), stringValue("record_type")}
+		query = `SELECT id FROM assets WHERE type = 'subdomain' AND domain = {:domain} AND COALESCE(record_type, '') = {:record_type}`
+		params = dbx.Params{"domain": archiveRowString(row, "domain"), "record_type": archiveRowString(row, "record_type")}
 	case "app":
-		if bundle := stringValue("bundle_id"); bundle != "" {
-			query, args = `SELECT id FROM assets WHERE type='app' AND bundle_id=$1`, []any{bundle}
+		if bundle := archiveRowString(row, "bundle_id"); bundle != "" {
+			query = `SELECT id FROM assets WHERE type = 'app' AND bundle_id = {:bundle}`
+			params = dbx.Params{"bundle": bundle}
 		} else {
-			query, args = `SELECT id FROM assets WHERE type='app' AND bundle_id IS NULL AND app_name=$1`, []any{stringValue("app_name")}
+			query = `SELECT id FROM assets WHERE type = 'app' AND COALESCE(bundle_id, '') = '' AND app_name = {:app_name}`
+			params = dbx.Params{"app_name": archiveRowString(row, "app_name")}
 		}
 	case "service":
-		if stringValue("service_type") == "http" {
-			query, args = `SELECT id FROM assets WHERE type='service' AND service_type='http' AND url=$1`, []any{stringValue("url")}
+		if archiveRowString(row, "service_type") == "http" {
+			query = `SELECT id FROM assets WHERE type = 'service' AND service_type = 'http' AND url = {:url}`
+			params = dbx.Params{"url": archiveRowString(row, "url")}
 		} else {
-			port, _ := jsonInt64(row["port"])
-			query, args = `SELECT id FROM assets WHERE type='service' AND service_type='other' AND COALESCE(domain,'')=$1 AND COALESCE(ip,'')=$2 AND port=$3 AND service_name=$4`, []any{stringValue("domain"), stringValue("ip"), port, stringValue("service_name")}
+			query = `SELECT id FROM assets WHERE type = 'service' AND service_type = 'other' AND COALESCE(domain, '') = {:domain} AND COALESCE(ip, '') = {:ip} AND port = {:port} AND service_name = {:service_name}`
+			params = dbx.Params{
+				"domain": archiveRowString(row, "domain"), "ip": archiveRowString(row, "ip"),
+				"port": archiveRowInt64(row, "port"), "service_name": archiveRowString(row, "service_name"),
+			}
 		}
 	case "endpoint":
-		query, args = `SELECT id FROM assets WHERE type='endpoint' AND url=$1 AND method=$2`, []any{stringValue("url"), stringValue("method")}
+		query = `SELECT id FROM assets WHERE type = 'endpoint' AND url = {:url} AND method = {:method}`
+		params = dbx.Params{"url": archiveRowString(row, "url"), "method": archiveRowString(row, "method")}
 	default:
-		return 0, false, fmt.Errorf("unsupported archived asset type %q", typeName)
+		return "", false, fmt.Errorf("unsupported archived asset type %q", typeName)
 	}
-	var id int64
-	err := tx.QueryRow(query, args...).Scan(&id)
+	var id string
+	err := txApp.NonconcurrentDB().NewQuery(query).Bind(params).Row(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, nil
+		return "", false, nil
 	}
-	return id, err == nil, err
+	if err != nil {
+		return "", false, err
+	}
+	return id, id != "", nil
 }
 
-func remapArchiveAssetReferences(tables map[string]json.RawMessage, mapping map[int64]int64) (map[string]json.RawMessage, error) {
-	out := make(map[string]json.RawMessage, len(tables))
-	for name, raw := range tables {
-		out[name] = raw
+func remapArchiveAssetReferences(tables map[string][]map[string]any, mapping map[string]string) error {
+	replace := func(value any) any {
+		if old, ok := value.(string); ok {
+			if replacement, exists := mapping[old]; exists {
+				return replacement
+			}
+		}
+		return value
 	}
 	for _, table := range []string{"exploration_anchors", "task_asset_links"} {
-		rows, err := decodeArchiveRows(tables[table])
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			if old, ok := jsonInt64(row["asset_id"]); ok {
-				if replacement, exists := mapping[old]; exists {
-					row["asset_id"] = replacement
-				}
+		for _, row := range tables[table] {
+			if value, ok := row["asset_id"]; ok {
+				row["asset_id"] = replace(value)
 			}
 		}
-		out[table], _ = json.Marshal(rows)
 	}
-	for _, table := range []string{"exploration_nodes", "findings"} {
-		rows, err := decodeArchiveRows(tables[table])
-		if err != nil {
-			return nil, err
-		}
-		for _, row := range rows {
-			key := "asset_ids"
-			container := row
-			if table == "exploration_nodes" {
-				payload, ok := row["payload"].(map[string]any)
-				if !ok {
-					continue
-				}
-				container = payload
-			}
-			if values, ok := container[key].([]any); ok {
-				for i, value := range values {
-					if old, ok := jsonInt64(value); ok {
-						if replacement, exists := mapping[old]; exists {
-							values[i] = replacement
-						}
-					}
-				}
-				container[key] = values
-			}
-		}
-		out[table], _ = json.Marshal(rows)
-	}
-	return out, nil
-}
-
-func restoreTaskRelations(tx *sql.Tx, taskID int64, raw json.RawMessage) ([]string, error) {
-	rows, err := decodeArchiveRows(raw)
-	if err != nil {
-		return nil, err
-	}
-	warnings := []string{}
-	for _, row := range rows {
-		sourceID, ok := jsonInt64(row["source_task_id"])
-		if !ok || !liveTaskExists(tx, sourceID) {
-			warnings = append(warnings, fmt.Sprintf("source task %d is unavailable, so the inheritance link was skipped", sourceID))
+	for _, row := range tables["exploration_nodes"] {
+		payload, ok := row["payload"].(map[string]any)
+		if !ok {
 			continue
 		}
-		created, _ := row["created_at"].(string)
-		if _, err := tx.Exec(`INSERT INTO task_relations(task_id,source_task_id,created_at) VALUES($1,$2,COALESCE($3::timestamptz,now())) ON CONFLICT DO NOTHING`, taskID, sourceID, nilIfEmptyString(created)); err != nil {
+		values, ok := payload["asset_ids"].([]any)
+		if !ok {
+			continue
+		}
+		for index, value := range values {
+			values[index] = replace(value)
+		}
+		payload["asset_ids"] = values
+	}
+	for _, row := range tables["findings"] {
+		values, ok := row["asset_ids"].([]any)
+		if !ok {
+			continue
+		}
+		for index, value := range values {
+			values[index] = replace(value)
+		}
+		row["asset_ids"] = values
+	}
+	return nil
+}
+
+func restoreTaskRelations(txApp core.App, taskID string, rows []map[string]any) ([]string, error) {
+	warnings := []string{}
+	for _, row := range rows {
+		sourceID := archiveRowString(row, "source_task_id")
+		if sourceID == "" || !liveTaskExistsPB(txApp, sourceID) {
+			warnings = append(warnings, fmt.Sprintf("source task %s is unavailable, so the inheritance link was skipped", sourceID))
+			continue
+		}
+		exists, err := txApp.FindFirstRecordByFilter("task_relations",
+			"task_id = {:task} && source_task_id = {:source}",
+			dbx.Params{"task": taskID, "source": sourceID})
+		if err == nil && exists != nil {
+			continue
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		row["task_id"] = taskID
+		row["source_task_id"] = sourceID
+		preserveID := archiveRecordID(archiveRowString(row, "id"))
+		if preserveID && archiveRecordExists(txApp, "task_relations", archiveRowString(row, "id")) {
+			preserveID = false
+		}
+		if err := insertArchiveRecord(txApp, "task_relations", row, preserveID, true); err != nil {
 			return nil, err
 		}
 	}
 	return warnings, nil
 }
 
-func restoreTaskScopes(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
-	rows, err := decodeArchiveRows(raw)
-	if err != nil {
-		return nil, err
-	}
+func restoreTaskScopes(txApp core.App, taskID string, rows []map[string]any) ([]string, error) {
 	warnings := []string{}
-	kept := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
-		if companyID, ok := jsonInt64(row["company_id"]); ok && companyID > 0 && !rowExists(tx, "companies", companyID) {
-			warnings = append(warnings, fmt.Sprintf("company %d was deleted, so the linked scope was skipped", companyID))
+		companyID := archiveRowString(row, "company_id")
+		if companyID != "" && !archiveRecordExists(txApp, "companies", companyID) {
+			warnings = append(warnings, fmt.Sprintf("company %s was deleted, so the linked scope was skipped", companyID))
 			continue
 		}
-		kept = append(kept, row)
+		row["task_id"] = taskID
+		preserveID := archiveRecordID(archiveRowString(row, "id"))
+		if preserveID && archiveRecordExists(txApp, "task_scope", archiveRowString(row, "id")) {
+			preserveID = false
+		}
+		if err := insertArchiveRecord(txApp, "task_scope", row, preserveID, true); err != nil {
+			return nil, err
+		}
 	}
-	if len(kept) == 0 {
-		return warnings, nil
-	}
-	encoded, _ := json.Marshal(kept)
-	_, err = tx.Exec(`INSERT INTO task_scope SELECT * FROM json_populate_recordset(NULL::task_scope,$1::json) ON CONFLICT DO NOTHING`, string(encoded))
-	return warnings, err
+	return warnings, nil
 }
 
-func restoreTaskLLMProfiles(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
-	rows, err := decodeArchiveRows(raw)
-	if err != nil {
-		return nil, err
-	}
+func restoreTaskLLMProfiles(txApp core.App, taskID string, rows []map[string]any) ([]string, error) {
 	warnings := []string{}
 	position := 0
 	for _, row := range rows {
-		profileID, ok := jsonInt64(row["profile_id"])
-		if !ok || !rowExists(tx, "llm_profiles", profileID) {
-			warnings = append(warnings, fmt.Sprintf("LLM configuration %d was deleted, so the configuration chain entry was skipped", profileID))
+		profileID := archiveRowString(row, "profile_id")
+		if profileID == "" || !archiveRecordExists(txApp, "llm_profiles", profileID) {
+			warnings = append(warnings, fmt.Sprintf("LLM configuration %s was deleted, so the configuration chain entry was skipped", profileID))
 			continue
 		}
-		taskID, _ := jsonInt64(row["task_id"])
-		status, _ := row["status"].(string)
-		lastError, _ := row["last_error"].(string)
-		exhaustedAt, _ := row["exhausted_at"].(string)
-		createdAt, _ := row["created_at"].(string)
-		updatedAt, _ := row["updated_at"].(string)
-		if _, err := tx.Exec(`INSERT INTO task_llm_profiles(task_id,profile_id,position,status,last_error,exhausted_at,created_at,updated_at)
-	VALUES($1,$2,$3,$4,NULLIF($5,''),$6::timestamptz,COALESCE($7::timestamptz,now()),COALESCE($8::timestamptz,now()))
-	ON CONFLICT DO NOTHING`, taskID, profileID, position, status, lastError,
-			nilIfEmptyString(exhaustedAt), nilIfEmptyString(createdAt), nilIfEmptyString(updatedAt)); err != nil {
+		existing, err := txApp.FindFirstRecordByFilter("task_llm_profiles",
+			"task_id = {:task} && profile_id = {:profile}",
+			dbx.Params{"task": taskID, "profile": profileID})
+		if err == nil && existing != nil {
+			continue
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		row["task_id"] = taskID
+		row["profile_id"] = profileID
+		row["position"] = position
+		preserveID := archiveRecordID(archiveRowString(row, "id"))
+		if preserveID && archiveRecordExists(txApp, "task_llm_profiles", archiveRowString(row, "id")) {
+			preserveID = false
+		}
+		if err := insertArchiveRecord(txApp, "task_llm_profiles", row, preserveID, true); err != nil {
 			return nil, err
 		}
 		position++
@@ -666,129 +964,104 @@ func restoreTaskLLMProfiles(tx *sql.Tx, raw json.RawMessage) ([]string, error) {
 	return warnings, nil
 }
 
-func restoreInterceptRows(tx *sql.Tx, raw json.RawMessage) error {
-	rows, err := decodeArchiveRows(raw)
-	if err != nil {
-		return err
-	}
+func restoreInterceptRows(txApp core.App, rows []map[string]any) error {
 	for _, row := range rows {
-		// Archives predating approval snapshots lack this NOT NULL column.
-		if source, _ := row["decision_source"].(string); source == "" {
-			source = "unknown"
-			if row["rule_id"] != nil {
+		if archiveRowString(row, "decision_source") == "" {
+			source := "unknown"
+			if archiveRowString(row, "rule_id") != "" {
 				source = "rule"
-				// `[模型]` is the legacy prefix from before this codebase was translated to English; both are matched so archives predating the translation still classify correctly.
-			} else if reason, _ := row["reason"].(string); strings.HasPrefix(reason, "[model]") || strings.HasPrefix(reason, "[模型]") {
+			} else if strings.HasPrefix(archiveRowString(row, "reason"), "[model]") {
 				source = "model"
 			}
 			row["decision_source"] = source
 		}
-		if status, _ := row["status"].(string); status == "pending" {
+		if archiveRowString(row, "status") == "pending" {
 			row["status"] = "timeout"
 			row["reason"] = "the approval timed out while the task was being archived"
-			row["decided_at"] = time.Now().UTC()
+			row["decided_at"] = pbNow()
 			if audit, ok := row["audit"].(map[string]any); ok {
 				audit["effective_action"] = "deny"
 				audit["decision_reason"] = "the approval timed out while the task was being archived"
 				audit["execution_status"] = "not_executed"
 			}
 		} else if audit, ok := row["audit"].(map[string]any); ok && audit["execution_status"] == "awaiting_result" {
-			// An archived run cannot resume its former result callback.
 			audit["execution_status"] = "unknown"
 		}
-	}
-	if len(rows) == 0 {
-		return nil
-	}
-	encoded, _ := json.Marshal(rows)
-	_, err = tx.Exec(`INSERT INTO intercept_pending SELECT * FROM json_populate_recordset(NULL::intercept_pending,$1::json)`, string(encoded))
-	return err
-}
-
-func liveTaskExists(tx *sql.Tx, id int64) bool {
-	var exists bool
-	_ = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM tasks WHERE id=$1 AND deleted_at IS NULL)`, id).Scan(&exists)
-	return exists
-}
-
-func nilIfEmptyString(value string) any {
-	if strings.TrimSpace(value) == "" {
-		return nil
-	}
-	return value
-}
-
-// CompleteTaskArchiveRestore removes compact metadata after every external
-// component has been verified and the package has been consumed.
-func (d *DB) CompleteTaskArchiveRestore(archiveID int64) error {
-	res, err := d.Exec(`DELETE FROM task_archives archive USING tasks task
-WHERE archive.id=$1 AND archive.task_id=task.id AND task.deleted_at IS NULL AND task.archived_at IS NULL`, archiveID)
-	if err != nil {
-		return err
-	}
-	n, _ := res.RowsAffected()
-	if n != 1 {
-		return ErrTaskArchiveState
+		if err := insertArchiveRecord(txApp, "intercept_pending", row, true, false); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// DeleteTaskArchiveStub permanently removes the cold task after its package has
-// been staged for deletion. Dependency protection is rechecked transactionally.
-func (d *DB) DeleteTaskArchiveStub(archiveID int64) error {
-	tx, err := d.Begin()
-	if err != nil {
-		return err
+func liveTaskExistsPB(txApp core.App, id string) bool {
+	if id == "" {
+		return false
 	}
-	defer tx.Rollback() //nolint:errcheck
-	if err := coordinateWithSchemaMigration(tx); err != nil {
-		return err
-	}
-	var taskID, expID int64
-	var state string
-	if err := tx.QueryRow(`SELECT archive.task_id,task.exploration_id,archive.state
-FROM task_archives archive JOIN tasks task ON task.id=archive.task_id
-WHERE archive.id=$1 FOR UPDATE OF archive,task`, archiveID).Scan(&taskID, &expID, &state); err != nil {
-		return err
-	}
-	if state != Deleting {
-		return ErrTaskArchiveState
-	}
-	var dependent int64
-	err = tx.QueryRow(`SELECT task_id FROM task_archives WHERE id<>$1 AND $2=ANY(source_task_ids) LIMIT 1`, archiveID, taskID).Scan(&dependent)
-	if err == nil {
-		return fmt.Errorf("%w: task %d", ErrTaskArchiveDeleteBlocked, dependent)
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM tasks WHERE id=$1 AND archived_at IS NOT NULL`, taskID); err != nil {
-		return err
-	}
-	if _, err := tx.Exec(`DELETE FROM explorations WHERE id=$1`, expID); err != nil {
-		return err
-	}
-	return tx.Commit()
+	var exists int
+	_ = txApp.NonconcurrentDB().NewQuery(
+		`SELECT EXISTS(SELECT 1 FROM tasks WHERE id = {:id} AND COALESCE(deleted_at, '') = '')`,
+	).Bind(dbx.Params{"id": id}).Row(&exists)
+	return exists != 0
 }
 
-// ArchivedAggregateStats returns compact summaries used by global dashboards so
-// cold data does not disappear from historical totals.
-func (d *DB) ArchivedAggregateStats() ([]json.RawMessage, error) {
-	rows, err := d.Query(`SELECT archive.aggregate_stats
-FROM task_archives archive
-JOIN tasks task ON task.id=archive.task_id
-WHERE task.archived_at IS NOT NULL`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []json.RawMessage
-	for rows.Next() {
-		var raw json.RawMessage
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
+func normalizeArchivedFindingVersions(rows []map[string]any) {
+	for _, row := range rows {
+		for _, key := range []string{"evidence_version", "report_evidence_version"} {
+			if row[key] == nil {
+				row[key] = 0
+			}
 		}
-		out = append(out, raw)
 	}
-	return out, rows.Err()
+}
+
+func (store *Store) DeleteTaskArchiveStub(archiveID string) error {
+	return store.withTransaction("delete task archive stub", func(txApp core.App) error {
+		archive, err := txApp.FindRecordById("task_archives", archiveID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if archive.GetString("state") != Deleting {
+			return ErrTaskArchiveState
+		}
+		taskID := archive.GetString("task_id")
+		var dependent string
+		err = txApp.NonconcurrentDB().NewQuery(`
+SELECT archive.task_id FROM task_archives archive
+WHERE archive.id != {:id}
+  AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(archive.source_task_ids) THEN archive.source_task_ids ELSE '[]' END)
+              WHERE json_each.value = {:task})
+LIMIT 1`).Bind(dbx.Params{"id": archiveID, "task": taskID}).Row(&dependent)
+		if err == nil {
+			return fmt.Errorf("%w: task %s", ErrTaskArchiveDeleteBlocked, dependent)
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		task, err := txApp.FindRecordById("tasks", taskID)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTaskArchiveState
+		}
+		if err != nil {
+			return err
+		}
+		explorationID := task.GetString("exploration_id")
+		if err := txApp.Delete(task); err != nil {
+			return err
+		}
+		if explorationID != "" {
+			exploration, err := txApp.FindRecordById("explorations", explorationID)
+			if err == nil {
+				if err := txApp.Delete(exploration); err != nil {
+					return err
+				}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
+		return nil
+	})
 }

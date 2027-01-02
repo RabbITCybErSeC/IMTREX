@@ -1,28 +1,31 @@
 package llmpool
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
+
+func testID(n int) string { return "p" + strconv.Itoa(n) }
 
 // A configured soft-trip threshold replaces the default: two transient failures
 // are enough, and the fixed cooldown replaces the 1/5/30min ladder.
 func TestSetPolicyOverridesThresholdAndCooldown(t *testing.T) {
 	reg := NewRegistry(nil, nil)
 	reg.SetPolicy(2, 90*time.Second)
-	if reg.Trip(1, "429", false) {
+	if reg.Trip(testID(1), "429", false) {
 		t.Fatal("tripped on the first transient failure, want the second")
 	}
-	if !reg.Trip(1, "429", false) {
+	if !reg.Trip(testID(1), "429", false) {
 		t.Fatal("should trip on transient failure #2")
 	}
-	st := reg.Get(1)
+	st := reg.Get(testID(1))
 	if d := time.Until(st.OpenUntil); d < 80*time.Second || d > 90*time.Second {
 		t.Fatalf("cooldown=%v, want ~90s", d)
 	}
 	// Every later trip keeps the same fixed window instead of climbing the ladder.
-	reg.Trip(1, "429", true)
-	st = reg.Get(1)
+	reg.Trip(testID(1), "429", true)
+	st = reg.Get(testID(1))
 	if d := time.Until(st.OpenUntil); d < 80*time.Second || d > 90*time.Second {
 		t.Fatalf("second cooldown=%v, want ~90s (fixed)", d)
 	}
@@ -34,17 +37,17 @@ func TestSetPolicyDisablesSoftTrip(t *testing.T) {
 	reg := NewRegistry(nil, nil)
 	reg.SetPolicy(-1, 0)
 	for i := range 10 {
-		if reg.Trip(1, "429", false) {
+		if reg.Trip(testID(1), "429", false) {
 			t.Fatalf("transient failure #%d tripped the breaker, want never", i+1)
 		}
 	}
-	if reg.IsOpen(1) {
+	if reg.IsOpen(testID(1)) {
 		t.Fatal("breaker should stay closed for transient failures")
 	}
-	if !reg.Trip(1, "no credit", true) {
+	if !reg.Trip(testID(1), "no credit", true) {
 		t.Fatal("a hard failure must still trip immediately")
 	}
-	if d := time.Until(reg.Get(1).OpenUntil); d < 50*time.Second || d > 60*time.Second {
+	if d := time.Until(reg.Get(testID(1)).OpenUntil); d < 50*time.Second || d > 60*time.Second {
 		t.Fatalf("cooldown=%v, want the default first rung (~1min)", d)
 	}
 }
@@ -54,14 +57,14 @@ func TestZeroPolicyKeepsDefaults(t *testing.T) {
 	reg := NewRegistry(nil, nil)
 	reg.SetPolicy(0, 0)
 	for i := 1; i < softTripAfter; i++ {
-		if reg.Trip(1, "429", false) {
+		if reg.Trip(testID(1), "429", false) {
 			t.Fatalf("tripped after %d transient failures, want %d", i, softTripAfter)
 		}
 	}
-	if !reg.Trip(1, "429", false) {
+	if !reg.Trip(testID(1), "429", false) {
 		t.Fatalf("should trip on failure #%d", softTripAfter)
 	}
-	if d := time.Until(reg.Get(1).OpenUntil); d < 50*time.Second || d > 60*time.Second {
+	if d := time.Until(reg.Get(testID(1)).OpenUntil); d < 50*time.Second || d > 60*time.Second {
 		t.Fatalf("cooldown=%v, want the first ladder rung (~1min)", d)
 	}
 }

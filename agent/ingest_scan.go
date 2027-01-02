@@ -557,7 +557,7 @@ func (t *ToolSet) insertIngestAssets(ctx context.Context, assets []assetInputIte
 	var response struct {
 		Results []struct {
 			Index int    `json:"index"`
-			ID    int64  `json:"id"`
+			ID    string `json:"id"`
 			Type  string `json:"type"`
 		} `json:"results"`
 		Errors []map[string]any `json:"errors"`
@@ -573,8 +573,8 @@ func (t *ToolSet) insertIngestAssets(ctx context.Context, assets []assetInputIte
 	return len(response.Results), len(response.Errors), nil
 }
 
-func (t *ToolSet) triggerIngestEnrichment(assetID int64, item assetInputItem) {
-	if t.enrich == nil || assetID <= 0 {
+func (t *ToolSet) triggerIngestEnrichment(assetID string, item assetInputItem) {
+	if t.enrich == nil || assetID == "" {
 		return
 	}
 	switch strings.TrimSpace(item.Type) {
@@ -589,9 +589,9 @@ func (t *ToolSet) triggerIngestEnrichment(assetID int64, item assetInputItem) {
 	}
 }
 
-func (t *ToolSet) addIngestFact(summary, detail string, extra map[string]any) (int64, error) {
+func (t *ToolSet) addIngestFact(summary, detail string, extra map[string]any) (string, error) {
 	if t.ts == nil {
-		return 0, fmt.Errorf("ExplorationStore is not initialized")
+		return "", fmt.Errorf("ExplorationStore is not initialized")
 	}
 	payload := map[string]any{}
 	for key, value := range extra {
@@ -609,9 +609,9 @@ func (t *ToolSet) addIngestFact(summary, detail string, extra map[string]any) (i
 	}
 	id, err := t.ts.AddFactNode(payload, 5, "confirmed", nil, provenance)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
-	if t.ownerNode > 0 {
+	if t.ownerNode != "" {
 		_ = t.ts.Link(t.ownerNode, db.RelYields, id)
 	}
 	t.writes.Facts++

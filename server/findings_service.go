@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -38,11 +37,11 @@ func newFindingService(server *Server) *findingService {
 // resolveFindingCompanyFilter validates the requested company and returns the
 // asset IDs attributed to it. empty=true means the filter is invalid or unknown
 // and callers must return an empty result set.
-func (service *findingService) resolveFindingCompanyFilter(pg *db.DB, filter api.FindingFilter) (map[int64]bool, bool, error) {
-	if filter.CompanyInvalid || filter.CompanyID < 0 {
+func (service *findingService) resolveFindingCompanyFilter(pg *db.DB, filter api.FindingFilter) (map[string]bool, bool, error) {
+	if filter.CompanyInvalid {
 		return nil, true, nil
 	}
-	if filter.CompanyID == 0 {
+	if filter.CompanyID == "" {
 		return nil, false, nil
 	}
 	company, err := pg.Companies().GetCompany(filter.CompanyID)
@@ -56,7 +55,7 @@ func (service *findingService) resolveFindingCompanyFilter(pg *db.DB, filter api
 	if err != nil {
 		return nil, false, &api.ServiceError{Cause: err}
 	}
-	companyAssets := make(map[int64]bool, len(assets))
+	companyAssets := make(map[string]bool, len(assets))
 	for _, asset := range assets {
 		if asset != nil {
 			companyAssets[asset.ID] = true
@@ -65,7 +64,7 @@ func (service *findingService) resolveFindingCompanyFilter(pg *db.DB, filter api
 	return companyAssets, false, nil
 }
 
-func findingMatchesCompanyAssets(finding *db.DBFinding, companyAssets map[int64]bool) bool {
+func findingMatchesCompanyAssets(finding *db.DBFinding, companyAssets map[string]bool) bool {
 	if finding == nil {
 		return false
 	}
@@ -77,7 +76,7 @@ func findingMatchesCompanyAssets(finding *db.DBFinding, companyAssets map[int64]
 	return false
 }
 
-func filterFindingsByCompany(findings []*db.DBFinding, companyAssets map[int64]bool) []*db.DBFinding {
+func filterFindingsByCompany(findings []*db.DBFinding, companyAssets map[string]bool) []*db.DBFinding {
 	filtered := make([]*db.DBFinding, 0, len(findings))
 	for _, finding := range findings {
 		if findingMatchesCompanyAssets(finding, companyAssets) {
@@ -87,10 +86,9 @@ func filterFindingsByCompany(findings []*db.DBFinding, companyAssets map[int64]b
 	return filtered
 }
 
-func findingDTOMatchesCompany(finding api.FindingDTO, companyAssets map[int64]bool) bool {
+func findingDTOMatchesCompany(finding api.FindingDTO, companyAssets map[string]bool) bool {
 	for _, asset := range finding.Assets {
-		assetID, err := strconv.ParseInt(asset.ID, 10, 64)
-		if err == nil && companyAssets[assetID] {
+		if companyAssets[asset.ID] {
 			return true
 		}
 	}
@@ -128,12 +126,12 @@ func (service *findingService) ListFindings(ctx context.Context, query api.Findi
 		if err != nil {
 			return api.FindingListResult{}, &api.ServiceError{Cause: err}
 		}
-		taskID, _ := strconv.ParseInt(task.ID, 10, 64)
+		taskID := task.ID
 		meta, err := service.server.m.pg.FindingMetaByNodeID(taskID)
 		if err != nil {
 			log.Printf("[findings] task=%s meta: %v", task.ID, err)
 		}
-		var assetIDs []int64
+		var assetIDs []string
 		for _, item := range meta {
 			assetIDs = append(assetIDs, item.AssetIDs...)
 		}
@@ -155,14 +153,14 @@ func (service *findingService) ListFindings(ctx context.Context, query api.Findi
 			}
 			sourceMeta, metaErr := service.server.m.pg.FindingMetaByNodeID(source.Task.TaskID)
 			if metaErr != nil {
-				log.Printf("[findings] source_task=%d meta: %v", source.Task.TaskID, metaErr)
+				log.Printf("[findings] source_task=%s meta: %v", source.Task.TaskID, metaErr)
 			}
-			var sourceAssetIDs []int64
+			var sourceAssetIDs []string
 			for _, item := range sourceMeta {
 				sourceAssetIDs = append(sourceAssetIDs, item.AssetIDs...)
 			}
 			inherited := findingDTOsForOwner(
-				i64s(source.Task.TaskID),
+				source.Task.TaskID,
 				source.Task.Description,
 				nodes,
 				sourceMeta,
@@ -172,7 +170,7 @@ func (service *findingService) ListFindings(ctx context.Context, query api.Findi
 			applyFindingMetaToDTOs(mappedInherited, nodes, sourceMeta)
 			items = append(items, mappedInherited...)
 		}
-		if query.Filter.CompanyInvalid || query.Filter.CompanyID > 0 {
+		if query.Filter.CompanyInvalid || query.Filter.CompanyID != "" {
 			pg, pgErr := service.server.requirePG()
 			if pgErr != nil {
 				return api.FindingListResult{}, pgErr
@@ -221,7 +219,7 @@ func (service *findingService) ListFindings(ctx context.Context, query api.Findi
 			return api.FindingListResult{Items: []api.FindingDTO{}}, nil
 		}
 		rows, _ := pg.ListFindings(500)
-		if query.Filter.CompanyID > 0 {
+		if query.Filter.CompanyID != "" {
 			rows = filterFindingsByCompany(rows, companyAssets)
 		}
 		assets := service.server.resolveFindingAssets(rows)
@@ -242,7 +240,7 @@ func (service *findingService) ListFindings(ctx context.Context, query api.Findi
 	if companyEmpty {
 		return api.FindingListResult{Paginated: true, Items: []api.FindingDTO{}, Total: 0, Page: page, PageSize: limit}, nil
 	}
-	if query.Filter.CompanyID > 0 {
+	if query.Filter.CompanyID != "" {
 		rows, err := pg.ListFindingsForExport(mapDBFindingFilter(query.Filter), nil)
 		if err != nil {
 			return api.FindingListResult{}, &api.ServiceError{Cause: err}
@@ -307,7 +305,7 @@ func (service *findingService) FindingStatsForFilter(_ context.Context, filter a
 	if filter.CompanyInvalid {
 		return emptyServerFindingStats(), nil
 	}
-	if filter.CompanyID > 0 {
+	if filter.CompanyID != "" {
 		companyAssets, empty, resolveErr := service.resolveFindingCompanyFilter(pg, filter)
 		if resolveErr != nil {
 			return nil, resolveErr
@@ -322,8 +320,8 @@ func (service *findingService) FindingStatsForFilter(_ context.Context, filter a
 		rows = filterFindingsByCompany(rows, companyAssets)
 		stats := emptyServerFindingStats()
 		vulnClasses := map[string]bool{}
-		taskCounts := map[int64]int{}
-		taskLastFound := map[int64]time.Time{}
+		taskCounts := map[string]int{}
+		taskLastFound := map[string]time.Time{}
 		for _, row := range rows {
 			stats.Total++
 			if row.Status == db.FindingPending {
@@ -354,7 +352,7 @@ func (service *findingService) FindingStatsForFilter(_ context.Context, filter a
 			stats.VulnClasses = append(stats.VulnClasses, vulnClass)
 		}
 		sort.Strings(stats.VulnClasses)
-		taskIDs := make([]int64, 0, len(taskCounts))
+		taskIDs := make([]string, 0, len(taskCounts))
 		for taskID := range taskCounts {
 			taskIDs = append(taskIDs, taskID)
 		}
@@ -363,7 +361,7 @@ func (service *findingService) FindingStatsForFilter(_ context.Context, filter a
 		})
 		for _, taskID := range taskIDs {
 			option := api.FindingTaskOption{ID: taskID, Count: taskCounts[taskID]}
-			if task, ok := service.server.m.Task(i64s(taskID)); ok && task != nil {
+			if task, ok := service.server.m.Task(taskID); ok && task != nil {
 				option.Name = task.Name
 				option.Description = task.Description
 			} else if persisted, getErr := pg.GetTask(taskID); getErr == nil && persisted != nil {
@@ -408,7 +406,7 @@ func (service *findingService) ExportFindings(ctx context.Context, query api.Fin
 		return api.FindingExportResult{}, err
 	}
 
-	var ids []int64
+	var ids []string
 	var filter db.FindingFilter
 	switch query.Scope {
 	case "selected":
@@ -417,11 +415,7 @@ func (service *findingService) ExportFindings(ctx context.Context, query api.Fin
 			if part == "" {
 				continue
 			}
-			id, err := strconv.ParseInt(part, 10, 64)
-			if err != nil || id <= 0 {
-				return api.FindingExportResult{}, &api.ServiceError{Kind: api.ErrValidation, Message: "bad finding id: " + part}
-			}
-			ids = append(ids, id)
+			ids = append(ids, part)
 		}
 		if len(ids) == 0 {
 			return api.FindingExportResult{}, &api.ServiceError{Kind: api.ErrValidation, Message: "no findings selected"}
@@ -443,7 +437,7 @@ func (service *findingService) ExportFindings(ctx context.Context, query api.Fin
 	if err != nil {
 		return api.FindingExportResult{}, &api.ServiceError{Cause: err}
 	}
-	if query.Filter.CompanyInvalid || query.Filter.CompanyID > 0 {
+	if query.Filter.CompanyInvalid || query.Filter.CompanyID != "" {
 		companyAssets, empty, resolveErr := service.resolveFindingCompanyFilter(pg, query.Filter)
 		if resolveErr != nil {
 			return api.FindingExportResult{}, resolveErr
@@ -532,7 +526,7 @@ func (service *findingService) ExportFindings(ctx context.Context, query api.Fin
 	}
 }
 
-func (service *findingService) GetFinding(ctx context.Context, findingID int64, contextTaskID string) (api.FindingDTO, error) {
+func (service *findingService) GetFinding(ctx context.Context, findingID string, contextTaskID string) (api.FindingDTO, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return api.FindingDTO{}, err
@@ -568,7 +562,7 @@ func (service *findingService) GetFinding(ctx context.Context, findingID int64, 
 	return mapped, nil
 }
 
-func (service *findingService) FindingLineage(_ context.Context, findingID int64) (api.FindingLineageResult, error) {
+func (service *findingService) FindingLineage(_ context.Context, findingID string) (api.FindingLineageResult, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return api.FindingLineageResult{}, err
@@ -587,7 +581,7 @@ func (service *findingService) FindingLineage(_ context.Context, findingID int64
 	if finding.NodeID == nil || finding.TaskID == nil {
 		return empty, nil
 	}
-	task := service.server.m.ResolveTask(i64s(*finding.TaskID))
+	task := service.server.m.ResolveTask(*finding.TaskID)
 	if task == nil {
 		return empty, nil
 	}
@@ -621,7 +615,7 @@ func (service *findingService) FindingLineage(_ context.Context, findingID int64
 	return api.FindingLineageResult{Nodes: mappedNodes, Edges: mappedEdges}, nil
 }
 
-func (service *findingService) PatchFinding(ctx context.Context, findingID int64, request api.PatchFindingRequest) (api.FindingDTO, error) {
+func (service *findingService) PatchFinding(ctx context.Context, findingID string, request api.PatchFindingRequest) (api.FindingDTO, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return api.FindingDTO{}, err
@@ -696,10 +690,10 @@ func (service *findingService) PatchFinding(ctx context.Context, findingID int64
 			return api.FindingDTO{}, &api.ServiceError{Kind: api.ErrNotFound, Message: "finding not found"}
 		}
 		if !notified && from != *request.Status {
-			log.Printf("[notify] the status change event was not registered finding=%d %s->%s (the status was updated)", findingID, from, *request.Status)
+			log.Printf("[notify] the status change event was not registered finding=%s %s->%s (the status was updated)", findingID, from, *request.Status)
 		}
-		if err := pg.SyncFindingNodeStatus(findingID, *request.Status); err != nil {
-			log.Printf("[findings] failed to mirror status onto finding node %d: %v", findingID, err)
+		if err := pg.SyncFindingNodeStatus(ctx, findingID, *request.Status); err != nil {
+			log.Printf("[findings] failed to mirror status onto finding node %s: %v", findingID, err)
 		}
 	}
 	if request.Severity != nil {
@@ -785,7 +779,7 @@ func (service *findingService) BulkUpdateFindings(ctx context.Context, request a
 	return api.BulkFindingUpdateResult{Updated: updated}, nil
 }
 
-func (service *findingService) DeleteFinding(_ context.Context, findingID int64) error {
+func (service *findingService) DeleteFinding(_ context.Context, findingID string) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
@@ -825,7 +819,7 @@ func (service *findingService) fillCompanyFindingGroupTask(pg *db.DB, state *com
 		return
 	}
 	taskID := *state.group.TaskID
-	if task, ok := service.server.m.Task(i64s(taskID)); ok && task != nil {
+	if task, ok := service.server.m.Task(taskID); ok && task != nil {
 		state.group.TaskName = task.Name
 		state.group.TaskDescription = task.Description
 		lifecycle := task.lifecycleSnapshot()
@@ -864,7 +858,7 @@ func (service *findingService) fillCompanyFindingGroupTask(pg *db.DB, state *com
 func (service *findingService) companyFindingGroups(
 	pg *db.DB,
 	filter api.FindingFilter,
-	companyAssets map[int64]bool,
+	companyAssets map[string]bool,
 	page int,
 	limit int,
 ) (api.FindingGroupsPage, error) {
@@ -873,7 +867,7 @@ func (service *findingService) companyFindingGroups(
 		return api.FindingGroupsPage{}, &api.ServiceError{Cause: err}
 	}
 	rows = filterFindingsByCompany(rows, companyAssets)
-	states := map[int64]*companyFindingGroupState{}
+	states := map[string]*companyFindingGroupState{}
 	var unassigned *companyFindingGroupState
 	for _, row := range rows {
 		var state *companyFindingGroupState
@@ -926,11 +920,11 @@ func (service *findingService) companyFindingGroups(
 		if !leftState.group.LastFoundAt.Equal(rightState.group.LastFoundAt) {
 			return leftState.group.LastFoundAt.After(rightState.group.LastFoundAt)
 		}
-		leftID := int64(-1)
+		leftID := ""
 		if leftState.group.TaskID != nil {
 			leftID = *leftState.group.TaskID
 		}
-		rightID := int64(-1)
+		rightID := ""
 		if rightState.group.TaskID != nil {
 			rightID = *rightState.group.TaskID
 		}
@@ -1015,7 +1009,7 @@ func (service *findingService) companyFindingAssetTree(pg *db.DB, filter api.Fin
 			children[node.Parent] = append(children[node.Parent], node.Key)
 		}
 	}
-	companyKey := "c:" + strconv.FormatInt(filter.CompanyID, 10)
+	companyKey := "c:" + filter.CompanyID
 	included := map[string]bool{}
 	if root, ok := byKey[companyKey]; ok {
 		stack := []string{companyKey}
@@ -1095,7 +1089,7 @@ func (service *findingService) FindingGroups(_ context.Context, filter api.Findi
 	if filter.CompanyInvalid {
 		return emptyFindingGroupsPage(page, limit), nil
 	}
-	if filter.CompanyID > 0 {
+	if filter.CompanyID != "" {
 		companyAssets, empty, resolveErr := service.resolveFindingCompanyFilter(pg, filter)
 		if resolveErr != nil {
 			return api.FindingGroupsPage{}, resolveErr
@@ -1115,7 +1109,7 @@ func (service *findingService) FindingGroups(_ context.Context, filter api.Findi
 			if groups[index].TaskID == nil {
 				continue
 			}
-			if task, ok := service.server.m.Task(i64s(*groups[index].TaskID)); ok {
+			if task, ok := service.server.m.Task(*groups[index].TaskID); ok {
 				groups[index].TaskStatus = service.server.resolvedTaskStatus(task)
 			}
 		}
@@ -1152,7 +1146,7 @@ func (service *findingService) FindingAssetTree(_ context.Context, filter api.Fi
 	if filter.CompanyInvalid {
 		return emptyFindingAssetTree(), nil
 	}
-	if filter.CompanyID > 0 {
+	if filter.CompanyID != "" {
 		return service.companyFindingAssetTree(pg, filter)
 	}
 	tree, err := pg.BuildFindingAssetTree(mapDBFindingFilter(filter))
@@ -1170,7 +1164,7 @@ func (service *findingService) FindingAssetTree(_ context.Context, filter api.Fi
 	}, nil
 }
 
-func (service *findingService) DeepenFinding(_ context.Context, findingID int64, rawDescription string) (api.DeepenFindingResult, error) {
+func (service *findingService) DeepenFinding(_ context.Context, findingID string, rawDescription string) (api.DeepenFindingResult, error) {
 	description := strings.TrimSpace(rawDescription)
 	switch {
 	case description == "":
@@ -1199,7 +1193,7 @@ func (service *findingService) DeepenFinding(_ context.Context, findingID int64,
 			Message: "finding origin task or node is no longer available",
 		}
 	}
-	task, ok := service.server.m.Task(i64s(*finding.TaskID))
+	task, ok := service.server.m.Task(*finding.TaskID)
 	if !ok || task == nil {
 		return api.DeepenFindingResult{}, &api.ServiceError{
 			Kind:    api.ErrConflict,
@@ -1230,7 +1224,7 @@ func (service *findingService) DeepenFinding(_ context.Context, findingID int64,
 	queued, err := service.server.admitTask(task, "resume")
 	if err != nil {
 		if rollbackErr := task.Store.DiscardOpenIntent(intentID); rollbackErr != nil {
-			err = errors.Join(err, fmt.Errorf("discard follow-up intent %d: %w", intentID, rollbackErr))
+			err = errors.Join(err, fmt.Errorf("discard follow-up intent %s: %w", intentID, rollbackErr))
 		}
 		return api.DeepenFindingResult{}, &api.ServiceError{Cause: err}
 	}
@@ -1244,7 +1238,7 @@ func (service *findingService) DeepenFinding(_ context.Context, findingID int64,
 	}
 	return api.DeepenFindingResult{
 		TaskID:   task.ID,
-		IntentID: i64s(intentID),
+		IntentID: intentID,
 		State:    state,
 		Queued:   queued,
 	}, nil
@@ -1271,7 +1265,7 @@ func (service *findingService) ListActiveRetests(ctx context.Context) ([]api.Act
 	return items, nil
 }
 
-func (service *findingService) ListFindingRetests(_ context.Context, findingID int64) ([]api.FindingRetest, error) {
+func (service *findingService) ListFindingRetests(_ context.Context, findingID string) ([]api.FindingRetest, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return nil, err
@@ -1294,7 +1288,7 @@ func (service *findingService) ListFindingRetests(_ context.Context, findingID i
 	return items, nil
 }
 
-func (service *findingService) StartFindingRetest(ctx context.Context, findingID int64, rawNotes string) (api.StartFindingRetestResult, error) {
+func (service *findingService) StartFindingRetest(ctx context.Context, findingID string, rawNotes string) (api.StartFindingRetestResult, error) {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return api.StartFindingRetestResult{}, err
@@ -1369,7 +1363,7 @@ func (service *findingService) StartFindingRetest(ctx context.Context, findingID
 	}, nil
 }
 
-func (service *findingService) GetFindingTraffic(ctx context.Context, findingID int64, contextTaskID string) (*api.FindingTraffic, error) {
+func (service *findingService) GetFindingTraffic(ctx context.Context, findingID string, contextTaskID string) (*api.FindingTraffic, error) {
 	if err := service.authorizeFindingTrafficAccess(findingID, contextTaskID, false); err != nil {
 		return nil, err
 	}
@@ -1384,7 +1378,7 @@ func (service *findingService) GetFindingTraffic(ctx context.Context, findingID 
 	return mapDBFindingTraffic(trafficSummary(traffic)), nil
 }
 
-func (service *findingService) BindFindingTraffic(ctx context.Context, findingID int64, contextTaskID string, refs []api.TrafficRef) (*api.FindingTraffic, error) {
+func (service *findingService) BindFindingTraffic(ctx context.Context, findingID string, contextTaskID string, refs []api.TrafficRef) (*api.FindingTraffic, error) {
 	if err := service.authorizeFindingTrafficAccess(findingID, contextTaskID, true); err != nil {
 		return nil, err
 	}
@@ -1402,7 +1396,7 @@ func (service *findingService) BindFindingTraffic(ctx context.Context, findingID
 
 func (service *findingService) UpdateFindingTrafficBinding(
 	ctx context.Context,
-	findingID, bindingID int64,
+	findingID, bindingID string,
 	contextTaskID string,
 	version int64,
 	role, note *string,
@@ -1426,7 +1420,7 @@ func (service *findingService) UpdateFindingTrafficBinding(
 	return mapDBFindingTraffic(trafficSummary(traffic)), nil
 }
 
-func (service *findingService) ReorderFindingTraffic(ctx context.Context, findingID int64, contextTaskID string, version int64, order []int64) (*api.FindingTraffic, error) {
+func (service *findingService) ReorderFindingTraffic(ctx context.Context, findingID string, contextTaskID string, version int64, order []string) (*api.FindingTraffic, error) {
 	if err := service.authorizeFindingTrafficAccess(findingID, contextTaskID, true); err != nil {
 		return nil, err
 	}
@@ -1434,7 +1428,7 @@ func (service *findingService) ReorderFindingTraffic(ctx context.Context, findin
 	if err != nil {
 		return nil, err
 	}
-	if err := pg.EditFindingTraffic(ctx, findingID, 0, version, nil, nil, false, order); err != nil {
+	if err := pg.EditFindingTraffic(ctx, findingID, "", version, nil, nil, false, order); err != nil {
 		return nil, mapEvidenceError(err)
 	}
 	traffic, err := pg.GetFindingTraffic(ctx, findingID)
@@ -1444,7 +1438,7 @@ func (service *findingService) ReorderFindingTraffic(ctx context.Context, findin
 	return mapDBFindingTraffic(trafficSummary(traffic)), nil
 }
 
-func (service *findingService) GetFindingTrafficDetail(ctx context.Context, findingID, bindingID int64, contextTaskID string) (api.FindingTrafficDetail, error) {
+func (service *findingService) GetFindingTrafficDetail(ctx context.Context, findingID, bindingID string, contextTaskID string) (api.FindingTrafficDetail, error) {
 	if err := service.authorizeFindingTrafficAccess(findingID, contextTaskID, false); err != nil {
 		return api.FindingTrafficDetail{}, err
 	}
@@ -1474,7 +1468,7 @@ func (service *findingService) GetFindingTrafficDetail(ctx context.Context, find
 
 func (service *findingService) GetFindingTrafficBodyPreview(
 	ctx context.Context,
-	findingID, bindingID int64,
+	findingID, bindingID string,
 	contextTaskID, side string,
 	offset, length int64,
 ) (api.EvidencePreview, error) {
@@ -1495,7 +1489,7 @@ func (service *findingService) GetFindingTrafficBodyPreview(
 
 func (service *findingService) DownloadFindingTrafficBody(
 	ctx context.Context,
-	findingID, bindingID int64,
+	findingID, bindingID string,
 	contextTaskID, side string,
 ) (api.FindingTrafficBodyDownload, error) {
 	if err := service.authorizeFindingTrafficAccess(findingID, contextTaskID, false); err != nil {
@@ -1513,16 +1507,16 @@ func (service *findingService) DownloadFindingTrafficBody(
 	return api.FindingTrafficBodyDownload{
 		Reader:   reader,
 		Length:   length,
-		Filename: fmt.Sprintf("evidence-%d-%s.bin", bindingID, side),
+		Filename: fmt.Sprintf("evidence-%s-%s.bin", bindingID, side),
 	}, nil
 }
 
-func (service *findingService) authorizeFindingTrafficAccess(findingID int64, contextTaskID string, write bool) error {
+func (service *findingService) authorizeFindingTrafficAccess(findingID string, contextTaskID string, write bool) error {
 	pg, err := service.server.requirePG()
 	if err != nil {
 		return err
 	}
-	if findingID <= 0 {
+	if findingID == "" {
 		return &api.ServiceError{Kind: api.ErrValidation, Message: "invalid finding id"}
 	}
 	finding, err := pg.GetFinding(findingID)
@@ -1584,7 +1578,7 @@ func mapServerFindingDTOs(items []FindingDTO) []api.FindingDTO {
 	return out
 }
 
-func applyFindingMetaToDTOs(items []api.FindingDTO, nodes []*db.Node, meta map[int64]db.FindingMeta) {
+func applyFindingMetaToDTOs(items []api.FindingDTO, nodes []*db.Node, meta map[string]db.FindingMeta) {
 	for index, node := range nodes {
 		if index >= len(items) || node == nil {
 			continue
@@ -1608,7 +1602,7 @@ func applyFindingMetaToDTOs(items []api.FindingDTO, nodes []*db.Node, meta map[i
 	}
 }
 
-func apiFindingFromDB(item *db.DBFinding, assets map[int64]*db.Asset) api.FindingDTO {
+func apiFindingFromDB(item *db.DBFinding, assets map[string]*db.Asset) api.FindingDTO {
 	dto := mapServerFindingDTO(findingFromDB(item, assets))
 	dto.POELevel = item.POELevel
 	dto.VerificationStatus = item.VerificationStatus
@@ -1757,13 +1751,13 @@ func (service *findingService) maybeVerifyFinding(ctx context.Context, finding *
 	}
 	updated, err := service.server.verifyFindingRecord(ctx, finding)
 	if err != nil {
-		log.Printf("[findings] machine verification #%d failed: %v", finding.ID, err)
+		log.Printf("[findings] machine verification #%s failed: %v", finding.ID, err)
 		return finding
 	}
 	return updated
 }
 
-func (server *Server) refreshFindingVerification(ctx context.Context, findingID int64) {
+func (server *Server) refreshFindingVerification(ctx context.Context, findingID string) {
 	pg, err := server.requirePG()
 	if err != nil {
 		return
@@ -1773,7 +1767,7 @@ func (server *Server) refreshFindingVerification(ctx context.Context, findingID 
 		return
 	}
 	if _, err := server.verifyFindingRecord(ctx, finding); err != nil {
-		log.Printf("[findings] machine verification #%d failed: %v", findingID, err)
+		log.Printf("[findings] machine verification #%s failed: %v", findingID, err)
 	}
 }
 

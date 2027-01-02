@@ -656,7 +656,7 @@ func TestProxyCaptureConnectForwardsMarker(t *testing.T) {
 		}
 	}()
 	resolver := newFakeResolver(map[string][]string{"allowed.test": {"93.184.216.34"}}, nil)
-	proxy := startTestProxy(t, &EgressPolicy{TaskID: 42, Domains: []string{"allowed.test"}, Resolver: resolver}, func(config *ProxyConfig) {
+	proxy := startTestProxy(t, &EgressPolicy{TaskID: "42", Domains: []string{"allowed.test"}, Resolver: resolver}, func(config *ProxyConfig) {
 		config.CaptureUpstream = "http://" + recordingListener.Addr().String()
 		config.CaptureToken = "capture-secret"
 	}, func(ctx context.Context, network, address string) (net.Conn, error) {
@@ -691,7 +691,7 @@ func TestProxyCapturePlainForwardsMarker(t *testing.T) {
 	}))
 	defer recordingServer.Close()
 	resolver := newFakeResolver(map[string][]string{"allowed.test": {"93.184.216.34"}}, nil)
-	proxy := startTestProxy(t, &EgressPolicy{TaskID: 7, Domains: []string{"allowed.test"}, Resolver: resolver}, func(config *ProxyConfig) {
+	proxy := startTestProxy(t, &EgressPolicy{TaskID: "7", Domains: []string{"allowed.test"}, Resolver: resolver}, func(config *ProxyConfig) {
 		config.CaptureUpstream = recordingServer.URL
 		config.CaptureToken = "capture-secret"
 	}, nil)
@@ -724,7 +724,7 @@ func TestProxyBackLegRequiresTokenAndDialsVerifiedIP(t *testing.T) {
 	echoAddress := startEchoServer(t)
 	echoPort := portOf(t, echoAddress)
 	recorder := &dialRecorder{target: echoAddress}
-	proxy := startTestProxy(t, &EgressPolicy{TaskID: 9, Domains: []string{"allowed.test"}, Resolver: resolver}, func(config *ProxyConfig) {
+	proxy := startTestProxy(t, &EgressPolicy{TaskID: "9", Domains: []string{"allowed.test"}, Resolver: resolver}, func(config *ProxyConfig) {
 		config.CaptureToken = "capture-secret"
 	}, recorder.dialContext)
 	if proxy.BackLegAddress() == nil {

@@ -29,7 +29,7 @@ type ArgvCommand struct {
 // It carries the rule identity and the effective decision so callers can build
 // an approval request without re-reading the rule.
 type RuleDecision struct {
-	RuleID         int64
+	RuleID         string
 	RuleName       string
 	Action         string
 	Outcome        MatchOutcome

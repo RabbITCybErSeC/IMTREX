@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"net/http"
-	"strconv"
 
 	"github.com/RabbITCybErSeC/IMTREX/notify"
 	"github.com/gin-gonic/gin"
@@ -14,12 +13,12 @@ import (
 type NotifyService interface {
 	Meta(ctx context.Context) (map[string]any, error)
 	ListChannels(ctx context.Context) (any, error)
-	CreateChannel(ctx context.Context, req NotifyChannelRequest) (int64, error)
-	UpdateChannel(ctx context.Context, id int64, req NotifyChannelRequest) (int64, error)
-	DeleteChannel(ctx context.Context, id int64) error
-	TestChannel(ctx context.Context, id int64) (int64, error)
-	ListDeliveries(ctx context.Context, state string, eventKind string, channelID int64, page int, pageSize int) (any, int64, error)
-	RetryDelivery(ctx context.Context, id int64) error
+	CreateChannel(ctx context.Context, req NotifyChannelRequest) (string, error)
+	UpdateChannel(ctx context.Context, id string, req NotifyChannelRequest) (string, error)
+	DeleteChannel(ctx context.Context, id string) error
+	TestChannel(ctx context.Context, id string) (int64, error)
+	ListDeliveries(ctx context.Context, state string, eventKind string, channelID string, page int, pageSize int) (any, int64, error)
+	RetryDelivery(ctx context.Context, id string) error
 }
 
 // NotifyChannelRequest carries fields for creating or patching a notification channel.
@@ -46,10 +45,6 @@ func NewNotifyHandler(service NotifyService) *NotifyHandler {
 // RegisterRoutes mounts the 8 notification routes onto engine.
 func (handler *NotifyHandler) RegisterRoutes(engine *gin.Engine) {
 	engine.GET("/api/notify/meta", handler.meta)
-	engine.GET("/api/notify/channels", handler.listChannels)
-	engine.POST("/api/notify/channels", handler.createChannel)
-	engine.PATCH("/api/notify/channels/:id", handler.updateChannel)
-	engine.DELETE("/api/notify/channels/:id", handler.deleteChannel)
 	engine.POST("/api/notify/channels/:id/test", handler.testChannel)
 	engine.GET("/api/notify/deliveries", handler.listDeliveries)
 	engine.POST("/api/notify/deliveries/:id/retry", handler.retryDelivery)
@@ -88,7 +83,7 @@ func (handler *NotifyHandler) createChannel(ginCtx *gin.Context) {
 }
 
 func (handler *NotifyHandler) updateChannel(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid channel id")
+	id, ok := parsePathID(ginCtx, "id", "invalid channel id")
 	if !ok {
 		return
 	}
@@ -106,7 +101,7 @@ func (handler *NotifyHandler) updateChannel(ginCtx *gin.Context) {
 }
 
 func (handler *NotifyHandler) deleteChannel(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid channel id")
+	id, ok := parsePathID(ginCtx, "id", "invalid channel id")
 	if !ok {
 		return
 	}
@@ -118,7 +113,7 @@ func (handler *NotifyHandler) deleteChannel(ginCtx *gin.Context) {
 }
 
 func (handler *NotifyHandler) testChannel(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid channel id")
+	id, ok := parsePathID(ginCtx, "id", "invalid channel id")
 	if !ok {
 		return
 	}
@@ -131,12 +126,7 @@ func (handler *NotifyHandler) testChannel(ginCtx *gin.Context) {
 }
 
 func (handler *NotifyHandler) listDeliveries(ginCtx *gin.Context) {
-	var channelID int64
-	if raw := ginCtx.Query("channel_id"); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil {
-			channelID = parsed
-		}
-	}
+	channelID := ginCtx.Query("channel_id")
 	page := queryPositiveInt(ginCtx, "page", 1)
 	pageSize := queryPositiveInt(ginCtx, "page_size", 50)
 	deliveries, total, err := handler.service.ListDeliveries(
@@ -160,7 +150,7 @@ func (handler *NotifyHandler) listDeliveries(ginCtx *gin.Context) {
 }
 
 func (handler *NotifyHandler) retryDelivery(ginCtx *gin.Context) {
-	id, ok := parsePositivePathInt64(ginCtx, "id", "invalid delivery id")
+	id, ok := parsePathID(ginCtx, "id", "invalid delivery id")
 	if !ok {
 		return
 	}

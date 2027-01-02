@@ -14,11 +14,12 @@ import (
 
 func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 	dataDir := t.TempDir()
-	taskID := "42"
-	explorationID := int64(73)
+	taskID := "abcdefghijklmno"
+	explorationID := "exploration0001"
+	archiveID := "archive00000001"
 	taskFile := filepath.Join(dataDir, "tasks", taskID, "uploads", "evidence.txt")
-	transcriptFile := filepath.Join(dataDir, "transcripts", "exp73-worker-1.jsonl")
-	unrelatedTranscript := filepath.Join(dataDir, "transcripts", "exp74-worker-1.jsonl")
+	transcriptFile := filepath.Join(dataDir, "transcripts", "exp"+explorationID+"-worker-1.jsonl")
+	unrelatedTranscript := filepath.Join(dataDir, "transcripts", "expother0000000a-worker-1.jsonl")
 	for path, body := range map[string]string{
 		taskFile:            "task evidence",
 		transcriptFile:      "transcript",
@@ -32,7 +33,7 @@ func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 		}
 	}
 
-	stage, err := stageTaskArchiveFiles(dataDir, 1, taskID, explorationID)
+	stage, err := stageTaskArchiveFiles(dataDir, archiveID, taskID, explorationID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,17 +47,17 @@ func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 		t.Fatalf("unrelated transcript was staged: %v", err)
 	}
 
-	archivePath := taskArchivePath(dataDir, 1, taskID)
+	archivePath := taskArchivePath(dataDir, archiveID, taskID)
 	streamPath := filepath.Join(stage.payload, filepath.FromSlash(pgdb.TaskArchiveLLMRecordsPath))
 	if err := os.MkdirAll(filepath.Dir(streamPath), archiveDirMode); err != nil {
 		t.Fatal(err)
 	}
-	streamBody := []byte("{\"id\":1,\"raw_request\":\"large\"}\n")
+	streamBody := []byte("{\"id\":\"abcdefghijklmno\",\"raw_request\":\"large\"}\n")
 	if err := os.WriteFile(streamPath, streamBody, archiveFileMode); err != nil {
 		t.Fatal(err)
 	}
 	snapshot := &pgdb.TaskArchiveSnapshot{
-		FormatVersion: pgdb.TaskArchiveFormatVersion, TaskID: 42, ExplorationID: explorationID,
+		FormatVersion: pgdb.TaskArchiveFormatVersion, TaskID: taskID, ExplorationID: explorationID,
 		StreamedTables: map[string]string{"llm_records": pgdb.TaskArchiveLLMRecordsPath},
 	}
 	original, compressed, checksum, err := writeTaskArchivePackage(archivePath, stage.payload, snapshot)
@@ -76,7 +77,7 @@ func TestTaskArchivePackageFilesRoundTrip(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(extracted, filepath.FromSlash(pgdb.TaskArchiveLLMRecordsPath))); err != nil || !bytes.Equal(got, streamBody) {
 		t.Fatalf("streamed LLM archive payload=%q err=%v", got, err)
 	}
-	installed, err := installTaskArchiveFiles(dataDir, extracted, taskID, 1)
+	installed, err := installTaskArchiveFiles(dataDir, extracted, taskID, archiveID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,13 +105,12 @@ func TestTaskArchivePackageSkipsSymlink(t *testing.T) {
 	if err := os.WriteFile(regular, []byte("keep me"), archiveFileMode); err != nil {
 		t.Fatal(err)
 	}
-	// A symbolic link appearing in the working directory should be skipped rather than failing the whole archive.
 	if err := os.Symlink(regular, filepath.Join(payload, "link.txt")); err != nil {
 		t.Skipf("symlink unsupported on this platform: %v", err)
 	}
 
 	archivePath := filepath.Join(dataDir, "archive.tar.zst")
-	snapshot := &pgdb.TaskArchiveSnapshot{FormatVersion: pgdb.TaskArchiveFormatVersion, TaskID: 42}
+	snapshot := &pgdb.TaskArchiveSnapshot{FormatVersion: pgdb.TaskArchiveFormatVersion, TaskID: "abcdefghijklmno"}
 	_, _, checksum, err := writeTaskArchivePackage(archivePath, payload, snapshot)
 	if err != nil {
 		t.Fatalf("archive should skip symlink, not fail: %v", err)
@@ -129,8 +129,10 @@ func TestTaskArchivePackageSkipsSymlink(t *testing.T) {
 
 func TestTaskArchiveStageJournalRollsBackInterruptedMoves(t *testing.T) {
 	dataDir := t.TempDir()
-	taskFile := filepath.Join(dataDir, "tasks", "42", "evidence.txt")
-	transcriptFile := filepath.Join(dataDir, "transcripts", "exp73-worker.jsonl")
+	taskID := "abcdefghijklmno"
+	explorationID := "exploration0001"
+	taskFile := filepath.Join(dataDir, "tasks", taskID, "evidence.txt")
+	transcriptFile := filepath.Join(dataDir, "transcripts", "exp"+explorationID+"-worker.jsonl")
 	for _, path := range []string{taskFile, transcriptFile} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
@@ -139,7 +141,7 @@ func TestTaskArchiveStageJournalRollsBackInterruptedMoves(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	stage, err := stageTaskArchiveFiles(dataDir, 9, "42", 73)
+	stage, err := stageTaskArchiveFiles(dataDir, "archive00000009", taskID, explorationID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,19 +169,21 @@ func TestTaskArchiveStageJournalRollsBackInterruptedMoves(t *testing.T) {
 
 func TestTaskArchiveRestoreJournalRollsBackInterruptedInstall(t *testing.T) {
 	dataDir := t.TempDir()
-	extracted := filepath.Join(dataDir, "archives", "tasks", ".restore", "11-test")
-	source := filepath.Join(extracted, "files", "tasks", "42", "evidence.txt")
+	taskID := "abcdefghijklmno"
+	archiveID := "archive00000011"
+	extracted := filepath.Join(dataDir, "archives", "tasks", ".restore", archiveID+"-test")
+	source := filepath.Join(extracted, "files", "tasks", taskID, "evidence.txt")
 	if err := os.MkdirAll(filepath.Dir(source), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(source, []byte("evidence"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err := installTaskArchiveFiles(dataDir, extracted, "42", 11)
+	_, err := installTaskArchiveFiles(dataDir, extracted, taskID, archiveID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	destination := filepath.Join(dataDir, "tasks", "42", "evidence.txt")
+	destination := filepath.Join(dataDir, "tasks", taskID, "evidence.txt")
 	if _, err := os.Stat(destination); err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +195,7 @@ func TestTaskArchiveRestoreJournalRollsBackInterruptedInstall(t *testing.T) {
 	if err := json.Unmarshal(raw, &journal); err != nil {
 		t.Fatal(err)
 	}
-	if journal.ArchiveID != 11 || len(journal.Moves) != 1 {
+	if journal.ArchiveID != archiveID || len(journal.Moves) != 1 {
 		t.Fatalf("unexpected restore journal: %+v", journal)
 	}
 	recovered := &taskArchiveRestoreFiles{extracted: extracted, moves: journal.Moves}
@@ -208,15 +212,16 @@ func TestTaskArchiveRestoreJournalRollsBackInterruptedInstall(t *testing.T) {
 
 func TestTaskArchiveDeletePackageCanResumeFromStagedPath(t *testing.T) {
 	dataDir := t.TempDir()
-	archivePath := taskArchivePath(dataDir, 21, "42")
+	archiveID := "archive00000021"
+	archivePath := taskArchivePath(dataDir, archiveID, "abcdefghijklmno")
 	if err := os.MkdirAll(filepath.Dir(archivePath), archiveDirMode); err != nil {
 		t.Fatal(err)
 	}
-	staged := archivePath + ".deleting-21"
+	staged := archivePath + ".deleting-" + archiveID
 	if err := os.WriteFile(staged, []byte("archive"), archiveFileMode); err != nil {
 		t.Fatal(err)
 	}
-	got, moved, err := stageTaskArchivePackageDelete(archivePath, 21)
+	got, moved, err := stageTaskArchivePackageDelete(archivePath, archiveID)
 	if err != nil || !moved || got != staged {
 		t.Fatalf("resume staged package path=%q moved=%v err=%v", got, moved, err)
 	}

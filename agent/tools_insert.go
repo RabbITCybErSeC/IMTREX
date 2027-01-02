@@ -91,12 +91,12 @@ type assetInputItem struct {
 	OpenPorts    []db.PortService `json:"open_ports"`
 
 	// ---- app ----
-	AppName     string `json:"app_name"`
-	BundleID    string `json:"bundle_id"`
-	Category    string `json:"category"`
-	Description string `json:"description"`
-	AppICP      string `json:"app_icp"`
-	CompanyID   *int64 `json:"company_id"` // explicit company link (app only; others auto-attribute via scope)
+	AppName     string  `json:"app_name"`
+	BundleID    string  `json:"bundle_id"`
+	Category    string  `json:"category"`
+	Description string  `json:"description"`
+	AppICP      string  `json:"app_icp"`
+	CompanyID   *string `json:"company_id"` // explicit company link (app only; others auto-attribute via scope)
 
 	// ---- service (http) ----
 	URL           string           `json:"url"`
@@ -216,7 +216,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 
 			type result struct {
 				Index int    `json:"index"`
-				ID    int64  `json:"id"`
+				ID    string `json:"id"`
 				Type  string `json:"type"`
 			}
 			type errEntry struct {
@@ -231,7 +231,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 			// Blocking rules = global union the task's block rules; allow rules = the task's allow rules.
 			blockRules, _ := t.as.ListAssetInterceptRules()
 			var allowRules []db.AssetInterceptRule
-			if t.taskID > 0 {
+			if t.taskID != "" {
 				if tb, ta, err := t.as.TaskInterceptRulesSplit(t.taskID); err == nil {
 					blockRules = append(blockRules, tb...)
 					allowRules = ta
@@ -250,7 +250,7 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				}
 
 				typ := strings.TrimSpace(item.Type)
-				var id int64
+				var id string
 				var err error
 
 				switch typ {
@@ -340,15 +340,15 @@ func (t *ToolSet) insertAssets() actool.CoreTool {
 				results = append(results, result{Index: i, ID: id, Type: typ})
 				t.writes.Assets++
 				t.anchorOwner(id)
-				if taskID > 0 {
-					var sourceNodeID *int64
-					if t.ownerNode > 0 {
+				if taskID != "" {
+					var sourceNodeID *string
+					if t.ownerNode != "" {
 						nodeID := t.ownerNode
 						sourceNodeID = &nodeID
 					}
 					summary := "registered by an agent through insert_assets"
-					if t.ownerNode > 0 {
-						summary = fmt.Sprintf("registered by worker intent #%d through insert_assets", t.ownerNode)
+					if t.ownerNode != "" {
+						summary = fmt.Sprintf("registered by worker intent #%s through insert_assets", t.ownerNode)
 					}
 					_ = t.as.SetTaskAssetSource(taskID, id, "agent", summary, sourceNodeID)
 				}
@@ -447,7 +447,7 @@ func (t *ToolSet) addTaskScope() actool.CoreTool {
 			if t.as == nil {
 				return actool.Errorf("add_task_scope is not enabled: AssetStore is not initialized"), nil
 			}
-			if t.taskID <= 0 {
+			if t.taskID == "" {
 				return actool.Errorf("add_task_scope needs task context (there is no current task)"), nil
 			}
 			type scopeEntry struct {
@@ -503,7 +503,7 @@ func (t *ToolSet) listUntestedAssets() actool.CoreTool {
 			if t.as == nil {
 				return actool.Errorf("list_untested_assets is not enabled: AssetStore is not initialized"), nil
 			}
-			if t.taskID <= 0 || t.ts == nil {
+			if t.taskID == "" || t.ts == nil {
 				return actool.Errorf("list_untested_assets needs task context"), nil
 			}
 			var a struct {
@@ -555,12 +555,12 @@ func (t *ToolSet) listAssets() actool.CoreTool {
 				return actool.Errorf("list_assets is not enabled: AssetStore is not initialized"), nil
 			}
 			var a struct {
-				DSL    string  `json:"dsl"`
-				Type   string  `json:"type"`
-				ID     int64   `json:"id"`
-				IDs    []int64 `json:"ids"`
-				Limit  int     `json:"limit"`
-				Offset int     `json:"offset"`
+				DSL    string   `json:"dsl"`
+				Type   string   `json:"type"`
+				ID     string   `json:"id"`
+				IDs    []string `json:"ids"`
+				Limit  int      `json:"limit"`
+				Offset int      `json:"offset"`
 			}
 			_ = json.Unmarshal(in, &a)
 			if a.Limit <= 0 {
@@ -573,8 +573,8 @@ func (t *ToolSet) listAssets() actool.CoreTool {
 			var assets []*db.Asset
 			var err error
 			switch {
-			case a.ID > 0:
-				assets, err = t.as.GetByIDsInScope(t.taskID, []int64{a.ID})
+			case a.ID != "":
+				assets, err = t.as.GetByIDsInScope(t.taskID, []string{a.ID})
 			case len(a.IDs) > 0:
 				assets, err = t.as.GetByIDsInScope(t.taskID, a.IDs)
 			case a.DSL != "":
@@ -617,7 +617,7 @@ func (t *ToolSet) listCompanies() actool.CoreTool {
 			}
 			q := strings.ToLower(strings.TrimSpace(a.Search))
 			type companyOut struct {
-				ID         int64    `json:"id"`
+				ID         string   `json:"id"`
 				Name       string   `json:"name"`
 				AssetCount int      `json:"asset_count"`
 				Scope      []string `json:"scope"`

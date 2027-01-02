@@ -44,12 +44,12 @@ const softTripAfter = 3
 // about which backends are broken.
 type Registry struct {
 	mu sync.Mutex
-	m  map[int64]*State
+	m  map[string]*State
 
 	// persist / forget mirror state to the DB so a cooling-off window survives a
 	// restart. Both may be nil (no DB); both are called off the hot path.
-	persist func(id int64, st State)
-	forget  func(id int64)
+	persist func(id string, st State)
+	forget  func(id string)
 
 	// softTrip / cooldown are the operator-set overrides (0 = use the built-in
 	// default / ladder). They live here rather than being read per failure because
@@ -99,8 +99,8 @@ func (r *Registry) coolFor(trips int) time.Duration {
 }
 
 // NewRegistry builds an empty registry. persist/forget may be nil.
-func NewRegistry(persist func(id int64, st State), forget func(id int64)) *Registry {
-	return &Registry{m: map[int64]*State{}, persist: persist, forget: forget}
+func NewRegistry(persist func(id string, st State), forget func(id string)) *Registry {
+	return &Registry{m: map[string]*State{}, persist: persist, forget: forget}
 }
 
 // Flush waits until every queued persistence callback has finished.
@@ -178,7 +178,7 @@ func (r *Registry) writeLoop() {
 }
 
 // Restore seeds state loaded from the DB at startup (bypasses persistence).
-func (r *Registry) Restore(id int64, st State) {
+func (r *Registry) Restore(id string, st State) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	cp := st
@@ -186,7 +186,7 @@ func (r *Registry) Restore(id int64, st State) {
 }
 
 // Get returns a copy of one profile's state.
-func (r *Registry) Get(id int64) State {
+func (r *Registry) Get(id string) State {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if st := r.m[id]; st != nil {
@@ -196,12 +196,12 @@ func (r *Registry) Get(id int64) State {
 }
 
 // IsOpen reports whether a profile is in its cooling-off window.
-func (r *Registry) IsOpen(id int64) bool { return r.Get(id).Open() }
+func (r *Registry) IsOpen(id string) bool { return r.Get(id).Open() }
 
 // RecordOutcome applies one provider call result using the same failover and
 // hard-failure rules as Pool. It returns true when the breaker just opened.
-func (r *Registry) RecordOutcome(ctx context.Context, id int64, err error) bool {
-	if r == nil || id <= 0 {
+func (r *Registry) RecordOutcome(ctx context.Context, id string, err error) bool {
+	if r == nil || id == "" {
 		return false
 	}
 	if err == nil || !shouldFailover(ctx, err) {
@@ -213,7 +213,7 @@ func (r *Registry) RecordOutcome(ctx context.Context, id int64, err error) bool 
 
 // Pass records a successful call: clears the failure counters so a profile that
 // recovers is fully trusted again (and drops the persisted row).
-func (r *Registry) Pass(id int64) {
+func (r *Registry) Pass(id string) {
 	r.mu.Lock()
 	st := r.m[id]
 	if st == nil || (st.Fails == 0 && st.Trips == 0 && st.OpenUntil.IsZero()) {
@@ -232,7 +232,7 @@ func (r *Registry) Pass(id int64) {
 // invalid key, missing model) which opens the breaker immediately; hard=false is a
 // transient one (429 / 5xx / network) that needs softTripAfter in a row. Returns
 // true when this call is what opened the breaker, so the caller can log it once.
-func (r *Registry) Trip(id int64, errMsg string, hard bool) (tripped bool) {
+func (r *Registry) Trip(id string, errMsg string, hard bool) (tripped bool) {
 	r.mu.Lock()
 	st := r.m[id]
 	if st == nil {
@@ -259,7 +259,7 @@ func (r *Registry) Trip(id int64, errMsg string, hard bool) (tripped bool) {
 }
 
 // Reset clears one profile's state — the UI's "Restore now" action.
-func (r *Registry) Reset(id int64) {
+func (r *Registry) Reset(id string) {
 	r.mu.Lock()
 	delete(r.m, id)
 	forget := r.forget
@@ -270,10 +270,10 @@ func (r *Registry) Reset(id int64) {
 }
 
 // Snapshot returns a copy of all tracked state, for the status API.
-func (r *Registry) Snapshot() map[int64]State {
+func (r *Registry) Snapshot() map[string]State {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make(map[int64]State, len(r.m))
+	out := make(map[string]State, len(r.m))
 	for id, st := range r.m {
 		out[id] = *st
 	}

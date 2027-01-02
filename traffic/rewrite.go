@@ -18,7 +18,7 @@ import (
 // encrypted in PostgreSQL and compiled into an immutable snapshot for the proxy
 // hot path.
 type RewriteRule struct {
-	ID        int64     `json:"id"`
+	ID        string    `json:"id"`
 	Name      string    `json:"name"`
 	Enabled   bool      `json:"enabled"`
 	Priority  int       `json:"priority"`
@@ -57,7 +57,7 @@ type CompiledRuleSet struct {
 }
 
 type compiledRule struct {
-	id       int64
+	id       string
 	priority int
 	matchers []compiledMatcher
 	actions  []compiledAction
@@ -446,20 +446,20 @@ func (set *CompiledRuleSet) ResponseRuleCount() int {
 // ApplyRequest runs the compiled request rules against a request. The caller
 // receives the applied rule IDs (in execution order), sensitive values written
 // by the rules, and whether a body action changed the body.
-func (set *CompiledRuleSet) ApplyRequest(method string, targetURL *url.URL, header http.Header, body *[]byte) ([]int64, []string, bool) {
+func (set *CompiledRuleSet) ApplyRequest(method string, targetURL *url.URL, header http.Header, body *[]byte) ([]string, []string, bool) {
 	return set.applyRequest(method, targetURL, header, body, false, nil)
 }
 
 // ApplyResponse runs the compiled response rules against a response.
-func (set *CompiledRuleSet) ApplyResponse(method string, targetURL *url.URL, status int, header http.Header, body *[]byte) ([]int64, []string, bool) {
+func (set *CompiledRuleSet) ApplyResponse(method string, targetURL *url.URL, status int, header http.Header, body *[]byte) ([]string, []string, bool) {
 	return set.applyResponse(method, targetURL, status, header, body, false)
 }
 
-func (set *CompiledRuleSet) applyRequest(method string, targetURL *url.URL, header http.Header, body *[]byte, stream bool, beforeFirstMatch func()) ([]int64, []string, bool) {
+func (set *CompiledRuleSet) applyRequest(method string, targetURL *url.URL, header http.Header, body *[]byte, stream bool, beforeFirstMatch func()) ([]string, []string, bool) {
 	if set == nil || targetURL == nil || header == nil {
 		return nil, nil, false
 	}
-	var applied []int64
+	var applied []string
 	var sensitive []string
 	bodyChanged := false
 	notified := false
@@ -481,11 +481,11 @@ func (set *CompiledRuleSet) applyRequest(method string, targetURL *url.URL, head
 	return applied, uniqueNonEmptyStrings(sensitive), bodyChanged
 }
 
-func (set *CompiledRuleSet) applyResponse(method string, targetURL *url.URL, status int, header http.Header, body *[]byte, stream bool) ([]int64, []string, bool) {
+func (set *CompiledRuleSet) applyResponse(method string, targetURL *url.URL, status int, header http.Header, body *[]byte, stream bool) ([]string, []string, bool) {
 	if set == nil || header == nil {
 		return nil, nil, false
 	}
-	var applied []int64
+	var applied []string
 	var sensitive []string
 	bodyChanged := false
 	for _, rule := range set.Response {
@@ -803,7 +803,7 @@ func (t *Traffic) RewriteCounters() RewriteCounters {
 
 // RewriteRuleIDsForExchange returns the applied rule IDs for one exchange in
 // ascending order.
-func (t *Traffic) RewriteRuleIDsForExchange(id string) ([]int64, error) {
+func (t *Traffic) RewriteRuleIDsForExchange(id string) ([]string, error) {
 	if t == nil || t.db == nil {
 		return nil, errors.New("traffic recording storage is unavailable")
 	}
@@ -812,9 +812,9 @@ func (t *Traffic) RewriteRuleIDsForExchange(id string) ([]int64, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	ids := []int64{}
+	ids := []string{}
 	for rows.Next() {
-		var ruleID int64
+		var ruleID string
 		if err := rows.Scan(&ruleID); err != nil {
 			return nil, err
 		}
@@ -829,8 +829,8 @@ func (t *Traffic) RewriteRuleIDsForExchange(id string) ([]int64, error) {
 // RewriteExchangeMeta adds rewrite audit metadata to one metadata row.
 type RewriteExchangeMeta struct {
 	ExchangeMeta
-	Rewritten      bool    `json:"rewritten"`
-	RewriteRuleIDs []int64 `json:"rewrite_rule_ids,omitempty"`
+	Rewritten      bool     `json:"rewritten"`
+	RewriteRuleIDs []string `json:"rewrite_rule_ids,omitempty"`
 }
 
 // NormalizeRewrittenFilter validates the rewritten list filter.
@@ -906,7 +906,7 @@ func (snapshot *originalRequestSnapshot) indexBody() string {
 
 type rewriteFlowState struct {
 	createdSeq     uint64
-	appliedRuleIDs []int64
+	appliedRuleIDs []string
 	sensitive      []string
 	original       *originalRequestSnapshot
 	snapshotBytes  int64
@@ -1015,7 +1015,7 @@ func (t *Traffic) attachOriginalSnapshot(flow *mproxy.Flow, snapshot *originalRe
 	t.rewriteSnapshotBytes += snapshot.bytes
 }
 
-func (t *Traffic) recordRewriteOutcome(flow *mproxy.Flow, appliedRuleIDs []int64, sensitive []string, requestPhase bool) {
+func (t *Traffic) recordRewriteOutcome(flow *mproxy.Flow, appliedRuleIDs []string, sensitive []string, requestPhase bool) {
 	if t == nil || flow == nil || (len(appliedRuleIDs) == 0 && len(sensitive) == 0) {
 		return
 	}
@@ -1068,9 +1068,9 @@ func (t *Traffic) releaseRewriteSnapshotLocked(state *rewriteFlowState) {
 	}
 }
 
-func appendUniqueRewriteIDs(existing []int64, additions ...int64) []int64 {
+func appendUniqueRewriteIDs(existing []string, additions ...string) []string {
 	for _, addition := range additions {
-		if containsInt64(existing, addition) {
+		if containsRewriteString(existing, addition) {
 			continue
 		}
 		existing = append(existing, addition)
@@ -1088,23 +1088,14 @@ func appendUniqueRewriteStrings(existing []string, additions ...string) []string
 	return existing
 }
 
-func containsInt64(values []int64, candidate int64) bool {
-	for _, value := range values {
-		if value == candidate {
-			return true
-		}
-	}
-	return false
-}
-
-func sortedUniqueRewriteIDs(ids []int64) []int64 {
+func sortedUniqueRewriteIDs(ids []string) []string {
 	if len(ids) == 0 {
 		return nil
 	}
-	seen := make(map[int64]struct{}, len(ids))
-	out := make([]int64, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if id < 0 {
+		if id == "" {
 			continue
 		}
 		if _, exists := seen[id]; exists {
@@ -1113,7 +1104,7 @@ func sortedUniqueRewriteIDs(ids []int64) []int64 {
 		seen[id] = struct{}{}
 		out = append(out, id)
 	}
-	sort.Slice(out, func(first, second int) bool { return out[first] < out[second] })
+	sort.Strings(out)
 	return out
 }
 

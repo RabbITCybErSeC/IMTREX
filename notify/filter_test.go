@@ -65,8 +65,8 @@ func TestMatchScopeRestrictions(t *testing.T) {
 	ev := Snapshot{
 		Kind:      EventFindingCreated,
 		Severity:  "high",
-		TaskID:    7,
-		AssetIDs:  []int64{10, 20},
+		TaskID:    "t7",
+		AssetIDs:  []string{"a10", "a20"},
 		VulnClass: "SQL injection",
 	}
 	cases := []struct {
@@ -75,13 +75,13 @@ func TestMatchScopeRestrictions(t *testing.T) {
 		expect bool
 	}{
 		{"empty scope = unrestricted", Filter{}, true},
-		{"task matches", Filter{TaskIDs: []int64{7}}, true},
-		{"task does not match", Filter{TaskIDs: []int64{8}}, false},
-		{"multi-select containing a match", Filter{TaskIDs: []int64{8, 7}}, true},
-		{"assets intersect", Filter{AssetIDs: []int64{20, 99}}, true},
-		{"assets do not intersect", Filter{AssetIDs: []int64{99}}, false},
-		{"task and asset both match", Filter{TaskIDs: []int64{7}, AssetIDs: []int64{10}}, true},
-		{"task matches but asset does not", Filter{TaskIDs: []int64{7}, AssetIDs: []int64{99}}, false},
+		{"task matches", Filter{TaskIDs: []string{"t7"}}, true},
+		{"task does not match", Filter{TaskIDs: []string{"t8"}}, false},
+		{"multi-select containing a match", Filter{TaskIDs: []string{"t8", "t7"}}, true},
+		{"assets intersect", Filter{AssetIDs: []string{"a20", "a99"}}, true},
+		{"assets do not intersect", Filter{AssetIDs: []string{"a99"}}, false},
+		{"task and asset both match", Filter{TaskIDs: []string{"t7"}, AssetIDs: []string{"a10"}}, true},
+		{"task matches but asset does not", Filter{TaskIDs: []string{"t7"}, AssetIDs: []string{"a99"}}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

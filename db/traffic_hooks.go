@@ -6,17 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
+
+	"ganigeorgiev.com/pocketbase/dbx"
+	"ganigeorgiev.com/pocketbase/pocketbase/core"
 )
 
 const (
 	MaxTrafficTamperHooks        = 100
 	MaxEnabledTrafficTamperHooks = 50
-)
-
-const (
-	trafficTamperHookSourceAAD        = "traffic_tamper_hooks.source"
-	trafficTamperHookVersionSourceAAD = "traffic_tamper_hook_versions.source"
 )
 
 var (
@@ -27,362 +24,313 @@ var (
 	ErrTrafficHookSourceRequired  = errors.New("traffic hook source is required")
 )
 
-// TrafficHook is one stored tampering hook with its source already decrypted.
-type TrafficHook struct {
-	ID          int64
-	Name        string
-	Description string
-	Phase       string
-	Enabled     bool
-	Source      string
-	Version     int
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-}
-
-// TrafficHookVersion is one immutable hook source revision. Rollback and update
-// append a new version instead of modifying older revisions.
-type TrafficHookVersion struct {
-	ID        int64
-	HookID    int64
-	Version   int
-	Source    string
-	Note      string
-	CreatedAt time.Time
-}
-
 const (
-	trafficHookColumns        = `id, name, description, phase, enabled, source_enc, current_version, created_at, updated_at`
-	trafficHookVersionColumns = `id, hook_id, version, source_enc, note, created_at`
+	trafficHookColumns = `id, COALESCE(name, ''), COALESCE(description, ''), COALESCE(phase, ''),
+	enabled, COALESCE(source_enc, ''), COALESCE(current_version, 0), COALESCE(created, ''), COALESCE(updated, '')`
+	trafficHookVersionColumns = `id, COALESCE(hook_id, ''), COALESCE(version, 0), COALESCE(source_enc, ''),
+	COALESCE(note, ''), COALESCE(created, '')`
 )
 
-func (d *DB) scanTrafficHook(row interface{ Scan(...any) error }) (*TrafficHook, error) {
-	var hook TrafficHook
-	var sourceCipher string
-	if err := row.Scan(&hook.ID, &hook.Name, &hook.Description, &hook.Phase, &hook.Enabled,
-		&sourceCipher, &hook.Version, &hook.CreatedAt, &hook.UpdatedAt); err != nil {
+func (store *Store) scanTrafficHook(row interface{ Scan(...any) error }) (*TrafficHook, error) {
+	hook := TrafficHook{}
+	var sourceCipher, created, updated string
+	var enabled int
+	if err := row.Scan(&hook.ID, &hook.Name, &hook.Description, &hook.Phase, &enabled,
+		&sourceCipher, &hook.Version, &created, &updated); err != nil {
 		return nil, err
 	}
-	source, err := d.openText(sourceCipher, trafficTamperHookSourceAAD)
+	hook.Enabled = enabled != 0
+	source, err := store.openText(sourceCipher, trafficTamperHookSourceAAD)
 	if err != nil {
-		return nil, fmt.Errorf("open traffic hook %d source: %w", hook.ID, err)
+		return nil, fmt.Errorf("open traffic hook %s source: %w", hook.ID, err)
 	}
 	hook.Source = source
+	hook.CreatedAt = parsePBTime(created)
+	hook.UpdatedAt = parsePBTime(updated)
 	return &hook, nil
 }
 
-func (d *DB) scanTrafficHookVersion(row interface{ Scan(...any) error }) (*TrafficHookVersion, error) {
-	var version TrafficHookVersion
-	var sourceCipher string
-	if err := row.Scan(&version.ID, &version.HookID, &version.Version,
-		&sourceCipher, &version.Note, &version.CreatedAt); err != nil {
+func (store *Store) scanTrafficHookVersion(row interface{ Scan(...any) error }) (*TrafficHookVersion, error) {
+	version := TrafficHookVersion{}
+	var sourceCipher, created string
+	if err := row.Scan(&version.ID, &version.HookID, &version.Version, &sourceCipher, &version.Note, &created); err != nil {
 		return nil, err
 	}
-	source, err := d.openText(sourceCipher, trafficTamperHookVersionSourceAAD)
+	source, err := store.openText(sourceCipher, trafficTamperHookVersionSourceAAD)
 	if err != nil {
-		return nil, fmt.Errorf("open traffic hook %d version %d source: %w", version.HookID, version.Version, err)
+		return nil, fmt.Errorf("open traffic hook %s version %d source: %w", version.HookID, version.Version, err)
 	}
 	version.Source = source
+	version.CreatedAt = parsePBTime(created)
 	return &version, nil
 }
 
-func (d *DB) ListTrafficHooks(ctx context.Context) ([]TrafficHook, error) {
-	rows, err := d.QueryContext(ctx, `SELECT `+trafficHookColumns+` FROM traffic_tamper_hooks ORDER BY id ASC`)
+func (store *Store) ListTrafficHooks(ctx context.Context) ([]TrafficHook, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	rows, err := store.NonconcurrentDB().NewQuery(
+		`SELECT ` + trafficHookColumns + ` FROM traffic_tamper_hooks ORDER BY rowid ASC`,
+	).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	hooks := []TrafficHook{}
 	for rows.Next() {
-		hook, err := d.scanTrafficHook(rows)
+		hook, err := store.scanTrafficHook(rows)
 		if err != nil {
 			return nil, err
 		}
 		hooks = append(hooks, *hook)
 	}
-	if err := rows.Err(); err != nil {
+	return hooks, rows.Err()
+}
+
+func (store *Store) GetTrafficHook(ctx context.Context, id string) (*TrafficHook, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return hooks, nil
-}
-
-func (d *DB) GetTrafficHook(ctx context.Context, id int64) (*TrafficHook, error) {
-	hook, err := d.scanTrafficHook(d.QueryRowContext(ctx,
-		`SELECT `+trafficHookColumns+` FROM traffic_tamper_hooks WHERE id=$1`, id))
-	if errors.Is(err, sql.ErrNoRows) {
+	rows, err := store.NonconcurrentDB().NewQuery(
+		`SELECT ` + trafficHookColumns + ` FROM traffic_tamper_hooks WHERE id = {:id}`,
+	).Bind(dbx.Params{"id": id}).Rows()
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
 		return nil, nil
 	}
-	return hook, err
+	return store.scanTrafficHook(rows)
 }
 
-func (d *DB) CreateTrafficHook(ctx context.Context, hook TrafficHook) (*TrafficHook, error) {
+func (store *Store) CreateTrafficHook(ctx context.Context, hook TrafficHook) (*TrafficHook, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if strings.TrimSpace(hook.Source) == "" {
 		return nil, ErrTrafficHookSourceRequired
 	}
-	tx, err := d.BeginTx(ctx, nil)
+	var id string
+	err := store.withTransaction("create traffic hook", func(txApp core.App) error {
+		var total int
+		if err := txApp.NonconcurrentDB().NewQuery(
+			`SELECT COUNT(*) FROM traffic_tamper_hooks`,
+		).Row(&total); err != nil {
+			return err
+		}
+		if total >= MaxTrafficTamperHooks {
+			return ErrTrafficHookLimit
+		}
+		record, err := createRecord(txApp, "traffic_tamper_hooks", map[string]any{
+			"name": hook.Name, "description": hook.Description, "phase": hook.Phase,
+			"enabled": false, "source_enc": hook.Source, "current_version": 1,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := createRecord(txApp, "traffic_tamper_hook_versions", map[string]any{
+			"hook_id": record.Id, "version": 1, "source_enc": hook.Source, "note": "initial",
+		}); err != nil {
+			return err
+		}
+		id = record.Id
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	var total int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM traffic_tamper_hooks`).Scan(&total); err != nil {
-		return nil, err
-	}
-	if total >= MaxTrafficTamperHooks {
-		return nil, ErrTrafficHookLimit
-	}
-	sourceCipher, err := d.sealText(hook.Source, trafficTamperHookSourceAAD)
-	if err != nil {
-		return nil, err
-	}
-	versionCipher, err := d.sealText(hook.Source, trafficTamperHookVersionSourceAAD)
-	if err != nil {
-		return nil, err
-	}
-	// Newly created hooks always start disabled regardless of the caller input.
-	var id int64
-	var createdAt, updatedAt time.Time
-	if err := tx.QueryRowContext(ctx, `
-INSERT INTO traffic_tamper_hooks(name, description, phase, enabled, source_enc, current_version)
-VALUES ($1, $2, $3, false, $4, 1)
-RETURNING id, created_at, updated_at`,
-		hook.Name, hook.Description, hook.Phase, sourceCipher).Scan(&id, &createdAt, &updatedAt); err != nil {
-		return nil, err
-	}
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO traffic_tamper_hook_versions(hook_id, version, source_enc, note)
-VALUES ($1, 1, $2, 'initial')`, id, versionCipher); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	hook.ID = id
-	hook.Enabled = false
-	hook.Version = 1
-	hook.CreatedAt = createdAt
-	hook.UpdatedAt = updatedAt
-	return &hook, nil
+	return store.GetTrafficHook(ctx, id)
 }
 
-func (d *DB) UpdateTrafficHook(ctx context.Context, hook TrafficHook) (*TrafficHook, error) {
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
+func (store *Store) UpdateTrafficHook(ctx context.Context, hook TrafficHook) (*TrafficHook, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	var currentlyEnabled bool
-	var createdAt time.Time
-	var currentVersion int
-	var currentSourceCipher string
-	if err := tx.QueryRowContext(ctx, `
-SELECT enabled, created_at, current_version, source_enc
-FROM traffic_tamper_hooks WHERE id=$1 FOR UPDATE`, hook.ID).
-		Scan(&currentlyEnabled, &createdAt, &currentVersion, &currentSourceCipher); err != nil {
+	err := store.withTransaction("update traffic hook", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("traffic_tamper_hooks", hook.ID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrTrafficHookNotFound
+			return ErrTrafficHookNotFound
 		}
-		return nil, err
-	}
-	if hook.Enabled && !currentlyEnabled {
-		var enabled int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM traffic_tamper_hooks WHERE enabled AND id<>$1`, hook.ID).Scan(&enabled); err != nil {
-			return nil, err
+		if err != nil {
+			return err
 		}
-		if enabled >= MaxEnabledTrafficTamperHooks {
-			return nil, ErrTrafficHookEnabledLimit
+		if hook.Enabled && !record.GetBool("enabled") {
+			var enabled int
+			if err := txApp.NonconcurrentDB().NewQuery(
+				`SELECT COUNT(*) FROM traffic_tamper_hooks WHERE enabled = true AND id != {:id}`,
+			).Bind(dbx.Params{"id": hook.ID}).Row(&enabled); err != nil {
+				return err
+			}
+			if enabled >= MaxEnabledTrafficTamperHooks {
+				return ErrTrafficHookEnabledLimit
+			}
 		}
-	}
-	currentSource, err := d.openText(currentSourceCipher, trafficTamperHookSourceAAD)
+		currentSource, err := store.openText(record.GetString("source_enc"), trafficTamperHookSourceAAD)
+		if err != nil {
+			return fmt.Errorf("open traffic hook %s source: %w", hook.ID, err)
+		}
+		version := record.GetInt("current_version")
+		if hook.Source != "" && hook.Source != currentSource {
+			record.Set("source_enc", hook.Source)
+			version++
+			if _, err := createRecord(txApp, "traffic_tamper_hook_versions", map[string]any{
+				"hook_id": hook.ID, "version": version, "source_enc": hook.Source, "note": "update",
+			}); err != nil {
+				return err
+			}
+		}
+		record.Set("name", hook.Name)
+		record.Set("description", hook.Description)
+		record.Set("phase", hook.Phase)
+		record.Set("enabled", hook.Enabled)
+		record.Set("current_version", version)
+		return txApp.Save(record)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("open traffic hook %d source: %w", hook.ID, err)
-	}
-	sourceCipher := currentSourceCipher
-	version := currentVersion
-	if hook.Source != "" && hook.Source != currentSource {
-		sourceCipher, err = d.sealText(hook.Source, trafficTamperHookSourceAAD)
-		if err != nil {
-			return nil, err
-		}
-		versionCipher, err := d.sealText(hook.Source, trafficTamperHookVersionSourceAAD)
-		if err != nil {
-			return nil, err
-		}
-		version = currentVersion + 1
-		if _, err := tx.ExecContext(ctx, `
-INSERT INTO traffic_tamper_hook_versions(hook_id, version, source_enc, note)
-VALUES ($1, $2, $3, 'update')`, hook.ID, version, versionCipher); err != nil {
-			return nil, err
-		}
-	}
-	var updatedAt time.Time
-	if err := tx.QueryRowContext(ctx, `
-UPDATE traffic_tamper_hooks
-SET name=$2, description=$3, phase=$4, enabled=$5, source_enc=$6, current_version=$7
-WHERE id=$1
-RETURNING updated_at`,
-		hook.ID, hook.Name, hook.Description, hook.Phase, hook.Enabled, sourceCipher, version).Scan(&updatedAt); err != nil {
 		return nil, err
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	if hook.Source == "" {
-		hook.Source = currentSource
-	}
-	hook.Version = version
-	hook.CreatedAt = createdAt
-	hook.UpdatedAt = updatedAt
-	return &hook, nil
+	return store.GetTrafficHook(ctx, hook.ID)
 }
 
-func (d *DB) SetTrafficHookEnabled(ctx context.Context, id int64, enabled bool) (*TrafficHook, error) {
-	tx, err := d.BeginTx(ctx, nil)
+func (store *Store) SetTrafficHookEnabled(ctx context.Context, id string, enabled bool) (*TrafficHook, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	err := store.withTransaction("toggle traffic hook", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("traffic_tamper_hooks", id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTrafficHookNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if enabled && !record.GetBool("enabled") {
+			var active int
+			if err := txApp.NonconcurrentDB().NewQuery(
+				`SELECT COUNT(*) FROM traffic_tamper_hooks WHERE enabled = true AND id != {:id}`,
+			).Bind(dbx.Params{"id": id}).Row(&active); err != nil {
+				return err
+			}
+			if active >= MaxEnabledTrafficTamperHooks {
+				return ErrTrafficHookEnabledLimit
+			}
+		}
+		record.Set("enabled", enabled)
+		return txApp.Save(record)
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	hook, err := d.scanTrafficHook(tx.QueryRowContext(ctx,
-		`SELECT `+trafficHookColumns+` FROM traffic_tamper_hooks WHERE id=$1 FOR UPDATE`, id))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrTrafficHookNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	if enabled && !hook.Enabled {
-		var active int
-		if err := tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM traffic_tamper_hooks WHERE enabled AND id<>$1`, id).Scan(&active); err != nil {
-			return nil, err
-		}
-		if active >= MaxEnabledTrafficTamperHooks {
-			return nil, ErrTrafficHookEnabledLimit
-		}
-	}
-	if err := tx.QueryRowContext(ctx,
-		`UPDATE traffic_tamper_hooks SET enabled=$2 WHERE id=$1 RETURNING updated_at`, id, enabled).
-		Scan(&hook.UpdatedAt); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	hook.Enabled = enabled
-	return hook, nil
+	return store.GetTrafficHook(ctx, id)
 }
 
-func (d *DB) DeleteTrafficHook(ctx context.Context, id int64) error {
-	result, err := d.ExecContext(ctx, `DELETE FROM traffic_tamper_hooks WHERE id=$1`, id)
-	if err != nil {
+func (store *Store) DeleteTrafficHook(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if affected == 0 {
-		return ErrTrafficHookNotFound
-	}
-	return nil
+	return store.withTransaction("delete traffic hook", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("traffic_tamper_hooks", id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrTrafficHookNotFound
+		}
+		if err != nil {
+			return err
+		}
+		return txApp.Delete(record)
+	})
 }
 
-func (d *DB) ListTrafficHookVersions(ctx context.Context, hookID int64) ([]TrafficHookVersion, error) {
-	hook, err := d.GetTrafficHook(ctx, hookID)
+func (store *Store) ListTrafficHookVersions(ctx context.Context, hookID string) ([]TrafficHookVersion, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	hook, err := store.GetTrafficHook(ctx, hookID)
 	if err != nil {
 		return nil, err
 	}
 	if hook == nil {
 		return nil, ErrTrafficHookNotFound
 	}
-	rows, err := d.QueryContext(ctx,
-		`SELECT `+trafficHookVersionColumns+` FROM traffic_tamper_hook_versions WHERE hook_id=$1 ORDER BY version DESC`, hookID)
+	rows, err := store.NonconcurrentDB().NewQuery(
+		`SELECT ` + trafficHookVersionColumns + ` FROM traffic_tamper_hook_versions WHERE hook_id = {:hook} ORDER BY version DESC`,
+	).Bind(dbx.Params{"hook": hookID}).Rows()
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	versions := []TrafficHookVersion{}
 	for rows.Next() {
-		version, err := d.scanTrafficHookVersion(rows)
+		version, err := store.scanTrafficHookVersion(rows)
 		if err != nil {
 			return nil, err
 		}
 		versions = append(versions, *version)
 	}
-	if err := rows.Err(); err != nil {
+	return versions, rows.Err()
+}
+
+func (store *Store) GetTrafficHookVersion(ctx context.Context, hookID string, version int) (*TrafficHookVersion, error) {
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	return versions, nil
-}
-
-func (d *DB) GetTrafficHookVersion(ctx context.Context, hookID int64, version int) (*TrafficHookVersion, error) {
-	record, err := d.scanTrafficHookVersion(d.QueryRowContext(ctx,
-		`SELECT `+trafficHookVersionColumns+` FROM traffic_tamper_hook_versions WHERE hook_id=$1 AND version=$2`,
-		hookID, version))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+	rows, err := store.NonconcurrentDB().NewQuery(
+		`SELECT ` + trafficHookVersionColumns + ` FROM traffic_tamper_hook_versions WHERE hook_id = {:hook} AND version = {:version}`,
+	).Bind(dbx.Params{"hook": hookID, "version": version}).Rows()
+	if err != nil {
+		return nil, err
 	}
-	return record, err
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, rows.Err()
+	}
+	return store.scanTrafficHookVersion(rows)
 }
 
-func (d *DB) RollbackTrafficHook(ctx context.Context, hookID int64, targetVersion int) (*TrafficHook, error) {
+func (store *Store) RollbackTrafficHook(ctx context.Context, hookID string, targetVersion int) (*TrafficHook, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if targetVersion <= 0 {
 		return nil, ErrTrafficHookVersionNotFound
 	}
-	tx, err := d.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	hook, err := d.scanTrafficHook(tx.QueryRowContext(ctx,
-		`SELECT `+trafficHookColumns+` FROM traffic_tamper_hooks WHERE id=$1 FOR UPDATE`, hookID))
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrTrafficHookNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	var targetCipher string
-	if err := tx.QueryRowContext(ctx, `
-SELECT source_enc FROM traffic_tamper_hook_versions
-WHERE hook_id=$1 AND version=$2 FOR UPDATE`, hookID, targetVersion).Scan(&targetCipher); err != nil {
+	err := store.withTransaction("rollback traffic hook", func(txApp core.App) error {
+		record, err := txApp.FindRecordById("traffic_tamper_hooks", hookID)
 		if errors.Is(err, sql.ErrNoRows) {
-			return nil, ErrTrafficHookVersionNotFound
+			return ErrTrafficHookNotFound
 		}
-		return nil, err
-	}
-	restoredSource, err := d.openText(targetCipher, trafficTamperHookVersionSourceAAD)
+		if err != nil {
+			return err
+		}
+		versionRecord, err := findByFilter(txApp, "traffic_tamper_hook_versions",
+			"hook_id = {:hook} && version = {:version}",
+			dbx.Params{"hook": hookID, "version": targetVersion})
+		if err != nil {
+			return err
+		}
+		if versionRecord == nil {
+			return ErrTrafficHookVersionNotFound
+		}
+		restoredSource, err := store.openText(versionRecord.GetString("source_enc"), trafficTamperHookVersionSourceAAD)
+		if err != nil {
+			return fmt.Errorf("open traffic hook %s version %d source: %w", hookID, targetVersion, err)
+		}
+		newVersion := record.GetInt("current_version") + 1
+		if _, err := createRecord(txApp, "traffic_tamper_hook_versions", map[string]any{
+			"hook_id": hookID, "version": newVersion, "source_enc": restoredSource,
+			"note": fmt.Sprintf("rollback to version %d", targetVersion),
+		}); err != nil {
+			return err
+		}
+		record.Set("source_enc", restoredSource)
+		record.Set("current_version", newVersion)
+		return txApp.Save(record)
+	})
 	if err != nil {
-		return nil, fmt.Errorf("open traffic hook %d version %d source: %w", hookID, targetVersion, err)
-	}
-	hookSourceCipher, err := d.sealText(restoredSource, trafficTamperHookSourceAAD)
-	if err != nil {
 		return nil, err
 	}
-	versionSourceCipher, err := d.sealText(restoredSource, trafficTamperHookVersionSourceAAD)
-	if err != nil {
-		return nil, err
-	}
-	newVersion := hook.Version + 1
-	if _, err := tx.ExecContext(ctx, `
-INSERT INTO traffic_tamper_hook_versions(hook_id, version, source_enc, note)
-VALUES ($1, $2, $3, $4)`, hookID, newVersion, versionSourceCipher, fmt.Sprintf("rollback to version %d", targetVersion)); err != nil {
-		return nil, err
-	}
-	var updatedAt time.Time
-	if err := tx.QueryRowContext(ctx, `
-UPDATE traffic_tamper_hooks
-SET source_enc=$2, current_version=$3
-WHERE id=$1
-RETURNING updated_at`, hookID, hookSourceCipher, newVersion).Scan(&updatedAt); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	hook.Source = restoredSource
-	hook.Version = newVersion
-	hook.UpdatedAt = updatedAt
-	return hook, nil
+	return store.GetTrafficHook(ctx, hookID)
 }

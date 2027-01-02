@@ -7,7 +7,6 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"strconv"
 	"strings"
 	"syscall"
 
@@ -60,11 +59,7 @@ func configFromEnv() (sandbox.ProxyConfig, error) {
 		}
 	}
 	if taskID := strings.TrimSpace(os.Getenv("IMTREX_TASK_ID")); taskID != "" {
-		parsed, err := strconv.ParseInt(taskID, 10, 64)
-		if err != nil || parsed < 0 {
-			return sandbox.ProxyConfig{}, fmt.Errorf("invalid IMTREX_TASK_ID %q", taskID)
-		}
-		policy.TaskID = parsed
+		policy.TaskID = taskID
 	}
 	if resolver := strings.TrimSpace(os.Getenv("IMTREX_TASK_DNS")); resolver != "" {
 		policy.DNSResolver = resolver

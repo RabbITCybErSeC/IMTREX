@@ -2,7 +2,6 @@ package intercept_test
 
 import (
 	"context"
-	"strconv"
 	"testing"
 	"time"
 
@@ -12,16 +11,7 @@ import (
 
 func openTurboTestDatabase(t *testing.T) *db.DB {
 	t.Helper()
-	dsn, _, err := db.DSN()
-	if err != nil {
-		t.Skip("no test database configured")
-	}
-	database, err := db.Open(dsn)
-	if err != nil {
-		t.Skipf("postgres unavailable (%v) - skipping", err)
-	}
-	t.Cleanup(func() { _ = database.Close() })
-	return database
+	return db.OpenTest(t)
 }
 
 func createTurboTestTask(t *testing.T, database *db.DB, turbo bool) *db.Task {
@@ -30,11 +20,9 @@ func createTurboTestTask(t *testing.T, database *db.DB, turbo bool) *db.Task {
 	if err != nil {
 		t.Fatalf("CreateTaskWithOptions: %v", err)
 	}
-	taskID := strconv.FormatInt(task.ID, 10)
+	taskID := task.ID
 	t.Cleanup(func() {
-		_, _ = database.Exec(`DELETE FROM intercept_pending WHERE task_id=$1`, taskID)
-		_, _ = database.Exec(`DELETE FROM target_pins WHERE scope_type='task' AND scope_id=$1`, taskID)
-		_ = database.DeleteTask(task.ID)
+		_ = database.DeleteTask(taskID)
 	})
 	return task
 }
@@ -44,9 +32,9 @@ func TestTurboTargetGateAutoApprovesRoutineTargetAndPinsWithoutAllowRule(t *test
 	store.setTurbo(true)
 	resolver := newFakeResolver()
 	resolver.set("turbo.example.com", "203.0.113.50")
-	approver := &fakeApprover{approve: true, approvalID: 501}
+	approver := &fakeApprover{approve: true, approvalID: "501"}
 	gate := &intercept.TargetGate{Store: store, Resolver: resolver, Approver: approver}
-	scope := intercept.TargetScope{TaskID: 20}
+	scope := intercept.TargetScope{TaskID: "20"}
 	target := intercept.Target{Key: intercept.TargetKey{Host: "turbo.example.com", Port: 443}}
 
 	decisions, err := gate.CheckTargets(context.Background(), scope, []intercept.Target{target})
@@ -80,9 +68,9 @@ func TestTurboTargetGateStillBlocksBlockedTargets(t *testing.T) {
 		store.setTurbo(true)
 		store.blockRules = []db.AssetInterceptRule{{Enabled: true, Kind: "exact_domain", Pattern: "blocked.example.com", Note: "blocked domain"}}
 		resolver := newFakeResolver()
-		approver := &fakeApprover{approve: true, approvalID: 1}
+		approver := &fakeApprover{approve: true, approvalID: "1"}
 		gate := &intercept.TargetGate{Store: store, Resolver: resolver, Approver: approver}
-		decisions, err := gate.CheckTargets(context.Background(), intercept.TargetScope{TaskID: 21}, []intercept.Target{
+		decisions, err := gate.CheckTargets(context.Background(), intercept.TargetScope{TaskID: "21"}, []intercept.Target{
 			{Key: intercept.TargetKey{Host: "blocked.example.com", Port: 443}},
 		})
 		if intercept.TargetErrorCode(err) != intercept.TargetErrorDenied {
@@ -102,9 +90,9 @@ func TestTurboTargetGateStillBlocksBlockedTargets(t *testing.T) {
 		store.blockRules = []db.AssetInterceptRule{{Enabled: true, Kind: "cidr", Pattern: "10.0.0.0/8", Note: "internal range"}}
 		resolver := newFakeResolver()
 		resolver.set("resolved-blocked.example.com", "10.2.3.4")
-		approver := &fakeApprover{approve: true, approvalID: 2}
+		approver := &fakeApprover{approve: true, approvalID: "2"}
 		gate := &intercept.TargetGate{Store: store, Resolver: resolver, Approver: approver}
-		decisions, err := gate.CheckTargets(context.Background(), intercept.TargetScope{TaskID: 22}, []intercept.Target{
+		decisions, err := gate.CheckTargets(context.Background(), intercept.TargetScope{TaskID: "22"}, []intercept.Target{
 			{Key: intercept.TargetKey{Host: "resolved-blocked.example.com", Port: 443}},
 		})
 		if intercept.TargetErrorCode(err) != intercept.TargetErrorDenied {
@@ -128,16 +116,16 @@ func TestTurboTargetGateSwitchOffRestoresHumanWait(t *testing.T) {
 	resolver := newFakeResolver()
 	resolver.set("first.example.com", "203.0.113.60")
 	resolver.set("second.example.com", "203.0.113.61")
-	approver := &fakeApprover{approve: true, approvalID: 7}
+	approver := &fakeApprover{approve: true, approvalID: "7"}
 	gate := &intercept.TargetGate{Store: store, Resolver: resolver, Approver: approver}
-	scope := intercept.TargetScope{TaskID: 23}
+	scope := intercept.TargetScope{TaskID: "23"}
 
 	if _, err := gate.CheckTargets(context.Background(), scope, []intercept.Target{{Key: intercept.TargetKey{Host: "first.example.com", Port: 443}}}); err != nil {
 		t.Fatalf("first CheckTargets: %v", err)
 	}
 	store.setTurbo(false)
 	approver.approve = false
-	approver.approvalID = 8
+	approver.approvalID = "8"
 	if _, err := gate.CheckTargets(context.Background(), scope, []intercept.Target{{Key: intercept.TargetKey{Host: "second.example.com", Port: 443}}}); err == nil {
 		t.Fatal("second CheckTargets unexpectedly succeeded without human approval")
 	}
@@ -179,7 +167,7 @@ func TestTurboTargetGateAuditsDecidedByTurboInDatabase(t *testing.T) {
 		t.Fatalf("resolver calls = %d, want 1", resolver.callCount())
 	}
 
-	taskID := strconv.FormatInt(task.ID, 10)
+	taskID := task.ID
 	rows, err := database.ListTaskIntercepts(taskID)
 	if err != nil {
 		t.Fatal(err)
@@ -198,7 +186,7 @@ func TestTurboTargetGateAuditsDecidedByTurboInDatabase(t *testing.T) {
 		t.Fatalf("covered target = %+v err=%v", covered, coverErr)
 	}
 	var createdBy string
-	if err := database.QueryRowContext(ctx, `SELECT created_by FROM target_pins WHERE scope_type='task' AND scope_id=$1 AND host=$2 AND revoked_at IS NULL`, taskID, "turbo-db.example.com").Scan(&createdBy); err != nil {
+	if err := database.NonconcurrentDB().NewQuery(`SELECT COALESCE(created_by, '') FROM target_pins WHERE scope_type='task' AND scope_id={:task} AND host={:host} AND COALESCE(revoked_at, '') = ''`).Bind(map[string]any{"task": taskID, "host": "turbo-db.example.com"}).Row(&createdBy); err != nil {
 		t.Fatalf("read target pin: %v", err)
 	}
 	if createdBy != "turbo" {
@@ -213,13 +201,13 @@ func TestTurboTargetGateAuditsDecidedByTurboInDatabase(t *testing.T) {
 func TestTurboAskAutoApprovesRoutineApproval(t *testing.T) {
 	database := openTurboTestDatabase(t)
 	task := createTurboTestTask(t, database, true)
-	taskID := strconv.FormatInt(task.ID, 10)
+	taskID := task.ID
 	interceptor := intercept.New(database)
 	ctx := intercept.WithTaskContext(context.Background(), taskID, "test-agent", nil)
 	decision := intercept.Decision{Action: "ask", Message: "routine command approval"}
 	input := []byte(`{"command":"echo ok"}`)
 
-	allowed := interceptor.HandleAsk(ctx, 0, decision, "Bash", input)
+	allowed := interceptor.HandleAsk(ctx, "", decision, "Bash", input)
 	if !allowed {
 		t.Fatal("Turbo did not auto-approve a routine ask")
 	}
@@ -235,11 +223,11 @@ func TestTurboAskAutoApprovesRoutineApproval(t *testing.T) {
 func TestTurboAskOffRestoresHumanWait(t *testing.T) {
 	database := openTurboTestDatabase(t)
 	task := createTurboTestTask(t, database, true)
-	taskID := strconv.FormatInt(task.ID, 10)
+	taskID := task.ID
 	interceptor := intercept.New(database)
 	ctx := intercept.WithTaskContext(context.Background(), taskID, "test-agent", nil)
 
-	if allowed := interceptor.HandleAsk(ctx, 0, intercept.Decision{Action: "ask", Message: "turbo on routine"}, "Bash", []byte(`{"command":"echo one"}`)); !allowed {
+	if allowed := interceptor.HandleAsk(ctx, "", intercept.Decision{Action: "ask", Message: "turbo on routine"}, "Bash", []byte(`{"command":"echo one"}`)); !allowed {
 		t.Fatal("first routine ask was not auto-approved while Turbo was on")
 	}
 	if _, _, err := database.SetTaskTurbo(context.Background(), task.ID, false); err != nil {
@@ -251,24 +239,21 @@ func TestTurboAskOffRestoresHumanWait(t *testing.T) {
 func TestTurboAskDenyRuleHardBrakes(t *testing.T) {
 	database := openTurboTestDatabase(t)
 	task := createTurboTestTask(t, database, true)
-	taskID := strconv.FormatInt(task.ID, 10)
+	taskID := task.ID
 	interceptor := intercept.New(database)
 
-	askRule, err := database.CreateInterceptRule("turbo ask outranks deny", "tool_input", "argv", "frobnicate --safe", "ask", "ask rule", 500, true, false, 0, "deny")
+	_, err := database.CreateInterceptRule("turbo ask outranks deny", "tool_input", "argv", "frobnicate --safe", "ask", "ask rule", 500, true, false, 0, "deny")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = database.Exec(`DELETE FROM intercept_rules WHERE id=$1`, askRule.ID) })
-	denyRule, err := database.CreateInterceptRule("turbo deny below ask", "tool_input", "argv", "frobnicate --safe", "deny", "deny rule", 400, true, false, 0, "deny")
+	_, err = database.CreateInterceptRule("turbo deny below ask", "tool_input", "argv", "frobnicate --safe", "deny", "deny rule", 400, true, false, 0, "deny")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = database.Exec(`DELETE FROM intercept_rules WHERE id=$1`, denyRule.ID) })
-	possibleRule, err := database.CreateInterceptRule("turbo possible match deny", "tool_input", "argv", "frobnicate -rf", "deny", "possible match rule", 450, true, false, 0, "deny")
+	_, err = database.CreateInterceptRule("turbo possible match deny", "tool_input", "argv", "frobnicate -rf", "deny", "possible match rule", 450, true, false, 0, "deny")
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = database.Exec(`DELETE FROM intercept_rules WHERE id=$1`, possibleRule.ID) })
 	interceptor.Invalidate()
 
 	outranking, matched := interceptor.Match("Bash", []byte(`{"command":"frobnicate --safe"}`))
@@ -287,7 +272,7 @@ func TestTurboAskDenyRuleHardBrakes(t *testing.T) {
 func TestTurboAskBlockedTargetHardBrake(t *testing.T) {
 	database := openTurboTestDatabase(t)
 	task := createTurboTestTask(t, database, true)
-	taskID := strconv.FormatInt(task.ID, 10)
+	taskID := task.ID
 	if _, err := database.Assets().CreateTaskInterceptRule(task.ID, "block", "exact_domain", "blocked-turbo.example", "blocked target in test", true); err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +284,7 @@ func TestTurboAskBlockedTargetHardBrake(t *testing.T) {
 func TestTurboAskPersistentChangeHardBrake(t *testing.T) {
 	database := openTurboTestDatabase(t)
 	task := createTurboTestTask(t, database, true)
-	taskID := strconv.FormatInt(task.ID, 10)
+	taskID := task.ID
 	interceptor := intercept.New(database)
 
 	decision, matched := interceptor.Match("create_custom_tool", []byte(`{"key":"new_tool","kind":"shell"}`))
@@ -346,7 +331,7 @@ func assertAskWaitsForHuman(t *testing.T, interceptor *intercept.Interceptor, da
 	defer cancel()
 	result := make(chan bool, 1)
 	go func() {
-		result <- interceptor.HandleAsk(waitCtx, 0, decision, toolName, input)
+		result <- interceptor.HandleAsk(waitCtx, "", decision, toolName, input)
 	}()
 
 	deadline := time.Now().Add(3 * time.Second)

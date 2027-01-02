@@ -179,8 +179,8 @@ func wireAgentAugment(pg *db.DB, skillDir string, hostTools func() ([]actool.Cor
 	}
 }
 
-func idSet(ids []int64) map[int64]bool {
-	m := make(map[int64]bool, len(ids))
+func idSet(ids []string) map[string]bool {
+	m := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		m[id] = true
 	}

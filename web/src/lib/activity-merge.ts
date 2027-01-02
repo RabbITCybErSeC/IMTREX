@@ -8,3 +8,11 @@ export function mergeActivities(current: Activity[], incoming: Activity[]): Acti
   for (const activity of incoming) bySeq.set(activity.seq, activity);
   return [...bySeq.values()].sort((left, right) => left.seq - right.seq);
 }
+
+export function lastActivitySeq(activities: Activity[]): number {
+  let last = 0;
+  for (const activity of activities) {
+    if (activity.seq > last) last = activity.seq;
+  }
+  return last;
+}

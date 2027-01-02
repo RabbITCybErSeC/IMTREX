@@ -76,7 +76,9 @@ export default function SetupPage() {
             <div className="lg:hidden">
               <AuthLogo />
             </div>
-            <h2 className="text-2xl font-medium tracking-tight">{unavailable ? "Cannot verify initialization status" : "Set up your password"}</h2>
+            <h2 className="font-medium text-2xl tracking-tight">
+              {unavailable ? "Cannot verify initialization status" : "Set up your password"}
+            </h2>
             <p className="mx-auto max-w-xl text-muted-foreground">
               {unavailable
                 ? "The backend or database is temporarily unavailable. To avoid overwriting an existing password, setup is disabled until the service is restored."
@@ -85,7 +87,7 @@ export default function SetupPage() {
           </div>
           {unavailable ? (
             <div className="flex flex-col gap-4">
-              {error && <p className="text-center text-sm text-destructive">{error}</p>}
+              {error && <p className="text-center text-destructive text-sm">{error}</p>}
               <Button type="button" className="w-full" onClick={() => window.location.reload()}>
                 Retry
               </Button>
@@ -127,7 +129,7 @@ export default function SetupPage() {
                   spellCheck={false}
                 />
               </div>
-              {error && <p className="text-sm text-destructive">{error}</p>}
+              {error && <p className="text-destructive text-sm">{error}</p>}
               <Button
                 type="submit"
                 className="w-full"

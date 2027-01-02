@@ -26,8 +26,8 @@ type testExportFixture struct {
 	archivePath   string
 	archiveSHA256 string
 	entries       []testZipEntry
-	findingID     int64
-	bindingID     int64
+	findingID     string
+	bindingID     string
 	snapshotID    string
 	requestBody   []byte
 	responseBody  []byte
@@ -108,8 +108,8 @@ func buildIMTREXExport(t *testing.T, requestBody, responseBody []byte) testExpor
 	snapshot = snapshot.Normalize()
 	snapshot.ID = db.TrafficSnapshotID(snapshot)
 	binding := db.FindingTrafficBinding{
-		ID:         42,
-		FindingID:  7,
+		ID:         "b00000000000042",
+		FindingID:  "f00000000000007",
 		SnapshotID: snapshot.ID,
 		Role:       "proof",
 		Note:       "verified request and response",
@@ -118,7 +118,7 @@ func buildIMTREXExport(t *testing.T, requestBody, responseBody []byte) testExpor
 		Snapshot:   snapshot,
 	}
 	finding := &db.DBFinding{
-		ID:              7,
+		ID:              "f00000000000007",
 		VulnClass:       "TEST",
 		Name:            "Evidence export",
 		Severity:        "high",
@@ -132,7 +132,7 @@ func buildIMTREXExport(t *testing.T, requestBody, responseBody []byte) testExpor
 		name: report.FindingFilename(finding),
 		data: []byte(report.SingleFindingMarkdown(finding, time.Date(2026, 12, 20, 12, 0, 2, 0, time.UTC))),
 	}}
-	prefix := fmt.Sprintf("evidence/%d/%d/", finding.ID, binding.ID)
+	prefix := fmt.Sprintf("evidence/%s/%s/", finding.ID, binding.ID)
 	var manifest bytes.Buffer
 	if err := json.NewEncoder(&manifest).Encode(binding); err != nil {
 		t.Fatal(err)
@@ -227,7 +227,7 @@ func TestValidIMTREXExportVerifies(t *testing.T) {
 		}
 		for _, expectedText := range []string{
 			"Archive SHA-256 check: absent",
-			fmt.Sprintf("Binding %d (finding %d): PASS", fixture.bindingID, fixture.findingID),
+			fmt.Sprintf("Binding %s (finding %s): PASS", fixture.bindingID, fixture.findingID),
 			"Result: PASS",
 		} {
 			if !strings.Contains(stdout, expectedText) {
@@ -268,7 +268,7 @@ func TestValidIMTREXExportVerifies(t *testing.T) {
 			t.Fatalf("expected one binding, got %d", len(report.Bindings))
 		}
 		binding := report.Bindings[0]
-		if binding.BindingID != fmt.Sprint(fixture.bindingID) || binding.FindingID != fmt.Sprint(fixture.findingID) || binding.SnapshotID != fixture.snapshotID || !binding.Passed || len(binding.Problems) != 0 {
+		if binding.BindingID != fixture.bindingID || binding.FindingID != fixture.findingID || binding.SnapshotID != fixture.snapshotID || !binding.Passed || len(binding.Problems) != 0 {
 			t.Fatalf("unexpected binding check: %+v", binding)
 		}
 	})
@@ -278,7 +278,7 @@ func TestTamperingReportsExactBindingID(t *testing.T) {
 	requestBody := append([]byte("request-proof-body"), 0x00, 0xfe, 0xff)
 	responseBody := append([]byte("response-proof-body"), 0x00, 0x01, 0xff)
 	fixture := buildIMTREXExport(t, requestBody, responseBody)
-	prefix := fmt.Sprintf("evidence/%d/%d/", fixture.findingID, fixture.bindingID)
+	prefix := fmt.Sprintf("evidence/%s/%s/", fixture.findingID, fixture.bindingID)
 	manifestName := prefix + "manifest.json"
 	requestBinaryName := prefix + "request.bin"
 	responseBinaryName := prefix + "response.bin"
@@ -350,8 +350,8 @@ func TestTamperingReportsExactBindingID(t *testing.T) {
 			name: "manifest binding id mismatch",
 			entries: func(t *testing.T) []testZipEntry {
 				return modifyTestEntry(t, fixture.entries, manifestName, func(data []byte) []byte {
-					original := []byte(fmt.Sprintf(`"id":"%d"`, fixture.bindingID))
-					replacement := []byte(fmt.Sprintf(`"id":"%d"`, fixture.bindingID+1))
+					original := []byte(fmt.Sprintf(`"id":"%s"`, fixture.bindingID))
+					replacement := []byte(fmt.Sprintf(`"id":"%s"`, fixture.bindingID+"tampered"))
 					replaced := bytes.Replace(data, original, replacement, 1)
 					if bytes.Equal(replaced, data) {
 						t.Fatal("manifest id replacement did not change data")
@@ -388,7 +388,7 @@ func TestTamperingReportsExactBindingID(t *testing.T) {
 				t.Fatalf("expected non-zero exit, stdout %s, stderr %s", stdout, stderr)
 			}
 			diagnostic := stdout + stderr
-			expectedBinding := fmt.Sprintf("Binding %d (finding %d): FAIL", fixture.bindingID, fixture.findingID)
+			expectedBinding := fmt.Sprintf("Binding %s (finding %s): FAIL", fixture.bindingID, fixture.findingID)
 			if !strings.Contains(diagnostic, expectedBinding) {
 				t.Fatalf("missing binding diagnostic %q in %s", expectedBinding, diagnostic)
 			}
@@ -416,7 +416,7 @@ func TestTamperingReportsExactBindingID(t *testing.T) {
 			t.Fatalf("unexpected report: %+v", report)
 		}
 		binding := report.Bindings[0]
-		if binding.BindingID != fmt.Sprint(fixture.bindingID) || binding.Passed || len(binding.Problems) == 0 {
+		if binding.BindingID != fixture.bindingID || binding.Passed || len(binding.Problems) == 0 {
 			t.Fatalf("unexpected binding check: %+v", binding)
 		}
 	})
@@ -436,7 +436,7 @@ func TestArchiveHashMismatchFails(t *testing.T) {
 	for _, expectedText := range []string{
 		"Archive SHA-256 check: mismatched",
 		wrongHash,
-		fmt.Sprintf("Binding %d (finding %d): PASS", fixture.bindingID, fixture.findingID),
+		fmt.Sprintf("Binding %s (finding %s): PASS", fixture.bindingID, fixture.findingID),
 		"Result: FAIL",
 	} {
 		if !strings.Contains(stdout, expectedText) {
@@ -504,7 +504,7 @@ func TestRejectsUnsafeZIPArchives(t *testing.T) {
 	})
 
 	t.Run("duplicate entry", func(t *testing.T) {
-		entries := append(cloneTestEntries(fixture.entries), testZipEntry{name: fmt.Sprintf("evidence/%d/%d/request.bin", fixture.findingID, fixture.bindingID), data: []byte("duplicate")})
+		entries := append(cloneTestEntries(fixture.entries), testZipEntry{name: fmt.Sprintf("evidence/%s/%s/request.bin", fixture.findingID, fixture.bindingID), data: []byte("duplicate")})
 		archivePath := writeTestArchive(t, entries)
 		code, stdout, stderr := runTestCLI(archivePath)
 		if code == 0 || !strings.Contains(stdout+stderr, "duplicate archive entry") {
@@ -522,7 +522,7 @@ func TestRejectsUnsafeZIPArchives(t *testing.T) {
 	})
 
 	t.Run("invalid evidence attachment path", func(t *testing.T) {
-		entries := append(cloneTestEntries(fixture.entries), testZipEntry{name: fmt.Sprintf("evidence/%d/%d/extra.txt", fixture.findingID, fixture.bindingID), data: []byte("unexpected")})
+		entries := append(cloneTestEntries(fixture.entries), testZipEntry{name: fmt.Sprintf("evidence/%s/%s/extra.txt", fixture.findingID, fixture.bindingID), data: []byte("unexpected")})
 		archivePath := writeTestArchive(t, entries)
 		code, stdout, stderr := runTestCLI(archivePath)
 		if code == 0 || !strings.Contains(stdout+stderr, "invalid evidence attachment path") {
@@ -531,7 +531,7 @@ func TestRejectsUnsafeZIPArchives(t *testing.T) {
 	})
 
 	t.Run("oversized attachment declaration", func(t *testing.T) {
-		archivePath := writeDeclaredSizeArchive(t, fmt.Sprintf("evidence/%d/%d/response.bin", fixture.findingID, fixture.bindingID), uint64(maxEntryBytes)+1)
+		archivePath := writeDeclaredSizeArchive(t, fmt.Sprintf("evidence/%s/%s/response.bin", fixture.findingID, fixture.bindingID), uint64(maxEntryBytes)+1)
 		code, stdout, stderr := runTestCLI(archivePath)
 		if code == 0 || !strings.Contains(stdout+stderr, "exceeds the size limit") {
 			t.Fatalf("expected oversized entry rejection, code %d, stdout %s, stderr %s", code, stdout, stderr)
@@ -539,7 +539,7 @@ func TestRejectsUnsafeZIPArchives(t *testing.T) {
 	})
 
 	t.Run("oversized manifest declaration", func(t *testing.T) {
-		archivePath := writeDeclaredSizeArchive(t, fmt.Sprintf("evidence/%d/%d/manifest.json", fixture.findingID, fixture.bindingID), uint64(maxManifestBytes)+1)
+		archivePath := writeDeclaredSizeArchive(t, fmt.Sprintf("evidence/%s/%s/manifest.json", fixture.findingID, fixture.bindingID), uint64(maxManifestBytes)+1)
 		code, stdout, stderr := runTestCLI(archivePath)
 		if code == 0 || !strings.Contains(stdout+stderr, "exceeds the size limit") {
 			t.Fatalf("expected oversized manifest rejection, code %d, stdout %s, stderr %s", code, stdout, stderr)

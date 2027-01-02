@@ -9,18 +9,10 @@ import (
 	"github.com/RabbITCybErSeC/IMTREX/db"
 )
 
-// testDB opens a DB connection, skipping if PG is unavailable.
+// testDB opens an isolated PocketBase test store.
 func testDB(t *testing.T) *db.DB {
 	t.Helper()
-	dsn, _, err := db.DSN()
-	if err != nil {
-		t.Skipf("no database config (%v)", err)
-	}
-	d, err := db.Open(dsn)
-	if err != nil {
-		t.Skipf("postgres unavailable (%v)", err)
-	}
-	return d
+	return db.OpenTest(t)
 }
 
 // callInsertAssets calls the insert_assets tool with the given payload.
@@ -46,11 +38,10 @@ func callInsertAssets(t *testing.T, ts *ToolSet, payload any) map[string]any {
 // =====================================================================
 func TestInsertAssetsSubdomainSideEffects(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 
 	ts := NewToolSet(nil, "")
 	ts.SetAssetStore(d.Assets(), d.Companies())
-	defer d.Exec(`DELETE FROM assets WHERE domain IN ('ia-sub.sideeffect-test.com','sideeffect-test.com') OR ip='7.8.9.10'`)
+	defer testExec(d, `DELETE FROM assets WHERE domain IN ('ia-sub.sideeffect-test.com','sideeffect-test.com') OR ip='7.8.9.10'`)
 
 	out := callInsertAssets(t, ts, map[string]any{
 		"assets": []any{
@@ -75,20 +66,20 @@ func TestInsertAssetsSubdomainSideEffects(t *testing.T) {
 
 	// root_domain should exist
 	var rootCnt int
-	d.QueryRow(`SELECT COUNT(*) FROM assets WHERE type='root_domain' AND domain='sideeffect-test.com'`).Scan(&rootCnt)
+	testQueryRow(d, `SELECT COUNT(*) FROM assets WHERE type='root_domain' AND domain='sideeffect-test.com'`).Scan(&rootCnt)
 	if rootCnt != 1 {
 		t.Errorf("side-effect: root_domain not created, got %d", rootCnt)
 	}
 
 	// IP asset should exist with bound_domains containing our subdomain
-	var ipID int64
-	var boundDomains []byte
-	d.QueryRow(`SELECT id, array_to_json(bound_domains)::text FROM assets WHERE type='ip' AND ip='7.8.9.10'`).Scan(&ipID, &boundDomains)
-	if ipID == 0 {
+	var ipID string
+	var boundDomains string
+	testQueryRow(d, `SELECT id, bound_domains FROM assets WHERE type='ip' AND ip='7.8.9.10'`).Scan(&ipID, &boundDomains)
+	if ipID == "" {
 		t.Error("side-effect: IP asset not created")
 	}
 	var domains []string
-	json.Unmarshal(boundDomains, &domains)
+	json.Unmarshal([]byte(boundDomains), &domains)
 	found := false
 	for _, d := range domains {
 		if d == "ia-sub.sideeffect-test.com" {
@@ -100,10 +91,10 @@ func TestInsertAssetsSubdomainSideEffects(t *testing.T) {
 	}
 
 	// record_value stored as array
-	var rvRaw []byte
-	d.QueryRow(`SELECT array_to_json(record_value)::text FROM assets WHERE type='subdomain' AND domain='ia-sub.sideeffect-test.com'`).Scan(&rvRaw)
+	var rvRaw string
+	testQueryRow(d, `SELECT record_value FROM assets WHERE type='subdomain' AND domain='ia-sub.sideeffect-test.com'`).Scan(&rvRaw)
 	var rv []string
-	json.Unmarshal(rvRaw, &rv)
+	json.Unmarshal([]byte(rvRaw), &rv)
 	if len(rv) == 0 || rv[0] != "7.8.9.10" {
 		t.Errorf("record_value stored incorrectly: %v", rv)
 	}
@@ -115,11 +106,10 @@ func TestInsertAssetsSubdomainSideEffects(t *testing.T) {
 // =====================================================================
 func TestInsertAssetsMultiIPSubdomain(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 
 	ts := NewToolSet(nil, "")
 	ts.SetAssetStore(d.Assets(), d.Companies())
-	defer d.Exec(`DELETE FROM assets WHERE domain IN ('multi.multiip-test.io','multiip-test.io') OR ip IN ('1.1.1.1','2.2.2.2')`)
+	defer testExec(d, `DELETE FROM assets WHERE domain IN ('multi.multiip-test.io','multiip-test.io') OR ip IN ('1.1.1.1','2.2.2.2')`)
 
 	out := callInsertAssets(t, ts, map[string]any{
 		"assets": []any{
@@ -138,8 +128,8 @@ func TestInsertAssetsMultiIPSubdomain(t *testing.T) {
 
 	// Both IPs should have IP assets
 	var ip1Cnt, ip2Cnt int
-	d.QueryRow(`SELECT COUNT(*) FROM assets WHERE type='ip' AND ip='1.1.1.1'`).Scan(&ip1Cnt)
-	d.QueryRow(`SELECT COUNT(*) FROM assets WHERE type='ip' AND ip='2.2.2.2'`).Scan(&ip2Cnt)
+	testQueryRow(d, `SELECT COUNT(*) FROM assets WHERE type='ip' AND ip='1.1.1.1'`).Scan(&ip1Cnt)
+	testQueryRow(d, `SELECT COUNT(*) FROM assets WHERE type='ip' AND ip='2.2.2.2'`).Scan(&ip2Cnt)
 	if ip1Cnt != 1 {
 		t.Error("IP 1.1.1.1 asset not created")
 	}
@@ -148,10 +138,10 @@ func TestInsertAssetsMultiIPSubdomain(t *testing.T) {
 	}
 
 	// record_value should contain both IPs
-	var rvRaw []byte
-	d.QueryRow(`SELECT array_to_json(record_value)::text FROM assets WHERE type='subdomain' AND domain='multi.multiip-test.io'`).Scan(&rvRaw)
+	var rvRaw string
+	testQueryRow(d, `SELECT record_value FROM assets WHERE type='subdomain' AND domain='multi.multiip-test.io'`).Scan(&rvRaw)
 	var rv []string
-	json.Unmarshal(rvRaw, &rv)
+	json.Unmarshal([]byte(rvRaw), &rv)
 	if len(rv) != 2 {
 		t.Errorf("record_value: want 2 IPs, got %v", rv)
 	}
@@ -163,11 +153,10 @@ func TestInsertAssetsMultiIPSubdomain(t *testing.T) {
 // =====================================================================
 func TestInsertAssetsHTTPServiceTechnologies(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 
 	ts := NewToolSet(nil, "")
 	ts.SetAssetStore(d.Assets(), d.Companies())
-	defer d.Exec(`DELETE FROM assets WHERE url='https://tech-test.example.com' OR domain IN ('tech-test.example.com','example.com') OR ip='3.4.5.6'`)
+	defer testExec(d, `DELETE FROM assets WHERE url='https://tech-test.example.com' OR domain IN ('tech-test.example.com','example.com') OR ip='3.4.5.6'`)
 
 	out := callInsertAssets(t, ts, map[string]any{
 		"assets": []any{
@@ -189,7 +178,7 @@ func TestInsertAssetsHTTPServiceTechnologies(t *testing.T) {
 
 	// technologies should be stored
 	var techCnt int
-	d.QueryRow(`SELECT array_length(technologies,1) FROM assets WHERE url='https://tech-test.example.com'`).Scan(&techCnt)
+	testQueryRow(d, `SELECT json_array_length(technologies) FROM assets WHERE url='https://tech-test.example.com'`).Scan(&techCnt)
 	if techCnt != 3 {
 		t.Errorf("technologies: want 3, got %d", techCnt)
 	}
@@ -214,15 +203,15 @@ func TestInsertAssetsHTTPServiceTechnologies(t *testing.T) {
 	}
 
 	// side effect: IP asset should exist with bound_domains containing the service domain
-	var ipID int64
-	var bdRaw []byte
+	var ipID string
+	var bdRaw string
 	var portCnt int
-	d.QueryRow(`SELECT id, array_to_json(bound_domains)::text FROM assets WHERE type='ip' AND ip='3.4.5.6'`).Scan(&ipID, &bdRaw)
-	if ipID == 0 {
+	testQueryRow(d, `SELECT id, bound_domains FROM assets WHERE type='ip' AND ip='3.4.5.6'`).Scan(&ipID, &bdRaw)
+	if ipID == "" {
 		t.Error("side-effect: IP asset not created for HTTP service IP")
 	}
 	var bd []string
-	json.Unmarshal(bdRaw, &bd)
+	json.Unmarshal([]byte(bdRaw), &bd)
 	hasDomain := false
 	for _, dom := range bd {
 		if dom == "tech-test.example.com" {
@@ -234,7 +223,7 @@ func TestInsertAssetsHTTPServiceTechnologies(t *testing.T) {
 	}
 
 	// side effect: IP open_ports should contain port 443
-	d.QueryRow(`SELECT cardinality(open_ports) FROM assets WHERE type='ip' AND ip='3.4.5.6'`).Scan(&portCnt)
+	testQueryRow(d, `SELECT json_array_length(open_ports) FROM assets WHERE type='ip' AND ip='3.4.5.6'`).Scan(&portCnt)
 	if portCnt == 0 {
 		t.Error("side-effect: IP open_ports not set for HTTP service")
 	}
@@ -246,11 +235,10 @@ func TestInsertAssetsHTTPServiceTechnologies(t *testing.T) {
 // =====================================================================
 func TestInsertAssetsOtherService(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 
 	ts := NewToolSet(nil, "")
 	ts.SetAssetStore(d.Assets(), d.Companies())
-	defer d.Exec(`DELETE FROM assets WHERE
+	defer testExec(d, `DELETE FROM assets WHERE
 		(type='service' AND ip='10.20.30.40') OR
 		(type='ip' AND ip='10.20.30.40') OR
 		domain IN ('db.othersvc-test.com','othersvc-test.com')`)
@@ -273,23 +261,23 @@ func TestInsertAssetsOtherService(t *testing.T) {
 
 	// c_segment should be auto-set on the service
 	var cseg *string
-	d.QueryRow(`SELECT c_segment::text FROM assets WHERE type='service' AND ip='10.20.30.40'`).Scan(&cseg)
+	testQueryRow(d, `SELECT c_segment FROM assets WHERE type='service' AND ip='10.20.30.40'`).Scan(&cseg)
 	if cseg == nil || *cseg != "10.20.30.0/24" {
 		t.Errorf("c_segment: want 10.20.30.0/24, got %v", cseg)
 	}
 
 	// IP side-effect: port 3306 in open_ports
 	var portCnt int
-	d.QueryRow(`SELECT cardinality(open_ports) FROM assets WHERE type='ip' AND ip='10.20.30.40'`).Scan(&portCnt)
+	testQueryRow(d, `SELECT json_array_length(open_ports) FROM assets WHERE type='ip' AND ip='10.20.30.40'`).Scan(&portCnt)
 	if portCnt == 0 {
 		t.Error("side-effect: IP open_ports should contain port 3306")
 	}
 
 	// IP side-effect: bound_domains contains the service domain
-	var bdRaw []byte
-	d.QueryRow(`SELECT array_to_json(bound_domains)::text FROM assets WHERE type='ip' AND ip='10.20.30.40'`).Scan(&bdRaw)
+	var bdRaw string
+	testQueryRow(d, `SELECT bound_domains FROM assets WHERE type='ip' AND ip='10.20.30.40'`).Scan(&bdRaw)
 	var bd []string
-	json.Unmarshal(bdRaw, &bd)
+	json.Unmarshal([]byte(bdRaw), &bd)
 	hasDomain := false
 	for _, dom := range bd {
 		if dom == "db.othersvc-test.com" {
@@ -307,11 +295,10 @@ func TestInsertAssetsOtherService(t *testing.T) {
 // =====================================================================
 func TestInsertAssetsMixedBatch(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 
 	ts := NewToolSet(nil, "")
 	ts.SetAssetStore(d.Assets(), d.Companies())
-	defer d.Exec(`DELETE FROM assets WHERE
+	defer testExec(d, `DELETE FROM assets WHERE
 		domain IN ('batch-sub.batch-test.org','batch-test.org') OR
 		ip='55.66.77.88' OR
 		url='https://batch-test.org/api' OR
@@ -345,13 +332,13 @@ func TestInsertAssetsMixedBatch(t *testing.T) {
 		var cnt int
 		switch typ {
 		case "root_domain":
-			d.QueryRow(`SELECT COUNT(*) FROM assets WHERE type=$1 AND domain='batch-test.org'`, typ).Scan(&cnt)
+			testQueryRow(d, `SELECT COUNT(*) FROM assets WHERE type=$1 AND domain='batch-test.org'`, typ).Scan(&cnt)
 		case "subdomain":
-			d.QueryRow(`SELECT COUNT(*) FROM assets WHERE type=$1 AND domain='batch-sub.batch-test.org'`, typ).Scan(&cnt)
+			testQueryRow(d, `SELECT COUNT(*) FROM assets WHERE type=$1 AND domain='batch-sub.batch-test.org'`, typ).Scan(&cnt)
 		case "service":
-			d.QueryRow(`SELECT COUNT(*) FROM assets WHERE type=$1 AND url='https://batch-test.org/api'`, typ).Scan(&cnt)
+			testQueryRow(d, `SELECT COUNT(*) FROM assets WHERE type=$1 AND url='https://batch-test.org/api'`, typ).Scan(&cnt)
 		case "endpoint":
-			d.QueryRow(`SELECT COUNT(*) FROM assets WHERE type=$1 AND url='https://batch-test.org/api/users'`, typ).Scan(&cnt)
+			testQueryRow(d, `SELECT COUNT(*) FROM assets WHERE type=$1 AND url='https://batch-test.org/api/users'`, typ).Scan(&cnt)
 		}
 		if cnt != 1 {
 			t.Errorf("mixed batch: %s not found in DB", typ)
@@ -365,11 +352,10 @@ func TestInsertAssetsMixedBatch(t *testing.T) {
 // =====================================================================
 func TestInsertAssetsDedup(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 
 	ts := NewToolSet(nil, "")
 	ts.SetAssetStore(d.Assets(), d.Companies())
-	defer d.Exec(`DELETE FROM assets WHERE domain='dedup-ia.deduptest.net' OR domain='deduptest.net'`)
+	defer testExec(d, `DELETE FROM assets WHERE domain='dedup-ia.deduptest.net' OR domain='deduptest.net'`)
 
 	payload := map[string]any{
 		"assets": []any{
@@ -380,18 +366,18 @@ func TestInsertAssetsDedup(t *testing.T) {
 	out1 := callInsertAssets(t, ts, payload)
 	out2 := callInsertAssets(t, ts, payload)
 
-	getID := func(out map[string]any) float64 {
+	getID := func(out map[string]any) string {
 		results, _ := out["results"].([]any)
 		if len(results) == 0 {
-			return 0
+			return ""
 		}
 		m, _ := results[0].(map[string]any)
-		id, _ := m["id"].(float64)
+		id, _ := m["id"].(string)
 		return id
 	}
 
 	id1, id2 := getID(out1), getID(out2)
-	if id1 == 0 || id1 != id2 {
+	if id1 == "" || id1 != id2 {
 		t.Errorf("dedup: want same ID on double insert, got %v vs %v", id1, id2)
 	}
 }
@@ -403,11 +389,10 @@ func TestInsertAssetsDedup(t *testing.T) {
 // =====================================================================
 func TestInsertAssetsRejectsHostnameIPPerItem(t *testing.T) {
 	d := testDB(t)
-	defer d.Close()
 
 	ts := NewToolSet(nil, "")
 	ts.SetAssetStore(d.Assets(), d.Companies())
-	defer d.Exec(`DELETE FROM assets WHERE ip IN ('198.51.100.23','cdn.badip-test.com') OR domain='badip-test.com'`)
+	defer testExec(d, `DELETE FROM assets WHERE ip IN ('198.51.100.23','cdn.badip-test.com') OR domain='badip-test.com'`)
 
 	out := callInsertAssets(t, ts, map[string]any{
 		"assets": []any{
@@ -441,7 +426,7 @@ func TestInsertAssetsRejectsHostnameIPPerItem(t *testing.T) {
 
 	// The rejected value must not have reached the table.
 	var stored int
-	if err := d.QueryRow(`SELECT count(*) FROM assets WHERE ip='cdn.badip-test.com'`).Scan(&stored); err != nil {
+	if err := testQueryRow(d, `SELECT count(*) FROM assets WHERE ip='cdn.badip-test.com'`).Scan(&stored); err != nil {
 		t.Fatal(err)
 	}
 	if stored != 0 {

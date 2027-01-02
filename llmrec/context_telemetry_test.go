@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"iter"
 	"math"
-	"os"
 	"strings"
 	"testing"
 
+	"ganigeorgiev.com/pocketbase/dbx"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 	"github.com/google/uuid"
@@ -38,7 +38,7 @@ func TestContextTelemetrySectionBytesWithoutContent(t *testing.T) {
 	row := buildContextTelemetryRow("42", "worker", "model-x", request, llm.Usage{
 		InputTokens: 100, CacheReadTokens: 40,
 	})
-	if row.TaskID != 42 || row.Role != "worker" || row.Model != "model-x" {
+	if row.TaskID != "42" || row.Role != "worker" || row.Model != "model-x" {
 		t.Fatalf("row identity=%+v", row)
 	}
 	if row.SystemStaticBytes != len("SECRET_STATIC_TEXT") ||
@@ -76,10 +76,10 @@ func TestContextTelemetrySectionBytesWithoutContent(t *testing.T) {
 
 func TestContextTelemetrySummaryPercentilesSharesAndRatios(t *testing.T) {
 	rows := []ContextTelemetryRow{
-		{TaskID: 7, Role: "worker", Model: "m", SystemStaticBytes: 10, InputTokens: 100, CacheReadTokens: 50},
-		{TaskID: 7, Role: "worker", Model: "m", SystemDynamicBytes: 20, ToolsBytes: 10, InputTokens: 200, CacheReadTokens: 100},
-		{TaskID: 8, Role: "worker", Model: "m", MessagesBytes: 30, ToolResultBytes: 10, InputTokens: 300, CacheReadTokens: 0},
-		{TaskID: 8, Role: "worker", Model: "m", ToolResultBytes: 50, InputTokens: 400, CacheReadTokens: 200},
+		{TaskID: "7", Role: "worker", Model: "m", SystemStaticBytes: 10, InputTokens: 100, CacheReadTokens: 50},
+		{TaskID: "7", Role: "worker", Model: "m", SystemDynamicBytes: 20, ToolsBytes: 10, InputTokens: 200, CacheReadTokens: 100},
+		{TaskID: "8", Role: "worker", Model: "m", MessagesBytes: 30, ToolResultBytes: 10, InputTokens: 300, CacheReadTokens: 0},
+		{TaskID: "8", Role: "worker", Model: "m", ToolResultBytes: 50, InputTokens: 400, CacheReadTokens: 200},
 	}
 	summary := summarizeContextRows(rows, true)
 	if !summary.Enabled || summary.Calls != 4 {
@@ -115,7 +115,7 @@ func TestContextTelemetrySummaryPercentilesSharesAndRatios(t *testing.T) {
 		summary.Ratios[0].Calls != 4 || math.Abs(summary.Ratios[0].CacheReadRatio-0.35) > 1e-9 {
 		t.Fatalf("ratio=%+v", summary.Ratios[0])
 	}
-	if len(summary.TopTasks) != 2 || summary.TopTasks[0].TaskID != 8 || summary.TopTasks[1].TaskID != 7 {
+	if len(summary.TopTasks) != 2 || summary.TopTasks[0].TaskID != "8" || summary.TopTasks[1].TaskID != "7" {
 		t.Fatalf("top tasks=%+v", summary.TopTasks)
 	}
 	if summary.TopTasks[0].TotalInputBytes != 90 || math.Abs(summary.TopTasks[0].CacheReadRatio-200.0/700.0) > 1e-9 {
@@ -167,10 +167,6 @@ func TestContextTelemetryDatabaseWritesOnlyWhenEnabled(t *testing.T) {
 	pg := openContextTestDB(t)
 	role := "ctx-test-" + uuid.NewString()
 	model := "ctx-model-" + uuid.NewString()
-	t.Cleanup(func() {
-		_, _ = pg.Exec(`DELETE FROM llm_context WHERE role=$1`, role)
-		_, _ = pg.Exec(`DELETE FROM llm_usage WHERE worker=$1`, role)
-	})
 
 	request := llm.CompletionRequest{
 		System:          []string{"STATIC_PROMPT", "DYNAMIC_PROMPT"},
@@ -185,7 +181,7 @@ func TestContextTelemetryDatabaseWritesOnlyWhenEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	var count int
-	if err := pg.QueryRow(`SELECT count(*) FROM llm_context WHERE role=$1`, role).Scan(&count); err != nil {
+	if err := pg.NonconcurrentDB().NewQuery(`SELECT count(*) FROM llm_context WHERE role={:role}`).Bind(dbx.Params{"role": role}).Row(&count); err != nil {
 		t.Fatal(err)
 	}
 	if count != 0 {
@@ -196,18 +192,18 @@ func TestContextTelemetryDatabaseWritesOnlyWhenEnabled(t *testing.T) {
 	if _, _, _, err := recorder.Complete(ctx, request); err != nil {
 		t.Fatal(err)
 	}
-	var taskID int64
+	var taskID string
 	var roleValue, modelValue string
 	var staticBytes, dynamicBytes, messageBytes, inputTokens, cacheReadTokens int
-	err := pg.QueryRow(`SELECT task_id, role, model, system_static_bytes, system_dynamic_bytes, messages_bytes, input_tokens, cache_read_tokens
-FROM llm_context WHERE role=$1`, role).Scan(&taskID, &roleValue, &modelValue, &staticBytes, &dynamicBytes, &messageBytes, &inputTokens, &cacheReadTokens)
+	err := pg.NonconcurrentDB().NewQuery(`SELECT task_id, role, model, system_static_bytes, system_dynamic_bytes, messages_bytes, input_tokens, cache_read_tokens
+FROM llm_context WHERE role={:role}`).Bind(dbx.Params{"role": role}).Row(&taskID, &roleValue, &modelValue, &staticBytes, &dynamicBytes, &messageBytes, &inputTokens, &cacheReadTokens)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if taskID != 42 || roleValue != role || modelValue != model ||
+	if taskID != "42" || roleValue != role || modelValue != model ||
 		staticBytes != len("STATIC_PROMPT") || dynamicBytes != len("DYNAMIC_PROMPT") ||
 		messageBytes != len("hello secret") || inputTokens != 100 || cacheReadTokens != 40 {
-		t.Fatalf("stored row task=%d role=%q model=%q static=%d dynamic=%d messages=%d input=%d cache=%d",
+		t.Fatalf("stored row task=%s role=%q model=%q static=%d dynamic=%d messages=%d input=%d cache=%d",
 			taskID, roleValue, modelValue, staticBytes, dynamicBytes, messageBytes, inputTokens, cacheReadTokens)
 	}
 	summary, err := ContextSummaryFor(pg)
@@ -241,7 +237,6 @@ func TestPricingProfileRoundTripPreserveAndClear(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, profileID) })
 
 	loaded, err := pg.ProfileByID(profileID)
 	if err != nil || loaded == nil {
@@ -310,7 +305,6 @@ func TestPricingProfileRoundTripPreserveAndClear(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _, _ = pg.Exec(`DELETE FROM llm_profiles WHERE id=$1`, negativeCreateID) })
 	negativeCreate, err := pg.ProfileByID(negativeCreateID)
 	if err != nil {
 		t.Fatal(err)
@@ -320,24 +314,7 @@ func TestPricingProfileRoundTripPreserveAndClear(t *testing.T) {
 
 func openContextTestDB(t *testing.T) *db.DB {
 	t.Helper()
-	if dsn := strings.TrimSpace(os.Getenv("IMTREX_PG_DSN")); dsn != "" {
-		pg, err := db.Open(dsn)
-		if err != nil {
-			t.Skipf("postgres unavailable (%v) - skipping", err)
-		}
-		t.Cleanup(func() { _ = pg.Close() })
-		return pg
-	}
-	dsn, _, err := db.DSN()
-	if err != nil {
-		t.Skipf("no database config (%v) - skipping", err)
-	}
-	pg, err := db.Open(dsn)
-	if err != nil {
-		t.Skipf("postgres unavailable (%v) - skipping", err)
-	}
-	t.Cleanup(func() { _ = pg.Close() })
-	return pg
+	return db.OpenTest(t)
 }
 
 func floatPtr(value float64) *float64 { return &value }

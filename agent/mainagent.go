@@ -23,19 +23,19 @@ type MainAgent struct {
 	findingRecorder FindingRecorder
 	prov            llm.Provider
 	model           string
-	tx              *transcript.Store                      // raw LLM conversation persistence (nil = off)
-	window          int                                    // context window in tokens (for compaction)
-	windowFn        func() int                             // optional dynamic task-chain minimum
-	maxTurns        int                                    // max agent turns per run (0 = unlimited)
-	proxyAddr       string                                 // recording proxy for WebFetch (empty = direct)
-	proxyCACert     string                                 // recording proxy's CA cert path (HTTPS verify)
-	webSearch       WebSearchOpts                          // web_search tool backend selection (off by default)
-	workDir         string                                 // shared work dir (surfaced in prompt as artifact-output target)
-	steerWork       func(intentID int64, msg string) error // engine callback: steer a running work (nil = off)
-	nonStreamingFn  func() bool                            // resolver: use non-streaming (Complete) path? (nil = streaming)
-	noaEnabledFn    func() bool                            // resolver: use experimental noa compaction? (nil = off)
-	maxTokensFn     func() int                             // resolver: per-reply output cap (nil/0 = send no cap)
-	guard           *guard.Guard                           // optional intercept-rule hooks (nil = no platform deny rules)
+	tx              *transcript.Store                       // raw LLM conversation persistence (nil = off)
+	window          int                                     // context window in tokens (for compaction)
+	windowFn        func() int                              // optional dynamic task-chain minimum
+	maxTurns        int                                     // max agent turns per run (0 = unlimited)
+	proxyAddr       string                                  // recording proxy for WebFetch (empty = direct)
+	proxyCACert     string                                  // recording proxy's CA cert path (HTTPS verify)
+	webSearch       WebSearchOpts                           // web_search tool backend selection (off by default)
+	workDir         string                                  // shared work dir (surfaced in prompt as artifact-output target)
+	steerWork       func(intentID string, msg string) error // engine callback: steer a running work (nil = off)
+	nonStreamingFn  func() bool                             // resolver: use non-streaming (Complete) path? (nil = streaming)
+	noaEnabledFn    func() bool                             // resolver: use experimental noa compaction? (nil = off)
+	maxTokensFn     func() int                              // resolver: per-reply output cap (nil/0 = send no cap)
+	guard           *guard.Guard                            // optional intercept-rule hooks (nil = no platform deny rules)
 }
 
 // SetGuard wires the task guard so the main agent's Bash/intercept-enabled tool
@@ -86,7 +86,7 @@ func (m *MainAgent) SetWebSearch(o WebSearchOpts) { m.webSearch = o }
 
 // SetSteerWork wires the engine callback that lets the main agent's steer_work
 // tool inject a mid-run course-correction into a running work (nil = tool off).
-func (m *MainAgent) SetSteerWork(fn func(intentID int64, msg string) error) { m.steerWork = fn }
+func (m *MainAgent) SetSteerWork(fn func(intentID string, msg string) error) { m.steerWork = fn }
 
 // mainAgentDefaultTmpl is the built-in EDITABLE body (section [A]) of the main agent
 // prompt, seeded into agent_prompts. Goal is a {{.Goal}} template var; the intermediate
@@ -116,7 +116,7 @@ func mainAgentSystem(goal, dataDir, workDir string) string {
 // non-nil, receives each execution step (thinking / tool_use / tool_result /
 // text / result) so the main-agent session shows its work — exactly like the
 // worker/planner sessions — not just the final answer.
-func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.AssetStore, ts *db.ExplorationStore, goal, message string, emit func(db.Activity), notify, resume func(), notifyGoal, notifyHint func([]string)) (string, error) {
+func (m *MainAgent) Chat(ctx context.Context, taskID string, mainSeg int, as *db.AssetStore, ts *db.ExplorationStore, goal, message string, emit func(db.Activity), notify, resume func(), notifyGoal, notifyHint func([]string)) (string, error) {
 	tsx := NewToolSet(ts, "human")
 	tsx.SetFindingRecorder(m.findingRecorder)
 	if as != nil {
@@ -144,7 +144,7 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 	tools, def, cleanup := AugmentTools(ctx, "mainagent", base)
 	defer cleanup()
 	// This task's working directory <workDir>/tasks/<taskID>, created first.
-	mainDir := ensureRunDir(m.workDir, taskID, 0)
+	mainDir := ensureRunDir(m.workDir, taskID, "")
 	ctx = intercept.WithReviewWorkingDirectory(ctx, mainDir)
 	system, boundary := deferredSystem(mainAgentSystem(goal, m.workDir, mainDir), def)
 	opts := agentcore.Options{
@@ -183,16 +183,16 @@ func (m *MainAgent) Chat(ctx context.Context, taskID int64, mainSeg int, as *db.
 		opts.Transcript = m.tx
 		// Segment 0 keeps the legacy "exp%d-main" name so existing transcripts still
 		// load; each new session (seg>=1) gets its own file for a clean context.
-		opts.SessionID = fmt.Sprintf("exp%d-main", ts.ID())
+		opts.SessionID = fmt.Sprintf("exp%s-main", ts.ID())
 		if mainSeg > 0 {
-			opts.SessionID = fmt.Sprintf("exp%d-main-s%d", ts.ID(), mainSeg)
+			opts.SessionID = fmt.Sprintf("exp%s-main-s%d", ts.ID(), mainSeg)
 		}
 	}
 	// Experimental: when enabled, noa takes over context compaction (archives are collected under <workDir>/noa/<SessionID> and persist).
 	// The session id follows the same rule as the transcript (segment-aware), so archives and restores line up.
-	noaSession := fmt.Sprintf("exp%d-main", ts.ID())
+	noaSession := fmt.Sprintf("exp%s-main", ts.ID())
 	if mainSeg > 0 {
-		noaSession = fmt.Sprintf("exp%d-main-s%d", ts.ID(), mainSeg)
+		noaSession = fmt.Sprintf("exp%s-main-s%d", ts.ID(), mainSeg)
 	}
 	enableNoa(&opts, m.noaEnabledFn, m.workDir, noaSession, noaWarn(noaSession))
 	if m.guard != nil {

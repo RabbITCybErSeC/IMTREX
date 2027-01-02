@@ -16,9 +16,11 @@ import (
 	"time"
 
 	"github.com/RabbITCybErSeC/IMTREX/agent"
+	"github.com/RabbITCybErSeC/IMTREX/config"
 	"github.com/RabbITCybErSeC/IMTREX/db"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/llm"
 	"github.com/RabbITCybErSeC/IMTREX/internal/agentkit/transcript"
+	"github.com/RabbITCybErSeC/IMTREX/internal/urlguard"
 	"github.com/RabbITCybErSeC/IMTREX/llmpool"
 	"github.com/RabbITCybErSeC/IMTREX/llmrec"
 	"github.com/RabbITCybErSeC/IMTREX/notify"
@@ -86,7 +88,7 @@ type Server struct {
 	// Built lazily on first use; invalidated when any profile is saved/activated/deleted
 	// so edits take effect.
 	profMu         sync.Mutex
-	profChatAgents map[int64]*agent.ChatAgent // per-profile ChatAgent cache (chat page)
+	profChatAgents map[string]*agent.ChatAgent // per-profile ChatAgent cache (chat page)
 
 	// provByProfile caches ONE provider per LLM profile id so every agent bound or
 	// pinned to the same profile shares a single provider instance — hence one rate
@@ -94,7 +96,7 @@ type Server struct {
 	// cache, so global fallback and task chains do not accidentally double the
 	// configured request rate. Cleared on profile edits, then repopulated by active reapply.
 	provCacheMu   sync.Mutex
-	provByProfile map[int64]*provEntry
+	provByProfile map[string]*provEntry
 	provCacheGen  uint64
 
 	// llmHealth is the process-wide circuit-breaker state for LLM failover.
@@ -114,6 +116,8 @@ type Server struct {
 	archiveWake chan struct{}
 	archiveWG   sync.WaitGroup
 	side        *sideQuestionState
+
+	pb *pbRuntime
 }
 
 // provEntry is a cached provider + its config for one LLM profile id.
@@ -129,7 +133,7 @@ type triggeredRun struct {
 	agentKey  string
 	title     string
 	message   string // the event body (the trigger phrase + the tool/arguments/return and so on); it carries no task description/goal header
-	taskID    int64  // source task for finding/goal triggers; 0 for interval/none
+	taskID    string // source task for finding/goal triggers; empty for interval/none
 	taskDesc  string // the task description (task-level, identical within a task); rendered only once when merging
 	taskGoal  string // the task goal (task-level, identical within a task); rendered only once when merging
 	mergeable bool   // true for finding/goal event triggers (merge by taskID)
@@ -141,18 +145,21 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	if err := applyChildSubreaper(); err != nil {
 		log.Printf("[isolation] child subreaper: %v", err)
 	}
-	key, err := loadOrCreateJWTKey(keyDir, dataDir)
-	if err != nil {
-		log.Fatalf("[auth] JWT key: %v", err)
-	}
-	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, jwtKey: key, chatBusy: map[string]bool{},
+	s := &Server{m: m, engine: NewEngine(m), ctx: ctx, skillDir: skillDir, chatBusy: map[string]bool{},
 		chatCancel: map[string]context.CancelCauseFunc{}, triggerQ: map[string][]triggeredRun{},
 		triggerActive: map[string]int{}, triggerCfg: map[string]triggerBehavior{},
-		profChatAgents: map[int64]*agent.ChatAgent{},
-		provByProfile:  map[int64]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
+		profChatAgents: map[string]*agent.ChatAgent{},
+		provByProfile:  map[string]*provEntry{}, llmHealth: newLLMHealthRegistry(m.pg),
 		taskAgents: map[string]*taskAgentBundle{}, archiveWake: make(chan struct{}, 1)}
-	if err := RunIsolationSelfTest(dataDir, keyDir); err != nil {
+	if err := RunIsolationSelfTest(dataDir, config.PBDataDir(), keyDir); err != nil {
 		log.Fatalf("[isolation] startup self-test failed: %v", err)
+	}
+	if m != nil && m.pg != nil {
+		runtime, runtimeErr := newPBRuntime(s, m.pg)
+		if runtimeErr != nil {
+			log.Fatalf("[pb] runtime: %v", runtimeErr)
+		}
+		s.pb = runtime
 	}
 	s.initSideQuestions()
 	// The breaker threshold and cooldown are hot parameters on the failure path, so the global retry
@@ -353,7 +360,7 @@ func (s *Server) saveLLMConfig(cfg agent.Config) error {
 	// cfg.Provider() already returns one of the three valid format strings
 	// (anthropic / openai / openai-responses), matching the DB CHECK constraint.
 	format := cfg.Provider()
-	var id int64
+	var id string
 	// This legacy endpoint's request body carries no failover/streaming/output-cap parameters, so the
 	// values already in the database are carried back as-is -- otherwise every save would quietly reset
 	// the profile's priority, pool_exclude, streaming and output cap
@@ -451,7 +458,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 		profName := s.llmProf
 		s.cfgMu.Unlock()
 		prov = llmrec.Wrap(prov, s.m.PG(), cfg.Model, profName, cfg.ThinkingType, cfg.ReasoningEffort, s.m.LLMRecordEnabled)
-		prov = bindSideProvider(prov, cfg, 0, profName)
+		prov = bindSideProvider(prov, cfg, "", profName)
 	}
 	s.cfgMu.Lock()
 	s.llmDirect = prov
@@ -498,7 +505,7 @@ func (s *Server) applyLLM(cfg agent.Config) error {
 
 // loadProfileConfig builds an agent.Config from a specific profile id (with its key).
 // ok=false when the profile is missing or has no api key.
-func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
+func (s *Server) loadProfileConfig(id string) (agent.Config, bool) {
 	p, err := s.m.pg.ProfileByID(id)
 	if err != nil || p == nil {
 		return agent.Config{}, false
@@ -523,7 +530,7 @@ func (s *Server) loadProfileConfig(id int64) (agent.Config, bool) {
 // (caller falls back to the global active profile). A binding to a deleted profile
 // can't happen (FK ON DELETE SET NULL); an otherwise-invalid one is dropped downstream
 // by loadProfileConfig, letting the caller fall back.
-func (s *Server) effectiveProfileForAgent(agentKey string, pinID *int64) *int64 {
+func (s *Server) effectiveProfileForAgent(agentKey string, pinID *string) *string {
 	if s.m.pg != nil && agentKey != "" {
 		if a, _ := s.m.pg.GetAgentByKey(agentKey); a != nil && a.LLMProfileID != nil {
 			return a.LLMProfileID
@@ -566,7 +573,7 @@ func (s *Server) chatUnavailableReason() string {
 // providerForProfile returns a cached provider+cfg for a profile id, so every agent
 // bound/pinned to the same profile shares one provider instance (one rate limiter).
 // ok=false when the profile is missing/invalid → caller falls back to the global pair.
-func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool) {
+func (s *Server) providerForProfile(id string) (llm.Provider, agent.Config, bool) {
 	s.provCacheMu.Lock()
 	if e := s.provByProfile[id]; e != nil {
 		s.provCacheMu.Unlock()
@@ -580,7 +587,7 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 	}
 	prov, err := cfg.NewProvider()
 	if err != nil {
-		log.Printf("[engine] build provider for LLM profile %d failed: %v", id, err)
+		log.Printf("[engine] build provider for LLM profile %s failed: %v", id, err)
 		return nil, agent.Config{}, false
 	}
 	// Wrap with recorder, tagged with this profile's name.
@@ -597,7 +604,7 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 		prov, cfg = e.prov, e.cfg
 	} else {
 		s.provByProfile[id] = &provEntry{prov: prov, cfg: cfg}
-		log.Printf("[engine] built provider for LLM profile %d (%s / %s)", id, cfg.Provider(), cfg.Model)
+		log.Printf("[engine] built provider for LLM profile %s (%s / %s)", id, cfg.Provider(), cfg.Model)
 	}
 	s.provCacheMu.Unlock()
 	return prov, cfg, true
@@ -605,7 +612,7 @@ func (s *Server) providerForProfile(id int64) (llm.Provider, agent.Config, bool)
 
 // chatAgentForProfile returns a ChatAgent built from a specific LLM profile, cached
 // per profile id. Returns nil if the profile is missing or has no API key.
-func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
+func (s *Server) chatAgentForProfile(id string) *agent.ChatAgent {
 	s.profMu.Lock()
 	cached := s.profChatAgents[id]
 	s.profMu.Unlock()
@@ -639,11 +646,11 @@ func (s *Server) chatAgentForProfile(id int64) *agent.ChatAgent {
 // (and re-resolves each agent's bound model) on their next round.
 func (s *Server) invalidateProfileAgents() {
 	s.profMu.Lock()
-	s.profChatAgents = map[int64]*agent.ChatAgent{}
+	s.profChatAgents = map[string]*agent.ChatAgent{}
 	s.profMu.Unlock()
 	s.provCacheMu.Lock()
 	s.provCacheGen++
-	s.provByProfile = map[int64]*provEntry{}
+	s.provByProfile = map[string]*provEntry{}
 	s.provCacheMu.Unlock()
 	s.invalidateTaskAgents()
 }
@@ -659,7 +666,9 @@ func (s *Server) chatAgentRef() *agent.ChatAgent {
 func (s *Server) registerAPIHandlers(engine *gin.Engine) {
 	api.NewTrafficRewriteHandler(newTrafficRewriteService(s)).RegisterRoutes(engine)
 	api.NewTrafficHookHandler(newTrafficHookService(s)).RegisterRoutes(engine)
-	api.NewAuthHandler(newAuthService(s)).RegisterRoutes(engine)
+	if s.pb != nil {
+		s.pb.registerAuthRoutes(engine)
+	}
 	api.NewSystemHandler(newSystemService(s)).RegisterRoutes(engine)
 	api.NewWorkspaceHandler(newWorkspaceService(s)).RegisterRoutes(engine)
 	api.NewAssetHandler(newAssetService(s)).RegisterRoutes(engine)
@@ -679,11 +688,19 @@ func (s *Server) registerAPIHandlers(engine *gin.Engine) {
 }
 
 func (s *Server) Handler() http.Handler {
+	var pbHandler gin.HandlerFunc
+	if s.pb != nil {
+		pbHandler = s.pb.handlePrimary
+	}
 	engine := api.NewRouter(api.RouterConfig{
 		AuthVerifier:    s,
 		IsAllowedOrigin: isAllowedCORSOrigin,
 		WebUIHandler:    s.webuiHandler(),
+		PBHandler:       pbHandler,
 	})
+	if s.pb != nil {
+		engine.Use(s.pb.rejectSuperuserMiddleware())
+	}
 
 	s.registerAPIHandlers(engine)
 	return engine
@@ -747,15 +764,15 @@ func truncateReply(s string) string {
 	return string(r[:max]) + "…"
 }
 
-func (s *Server) validateTaskProfileIDs(ids []int64) error {
-	seen := map[int64]bool{}
+func (s *Server) validateTaskProfileIDs(ids []string) error {
+	seen := map[string]bool{}
 	for _, id := range ids {
-		if id <= 0 || seen[id] {
+		if id == "" || seen[id] {
 			return fmt.Errorf("an LLM configuration id is invalid or duplicated")
 		}
 		seen[id] = true
 		if _, ok := s.loadProfileConfig(id); !ok {
-			return fmt.Errorf("LLM configuration #%d does not exist or has no API key set", id)
+			return fmt.Errorf("LLM configuration #%s does not exist or has no API key set", id)
 		}
 	}
 	return nil
@@ -844,9 +861,9 @@ func (s *Server) seed(t *Task, text string) {
 	if !(scheme == "https" && port == 443) && !(scheme == "http" && port == 80) {
 		u += ":" + strconv.Itoa(port)
 	}
-	var rootID int64
+	var rootID string
 	if as := s.m.Assets(); as != nil {
-		taskID, _ := strconv.ParseInt(t.ID, 10, 64)
+		taskID := t.ID
 		if net.ParseIP(host) != nil {
 			rootID, _ = as.UpsertIP(db.UpsertIPReq{IP: host, TaskID: taskID})
 		} else if scheme == "https" || scheme == "http" {
@@ -854,14 +871,14 @@ func (s *Server) seed(t *Task, text string) {
 		} else {
 			rootID, _ = as.UpsertRootDomain(db.UpsertRootDomainReq{Domain: host, TaskID: taskID})
 		}
-		if rootID > 0 {
+		if rootID != "" {
 			_ = as.SetTaskAssetSource(taskID, rootID, "task", "initialized from the task description or goal", nil)
 		}
 	}
 	// anchor the seeded assets to this task's begin root as lineage/provenance
 	// (the asset graph is global and shared; anchoring no longer gates reads).
-	if rootID > 0 {
-		if begin, _ := t.Store.OriginFactID(); begin > 0 {
+	if rootID != "" {
+		if begin, _ := t.Store.OriginFactID(); begin != "" {
 			_ = t.Store.Anchor(begin, rootID)
 		}
 	}
@@ -884,10 +901,10 @@ func (s *Server) seedFirstIntent(t *Task) {
 		log.Printf("[seed] task %s: failed to dispatch the seed intent: %v", t.ID, err)
 		return
 	}
-	if origin, _ := t.Store.OriginFactID(); origin > 0 {
+	if origin, _ := t.Store.OriginFactID(); origin != "" {
 		_ = t.Store.Link(origin, db.RelDerivedFrom, id)
 	}
-	log.Printf("[seed] task %s: dispatched seed intent #%d", t.ID, id)
+	log.Printf("[seed] task %s: dispatched seed intent #%s", t.ID, id)
 }
 
 // normFilter maps the frontend's "all" sentinel (and empty) to "" so the DB layer
@@ -901,8 +918,8 @@ func normFilter(v string) string {
 
 // resolveFindingAssets loads every asset anchored by the given findings, keyed by
 // id, so each finding DTO can render its assets' labels.
-func (s *Server) resolveFindingAssets(fs []*db.DBFinding) map[int64]*db.Asset {
-	var ids []int64
+func (s *Server) resolveFindingAssets(fs []*db.DBFinding) map[string]*db.Asset {
+	var ids []string
 	for _, f := range fs {
 		ids = append(ids, f.AssetIDs...)
 	}
@@ -910,12 +927,12 @@ func (s *Server) resolveFindingAssets(fs []*db.DBFinding) map[int64]*db.Asset {
 }
 
 // resolveAssetIDs de-dupes ids and loads their asset rows into an id→asset map.
-func (s *Server) resolveAssetIDs(ids []int64) map[int64]*db.Asset {
-	assets := map[int64]*db.Asset{}
-	seen := map[int64]bool{}
-	var uniq []int64
+func (s *Server) resolveAssetIDs(ids []string) map[string]*db.Asset {
+	assets := map[string]*db.Asset{}
+	seen := map[string]bool{}
+	var uniq []string
 	for _, id := range ids {
-		if id > 0 && !seen[id] {
+		if id != "" && !seen[id] {
 			seen[id] = true
 			uniq = append(uniq, id)
 		}
@@ -933,20 +950,16 @@ func (s *Server) resolveAssetIDs(ids []int64) map[int64]*db.Asset {
 	return assets
 }
 
-func findingProvenanceInTask(contextTask *Task, findingTaskID *int64) (sourceTaskID string, inherited, allowed bool) {
+func findingProvenanceInTask(contextTask *Task, findingTaskID *string) (sourceTaskID string, inherited, allowed bool) {
 	if contextTask == nil || findingTaskID == nil {
 		return "", false, false
 	}
-	contextID, err := strconv.ParseInt(contextTask.ID, 10, 64)
-	if err != nil {
-		return "", false, false
-	}
-	if *findingTaskID == contextID {
+	if *findingTaskID == contextTask.ID {
 		return "", false, true
 	}
 	for _, sourceID := range contextTask.lifecycleSnapshot().SourceTaskIDs {
 		if sourceID == *findingTaskID {
-			return i64s(sourceID), true, true
+			return sourceID, true, true
 		}
 	}
 	return "", false, false
@@ -964,8 +977,8 @@ func inheritedIntentResult(state string) bool {
 // inheritedGraphSnapshot exposes immutable source-task history without leaking
 // work that is still open or running. Edges are filtered with the nodes so the
 // response cannot contain dangling ids that reveal hidden live intent topology.
-func inheritedGraphSnapshot(nodes []*db.Node, edges []db.Edge, sourceTaskID int64) ([]*db.Node, []db.Edge) {
-	visible := make(map[int64]struct{}, len(nodes))
+func inheritedGraphSnapshot(nodes []*db.Node, edges []db.Edge, sourceTaskID string) ([]*db.Node, []db.Edge) {
+	visible := make(map[string]struct{}, len(nodes))
 	filteredNodes := make([]*db.Node, 0, len(nodes))
 	for _, node := range nodes {
 		if node == nil || (node.Kind == db.KindIntent && !inheritedIntentResult(node.State)) {
@@ -992,7 +1005,7 @@ func inheritedGraphSnapshot(nodes []*db.Node, edges []db.Edge, sourceTaskID int6
 // taskIntentHistoryPage returns one newest-first page for an exploration.
 // A source may have many open/running intents, so keep paging until enough
 // historical results are collected instead of leaking its frontier into the UI.
-func taskIntentHistoryPage(store *db.ExplorationStore, before int64, limit int, inherited bool, sourceTaskID int64) ([]*db.Node, bool, error) {
+func taskIntentHistoryPage(store *db.ExplorationStore, before int64, limit int, inherited bool, sourceTaskID string) ([]*db.Node, bool, error) {
 	if !inherited {
 		return store.ListByKindPage(db.KindIntent, before, limit)
 	}
@@ -1018,7 +1031,7 @@ func taskIntentHistoryPage(store *db.ExplorationStore, before int64, limit int, 
 		if !more || len(page) == 0 {
 			return out, false, nil
 		}
-		cursor = page[len(page)-1].ID
+		cursor = page[len(page)-1].Seq
 	}
 }
 
@@ -1026,21 +1039,21 @@ func taskIntentHistoryPage(store *db.ExplorationStore, before int64, limit int, 
 // display-ready asset labels, keyed by node id. Anchors are provenance decoration
 // for the broadcast board — a failure here must not cost the caller its page, so errors are
 // logged and degrade to "no assets".
-func (s *Server) nodeAnchoredAssets(t *Task, nodeIDs []int64) map[string][]FindingAssetDTO {
+func (s *Server) nodeAnchoredAssets(t *Task, nodeIDs []string) map[string][]FindingAssetDTO {
 	out := map[string][]FindingAssetDTO{}
 	anchors, err := t.Store.NodeAssets(nodeIDs)
 	if err != nil {
 		log.Printf("[broadcast] node assets: %v", err)
 		return out
 	}
-	var flat []int64
+	var flat []string
 	for _, ids := range anchors {
 		flat = append(flat, ids...)
 	}
 	assets := s.resolveAssetIDs(flat)
 	for nodeID, ids := range anchors {
 		if dtos := findingAssetDTOs(ids, assets); len(dtos) > 0 {
-			out[i64s(nodeID)] = dtos
+			out[nodeID] = dtos
 		}
 	}
 	return out
@@ -1074,8 +1087,8 @@ func parseActivitySession(sess string) (db.ActivitySessionFilter, bool) {
 	case sess == "plan":
 		return db.ActivitySessionFilter{Worker: "planner"}, true
 	case strings.HasPrefix(sess, "intent:"):
-		id, err := strconv.ParseInt(strings.TrimPrefix(sess, "intent:"), 10, 64)
-		if err != nil {
+		id := strings.TrimPrefix(sess, "intent:")
+		if id == "" {
 			return db.ActivitySessionFilter{}, false
 		}
 		return db.ActivitySessionFilter{NodeID: &id}, true
@@ -1086,33 +1099,33 @@ func parseActivitySession(sess string) (db.ActivitySessionFilter, bool) {
 // activitySessionStore resolves a worker session against the current task and
 // its direct sources. Planner/main always stay local; inherited intent sessions
 // are immutable history and use the source exploration only for reads.
-func activitySessionStore(t *Task, filter db.ActivitySessionFilter) (*db.ExplorationStore, int64, error) {
+func activitySessionStore(t *Task, filter db.ActivitySessionFilter) (*db.ExplorationStore, string, error) {
 	if filter.NodeID == nil {
-		return t.Store, 0, nil
+		return t.Store, "", nil
 	}
 	node, err := t.Store.GetNodeWithSources(*filter.NodeID)
 	if err != nil {
-		return nil, 0, err
+		return nil, "", err
 	}
 	if node == nil || node.Kind != db.KindIntent {
-		return nil, 0, nil
+		return nil, "", nil
 	}
 	if !node.Inherited {
-		return t.Store, 0, nil
+		return t.Store, "", nil
 	}
 	if !inheritedIntentResult(node.State) {
-		return nil, 0, nil
+		return nil, "", nil
 	}
 	sources, err := t.Store.DirectSourceStores()
 	if err != nil {
-		return nil, 0, err
+		return nil, "", err
 	}
 	for _, source := range sources {
 		if source.Task.TaskID == node.SourceTaskID {
 			return source.Store, source.Task.TaskID, nil
 		}
 	}
-	return nil, 0, nil
+	return nil, "", nil
 }
 
 // taskActivityDetail keeps the legacy local-task behavior (including thinking
@@ -1120,7 +1133,7 @@ func activitySessionStore(t *Task, filter db.ActivitySessionFilter) (*db.Explora
 // This prevents a guessed global activity id from exposing source planner/main
 // or in-flight transcripts.
 func taskActivityDetail(t *Task, seq int64) (string, error) {
-	return t.Store.ActivityDetailWithSources(seq)
+	return t.Store.ActivityDetailBySeqWithSources(seq)
 }
 
 func (s *Server) settingsPayload() map[string]any {
@@ -1138,12 +1151,12 @@ func (s *Server) settingsPayload() map[string]any {
 		"web_search_backend":       backend,
 		"brave_key_set":            strings.TrimSpace(braveKey) != "",
 		"tavily_key_set":           strings.TrimSpace(tavilyKey) != "",
-		"web_search_proxy":         maskProxyURL(proxy),             // the separate egress proxy (http/https/socks5), empty = a direct connection
-		"global_proxy":             maskProxyURL(s.m.GlobalProxy()), // the global egress proxy (http/https/socks5) that all target traffic goes through, empty = a direct connection
-		"python_interpreter":       strings.TrimSpace(pyStored),     // the value set by the user or automatically (empty = use runtime detection)
-		"workers":                  s.m.Workers(),                   // the number of concurrent work agents (3 by default); it applies to tasks started afterwards
-		"task_concurrency_enabled": concOn,                          // the task concurrency cap switch (off by default)
-		"task_concurrency_limit":   concLimit,                       // the cap on simultaneously running tasks (5 by default once enabled)
+		"web_search_proxy":         urlguard.MaskProxyURL(proxy),             // the separate egress proxy (http/https/socks5), empty = a direct connection
+		"global_proxy":             urlguard.MaskProxyURL(s.m.GlobalProxy()), // the global egress proxy (http/https/socks5) that all target traffic goes through, empty = a direct connection
+		"python_interpreter":       strings.TrimSpace(pyStored),              // the value set by the user or automatically (empty = use runtime detection)
+		"workers":                  s.m.Workers(),                            // the number of concurrent work agents (3 by default); it applies to tasks started afterwards
+		"task_concurrency_enabled": concOn,                                   // the task concurrency cap switch (off by default)
+		"task_concurrency_limit":   concLimit,                                // the cap on simultaneously running tasks (5 by default once enabled)
 		// LLM failover. Off by default; once enabled, an agent using the globally active configuration
 		// switches to the next configuration automatically when the current one is unavailable. bind_fallback is only meaningful while failover is on (off by default).
 		"llm_pool_enabled":       s.m.LLMPoolEnabled(),
@@ -1227,40 +1240,6 @@ func (s *Server) fallbackChat(t *Task, msg string) string {
 }
 
 // --- utils ---
-
-const redactedProxyPassword = "***"
-
-func maskProxyURL(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return ""
-	}
-	parsed, err := url.Parse(trimmed)
-	if err != nil || parsed.User == nil {
-		return trimmed
-	}
-	username := parsed.User.Username()
-	_, hasPassword := parsed.User.Password()
-	parsed.User = nil
-	// Format userinfo directly so "***" is not percent-encoded as "%2A%2A%2A" by url.Userinfo.String.
-	maskedUser := redactedProxyPassword
-	if hasPassword {
-		maskedUser = url.User(username).String() + ":" + redactedProxyPassword
-	}
-	prefix := parsed.Scheme + "://"
-	return prefix + maskedUser + "@" + strings.TrimPrefix(parsed.String(), prefix)
-}
-
-func isMaskedProxyURL(raw string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.User == nil {
-		return false
-	}
-	if password, hasPassword := parsed.User.Password(); hasPassword {
-		return password == redactedProxyPassword
-	}
-	return parsed.User.Username() == redactedProxyPassword
-}
 
 func validateEgressURL(ctx context.Context, rawURL string, allowSocks bool) error {
 	trimmed := strings.TrimSpace(rawURL)

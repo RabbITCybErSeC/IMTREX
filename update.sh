@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# IMTREX update script: (1) Docker update (pull a new image and recreate)  (2) local rebuild (rebuild the binary)
-# The counterpart to install.sh: install handles the first deployment, update handles upgrading to a new version.
-# DB migrations need no manual step -- imtrex idempotently re-runs schema.sql on every start (using
-# ADD COLUMN / CREATE INDEX IF NOT EXISTS), so "restart is migrate". Data (the pgdata volume, ./data, ./skills) is untouched.
+# IMTREX update script: (1) Docker update (pre-upgrade backup, pull a new image, recreate)
+# (2) local rebuild (pre-upgrade backup, rebuild the binary). The counterpart to install.sh.
+# Embedded PocketBase migrations run automatically on startup; ./pb_data, ./data, ./keys and ./skills are untouched.
+# Usage: ./update.sh [--local | --docker]
 set -euo pipefail
-cd "$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$ROOT"
 
 info(){ printf '\033[36m[*]\033[0m %s\n' "$*"; }
 ok(){   printf '\033[32m[+]\033[0m %s\n' "$*"; }
@@ -42,14 +43,30 @@ sync_repo(){
   fi
 }
 
-# -- (1) Docker update ----------------------------------------------
-update_docker(){
+# Mandatory pre-upgrade streaming backup to host $BACKUP_DIR (running or stopped).
+pre_upgrade_backup(){
+  local mode="$1"
+  local backup_args=("--$mode")
+  if [ "$mode" = "local" ] && [ -n "${IMTREX_BIN:-}" ]; then
+    backup_args+=(--bin "$IMTREX_BIN")
+  fi
+  info "Creating mandatory pre-upgrade backup..."
+  if ! bash "$ROOT/scripts/backup.sh" "${backup_args[@]}"; then
+    die "pre-upgrade backup failed; aborting update"
+  fi
+  ok "Pre-upgrade backup verified"
+}
+
+prepare_docker(){
   command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 \
     || die "docker / docker compose not found; run ./install.sh to deploy first"
   check_engine
   [ -f .env ] || die ".env not found; run ./install.sh to complete the first deployment"
   normalize_env
+}
 
+# -- (1) Docker update ----------------------------------------------
+update_docker(){
   # Optional: upgrade to a specific version tag (leave empty to keep IMTREX_TAG from .env, defaulting to latest)
   local tag; tag="$(ask 'Target image tag (Enter to keep .env / latest)' '')"
   if [ -n "$tag" ]; then
@@ -61,13 +78,9 @@ update_docker(){
     ok "IMTREX_TAG set to ${tag}"
   fi
 
-  # Only touch imtrex: postgres is pinned to 16-alpine and does not need upgrading (pulling it is a
-  # waste of bandwidth, and a major version change carries compatibility risk). imtrex declares
-  # depends_on postgres, so bringing it up by service name starts pg if it is down and leaves a
-  # running one as is, without recreating it.
   info "Pulling the new image (imtrex only)..."
   docker compose pull imtrex
-  info "Recreating and starting (imtrex migrates the schema automatically on restart)..."
+  info "Recreating and starting (PocketBase migrations run automatically on restart)..."
   docker compose up -d imtrex
   ok "Update complete -> http://localhost:8787"
   info "View logs: docker compose logs -f imtrex"
@@ -76,8 +89,7 @@ update_docker(){
 
 # -- (2) local rebuild ----------------------------------------------
 update_local(){
-  command -v go >/dev/null 2>&1 || die "Go (>=1.26) not found: https://go.dev/dl/"
-  [ -f config.json ] || warn "config.json not found -- for a first deployment use ./install.sh instead"
+  command -v go >/dev/null 2>&1 || die "Go (>=1.27) not found: https://go.dev/dl/"
   ok "Go: $(go version)"
 
   if command -v npm >/dev/null 2>&1; then
@@ -91,16 +103,51 @@ update_local(){
     CGO_ENABLED=0 go build -o imtrex ./cmd/imtrex
   fi
   ok "Build complete -> ./imtrex"
-  warn "Restart the running imtrex process for it to take effect (the schema migrates automatically on restart)"
+  warn "Restart the running imtrex process for it to take effect (PocketBase migrations run automatically on restart)"
 }
 
-echo "=============================="
-echo "  IMTREX update"
-echo "  1) Docker update (pull a new image and recreate)"
-echo "  2) Local update (rebuild with go)"
-echo "=============================="
-case "$(ask 'Choice' 1)" in
-  1) sync_repo; update_docker ;;
-  2) sync_repo; update_local ;;
-  *) die "Invalid choice" ;;
-esac
+MODE=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --local)
+      MODE="local"
+      shift
+      ;;
+    --docker)
+      MODE="docker"
+      shift
+      ;;
+    -h|--help)
+      echo "Usage: ./update.sh [--local | --docker]"
+      exit 0
+      ;;
+    *)
+      die "unknown argument: $1 (try --help)"
+      ;;
+  esac
+done
+
+if [ -z "$MODE" ]; then
+  echo "=============================="
+  echo "  IMTREX update"
+  echo "  1) Docker update (pull a new image and recreate)"
+  echo "  2) Local update (rebuild with go)"
+  echo "=============================="
+  case "$(ask 'Choice' 1)" in
+    1) MODE="docker" ;;
+    2) MODE="local" ;;
+    *) die "Invalid choice" ;;
+  esac
+fi
+
+if [ "$MODE" = "docker" ]; then
+  prepare_docker
+  pre_upgrade_backup docker
+  sync_repo
+  update_docker
+  exit 0
+fi
+
+pre_upgrade_backup local
+sync_repo
+update_local

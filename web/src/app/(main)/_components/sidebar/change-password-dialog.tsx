@@ -72,7 +72,8 @@ export function ChangePasswordDialog({
           <DialogHeader>
             <DialogTitle>Change the password</DialogTitle>
             <DialogDescription>
-              The username is fixed as <b>IMTREX</b>. The current password has to be entered to verify it; a wrong current password keeps this session signed in, while a successful change signs out every session.
+              The username is fixed as <b>IMTREX</b>. The current password has to be entered to verify it; a wrong
+              current password keeps this session signed in, while a successful change signs out every session.
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-col gap-3 py-4">

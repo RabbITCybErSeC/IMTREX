@@ -42,7 +42,7 @@ downloads them into `dist/amd64` and `dist/arm64` before building.
 
 | | Version | Notes |
 | --- | --- | --- |
-| Go | >= 1.26.3 | see `go.mod` |
+| Go | >= 1.27 | see `go.mod` |
 | Node | >= 20 | Playwright requires it; the image installs 20.x itself |
 | Docker | with Compose v2 | `docker compose version` must work |
 
@@ -104,11 +104,14 @@ docker buildx build --platform linux/amd64,linux/arm64 -t imtrex:latest --load .
 The tracked compose file already points at the published image:
 
 ```bash
-cp .env.example .env            # set POSTGRES_PASSWORD
+cp .env.example .env            # set IMTREX_RUNNER_TOKEN, optionally ANTHROPIC_API_KEY
 docker compose up -d
 ```
 
-Then open **http://localhost:8787** (the first visit goes to `/setup` to set the admin password).
+Then open **http://localhost:8787** (the first visit goes to `/setup` to set the admin password
+using the one-time setup token printed in the container logs). The Compose stack runs `imtrex` and
+`imtrex-runner` only; embedded PocketBase persists to `./pb_data` and the production Compose file
+keeps `IMTREX_PB_ADMIN_UI=false` with port `8090` unpublished.
 
 To run a locally built image instead, copy the override template rather than editing the tracked
 file:
@@ -147,8 +150,9 @@ docker compose pull imtrex
 docker compose up -d imtrex
 ```
 
-`./update.sh` does the same thing, and the one-click update in the UI downloads the matching IMTREX
-release binary and `SHA256SUMS` from this repository.
+`./update.sh` creates a mandatory pre-upgrade streaming backup and does the same thing; the
+one-click update in the UI downloads the matching IMTREX release binary and `SHA256SUMS` from this
+repository.
 
 For a locally built image, rebuild and recreate:
 
@@ -161,8 +165,10 @@ docker build -t imtrex:latest .
 docker compose up -d imtrex
 ```
 
-Data is unaffected either way: the Postgres volume `pgdata`, `./data` and `./skills` all survive a
-rebuild, and the schema re-applies itself idempotently on every start.
+Data is unaffected either way: `./pb_data`, `./data`, `./keys`, and `./skills` survive a rebuild,
+and PocketBase migrations run automatically on every start. Version 3.0.0 is a clean-slate
+cutover from PostgreSQL (no PostgreSQL data migration); restore a pre-upgrade `.zip` backup with the
+matching `keys/secret.key` to roll back.
 
 ---
 
@@ -174,8 +180,9 @@ Base `python:3.12-slim-bookworm`, plus:
 - **Browser**: `@playwright/mcp`, `@playwright/cli`, `playwright` and **chromium with its system deps**, all preinstalled so nothing is downloaded at runtime
 - **General**: `ripgrep`, `jq`, `git`, `unzip`, `vim`, Node 20, Python 3.12
 
-Ports `8787` (UI + API) and `8788` (recording proxy). `./data` and `./skills` are bind-mounted from
-the project root, so editing a skill needs no rebuild — the container reads the host copy.
+Ports `8787` (UI + API) and `8788` (recording proxy). `./pb_data`, `./data`, `./keys`, and
+`./skills` are bind-mounted from the project root, so editing a skill needs no rebuild — the
+container reads the host copy. `./pb_data` is mounted only on `imtrex`, never on `imtrex-runner`.
 
 To add a tool the agents should reach through `Bash`, extend the apt line in the `Dockerfile`; the
 comment there already marks it as the place to adjust.

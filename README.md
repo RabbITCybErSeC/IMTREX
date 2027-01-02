@@ -2,7 +2,7 @@
 
 # IMTREX
 
-AI-driven autonomous penetration testing system (Go + Gin backend, Next.js frontend)
+AI-driven autonomous penetration testing system (Go + Gin + embedded PocketBase, Next.js frontend)
 
 </div>
 
@@ -11,9 +11,9 @@ AI-driven autonomous penetration testing system (Go + Gin backend, Next.js front
 ## About
 
 IMTREX is an AI-driven autonomous penetration testing system: a single Go binary with the Next.js
-frontend embedded, backed by PostgreSQL. Multiple LLM agents explore a dual-graph model of your
-scope, exchange execution traces between workers, and keep multi-step attack chains stable through
-a shared todolist.
+frontend and embedded PocketBase runtime (pure-Go SQLite) built in. Multiple LLM agents explore a
+dual-graph model of your scope, exchange execution traces between workers, and keep multi-step
+attack chains stable through a shared todolist.
 
 IMTREX is an **actively modernized, hardened evolution of
 [Autumn-27/ARTEX](https://github.com/Autumn-27/ARTEX)** (building on the 0.3.15 codebase and the
@@ -29,9 +29,10 @@ docker pull ghcr.io/rabbitcybersec/imtrex:latest
 
 ### What's Improved in IMTREX
 
-- **Gin HTTP Backend & API Test Suite (`server/api/`)**: Migrated from raw `net/http` routing to
-  `github.com/gin-gonic/gin` with domain-separated handlers, middleware, per-domain unit tests, and
-  a 262-route API reference ([`docs/api-endpoints.md`](docs/api-endpoints.md)).
+- **Embedded PocketBase Datalayer**: Pure-Go SQLite PocketBase (`core.App`) stores all collections in
+  an isolated `./pb_data` directory, exposes an allowlisted `/pb/api/*` API and Realtime, and keeps
+  the opt-in loopback-only Admin UI on `127.0.0.1:8090/_/`. See
+  [`docs/architecture.md`](docs/architecture.md) and [`docs/api-endpoints.md`](docs/api-endpoints.md).
 - **Internalized Agent Runtime (`internal/agentkit`)**: Internalized and pruned the agent runtime
   and LLM wire transport directly into the repository (preserving Apache-2.0 provenance in
   [`internal/agentkit/NOTICE`](internal/agentkit/NOTICE)), removing external runtime coupling and
@@ -42,8 +43,8 @@ docker pull ghcr.io/rabbitcybersec/imtrex:latest
     (`docker-compose.selinux.yml`) Compose overlays.
   - Optional **Interception Hardening Preset** ([`hardening/README.md`](hardening/README.md)) adding
     shell-aware `argv` deny rules and cloud metadata IP blocks.
-  - Operational scripts for PostgreSQL/data backups (`scripts/backup.sh`) and secret rotation
-    (`scripts/rotate-secrets.sh`).
+  - Operational scripts for streaming PocketBase backups (`scripts/backup.sh`), password reset
+    (`reset-password.sh`), and offline secret rotation (`scripts/rotate-secrets.sh`).
 - **Modernized Frontend & Tooling (`web/`)**: Next.js 16, React 19, TypeScript 5.9, Tailwind CSS v4,
   and Biome (`lint` / `format` / `check`) with `husky` + `lint-staged` pre-commit hooks.
 - **Containerized Local Dev Environment (`Makefile`)**: Unified `make development` workflow with
@@ -80,8 +81,8 @@ docker pull ghcr.io/rabbitcybersec/imtrex:latest
 
 ## Quick Start
 
-> Requires **PostgreSQL** and an **LLM API key** (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, also
-> configurable in the UI).
+> Requires an **LLM API key** (`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`, also configurable in the
+> UI). All data is stored in an embedded PocketBase runtime; no external database is required.
 
 ### Option 1: One-Click Install Script (Recommended)
 
@@ -92,21 +93,22 @@ cd IMTREX
 ```
 
 Choose **(1) All Docker** (generates `.env` and runs `docker compose up -d`) or **(2) Local**
-(generates `config.json`, builds the single binary with embedded UI, and starts it). Then open
-**http://localhost:8787** (`/setup` creates the admin password on first visit).
+(builds the single binary with embedded UI and starts it; data lives in `./pb_data`). Then open
+**http://localhost:8787** (`/setup` creates the admin password using the one-time setup token
+printed to the server logs).
 
 ### Option 2: Docker Compose (Manual)
 
 ```bash
 git clone https://github.com/RabbITCybErSeC/IMTREX.git
 cd IMTREX
-cp .env.example .env          # set POSTGRES_PASSWORD, optionally ANTHROPIC_API_KEY
-docker compose up -d          # pulls ghcr.io/rabbitcybersec/imtrex + postgres
+cp .env.example .env          # set IMTREX_RUNNER_TOKEN, optionally ANTHROPIC_API_KEY
+docker compose up -d          # pulls ghcr.io/rabbitcybersec/imtrex
 # -> http://localhost:8787
 ```
 
 The image ships with the recon toolchain (`nmap`, Playwright + Chromium, `ripgrep`, `curl`, `jq`,
-`dnsutils`, `whois`, etc.) and persists `./skills` and `./data` as bind mounts.
+`dnsutils`, `whois`, etc.) and persists `./pb_data`, `./data`, `./keys`, and `./skills` as bind mounts.
 
 ### Option 3: Prebuilt Binary (Releases)
 
@@ -114,7 +116,7 @@ Download the archive for your platform from
 [Releases](https://github.com/RabbITCybErSeC/IMTREX/releases):
 
 ```bash
-cp config.example.json config.json   # configure PostgreSQL connection
+cp config.example.json config.json   # optional: skill_dir and S3 archive settings
 ./start.sh                           # supervisor script -> http://localhost:8787
 ```
 
@@ -132,7 +134,7 @@ flowchart LR
   UI["Next.js UI (go:embed)"] -->|HTTP / SSE| SRV["Go + Gin Server"]
   SRV --> ENG["Planner & Worker Engine"]
   ENG --> AG["internal/agentkit"]
-  AG --> DB[("PostgreSQL (Asset + Exploration Graphs)")]
+  AG --> DB[("Embedded PocketBase (SQLite WAL, ./pb_data)")]
   AG --> SUB["MITM Proxy / Intercept Guard / MCP / Skills"]
 ```
 
@@ -149,7 +151,7 @@ Browse the full index in **[`docs/README.md`](docs/README.md)**:
 - **[Deployment, Configuration & Upgrading](docs/deployment.md)** — Source builds, release archives, Nginx SSE reverse proxy, and upgrades
 - **[Docker Image Build Guide](docs/docker.md)** — Local amd64/arm64/multi-arch image builds and troubleshooting
 - **[Development & Contributing](docs/development.md)** — `make development` (Darwin `container` / Linux `docker`), `./dev.sh`, tests, Biome, and CI gates
-- **[API Endpoints](docs/api-endpoints.md)** — All 262 Gin REST & SSE endpoints
+- **[API Endpoints](docs/api-endpoints.md)** — PocketBase `/pb/api/*` allowlist, retained Gin `/api/*` routes, and SSE streams
 - **[MCP Server](docs/MCP_SERVER.md)** — Remote `http` and legacy `sse` MCP integration
 - **[Vulnerability Traffic Evidence](docs/vulnerability-traffic-evidence.md)** — Traffic capture and finding evidence binding
 

@@ -18,7 +18,7 @@ import (
 // with the recorder by the caller, so a failed attempt is still recorded under
 // its own profile name).
 type Member struct {
-	ID       int64  // llm_profiles.id
+	ID       string // llm_profiles.id
 	Name     string // profile name, for logs / UI
 	Model    string
 	Format   string // "anthropic" | "openai"

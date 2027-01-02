@@ -151,11 +151,11 @@ var unsafeFilenameChars = regexp.MustCompile(`[^\p{Han}\p{L}\p{N}._-]+`)
 func FindingFilename(f *db.DBFinding) string {
 	sev := nz(f.Severity, "info")
 	title := findingTitle(f)
-	name := fmt.Sprintf("%s_%s_#%d", sev, title, f.ID)
+	name := fmt.Sprintf("%s_%s_#%s", sev, title, f.ID)
 	name = unsafeFilenameChars.ReplaceAllString(name, "_")
 	name = strings.Trim(name, "._")
 	if name == "" {
-		name = fmt.Sprintf("finding_%d", f.ID)
+		name = fmt.Sprintf("finding_%s", f.ID)
 	}
 	// Defensive: strip a path layer again to rule out zip slip.
 	name = path.Base(name)
@@ -177,7 +177,7 @@ func FindingsCSV(fs []*db.DBFinding) []byte {
 	_ = w.Write([]string{"ID", "Name", "Class", "Severity", "Status", "Owning task", "Found at", "Overview", "Traffic evidence count", "Traffic evidence IDs", "POE level", "Verification status", "Verification note", "Counterevidence", "Confidence rationale", "Report state"})
 	for _, f := range items {
 		_ = w.Write([]string{
-			csvSafeCell(fmt.Sprintf("%d", f.ID)),
+			csvSafeCell(f.ID),
 			csvSafeCell(findingTitle(f)),
 			csvSafeCell(f.VulnClass),
 			csvSafeCell(nz(f.Severity, "info")),
@@ -234,12 +234,12 @@ func findingTrafficMarkdown(f *db.DBFinding, attachments bool) string {
 		out.WriteString("The evidence has changed; the detailed report is pending an update.\n\n")
 	}
 	for i, b := range f.TrafficBindings {
-		fmt.Fprintf(&out, "%d. **Evidence #%d - %s** - `%s %s`, status %d\n", i+1, b.ID, b.Role, b.Snapshot.Method, strings.ReplaceAll(b.Snapshot.URL, "`", "%60"), b.Snapshot.Status)
+		fmt.Fprintf(&out, "%d. **Evidence #%s - %s** - `%s %s`, status %d\n", i+1, b.ID, b.Role, b.Snapshot.Method, strings.ReplaceAll(b.Snapshot.URL, "`", "%60"), b.Snapshot.Status)
 		if b.Note != "" {
 			fmt.Fprintf(&out, "   %s\n", strings.ReplaceAll(b.Note, "\n", "\n   "))
 		}
 		if attachments {
-			fmt.Fprintf(&out, "   [Request message](evidence/%d/%d/request.http) - [Response message](evidence/%d/%d/response.http)\n", f.ID, b.ID, f.ID, b.ID)
+			fmt.Fprintf(&out, "   [Request message](evidence/%s/%s/request.http) - [Response message](evidence/%s/%s/response.http)\n", f.ID, b.ID, f.ID, b.ID)
 		}
 	}
 	out.WriteString("\n")

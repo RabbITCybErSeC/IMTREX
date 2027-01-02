@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/RabbITCybErSeC/IMTREX/db"
 )
 
 const allowUnisolatedEnv = "IMTREX_ALLOW_UNISOLATED"
@@ -14,14 +16,16 @@ const allowUnisolatedEnv = "IMTREX_ALLOW_UNISOLATED"
 var startupSecretEnvVars = []string{
 	"IMTREX_PG_DSN",
 	"IMTREX_PG_PASSWORD",
+	"IMTREX_SECRET_KEY",
+	"IMTREX_PB_SUPERUSER_PASSWORD",
 	"ANTHROPIC_API_KEY",
 	"OPENAI_API_KEY",
 }
 
-// RunIsolationSelfTest tightens transcript/noa trees and verifies that the JWT
-// key material and config file are owner-only. It fails closed unless
-// IMTREX_ALLOW_UNISOLATED=1 is explicitly set.
-func RunIsolationSelfTest(dataDir, keyDir string) error {
+// RunIsolationSelfTest tightens transcript/noa trees and verifies that pb_data,
+// the secret key material, and the config file are owner-only. It fails closed
+// unless IMTREX_ALLOW_UNISOLATED=1 is explicitly set.
+func RunIsolationSelfTest(dataDir, pbDataDir, keyDir string) error {
 	var failures []error
 	if dataDir != "" {
 		for _, subDir := range []string{"transcripts", "noa"} {
@@ -30,11 +34,14 @@ func RunIsolationSelfTest(dataDir, keyDir string) error {
 			}
 		}
 	}
+	if err := VerifyPBDataIsolation(pbDataDir); err != nil {
+		failures = append(failures, err)
+	}
 	if keyDir != "" {
 		if err := verifyKeyDirectory(keyDir); err != nil {
 			failures = append(failures, err)
 		}
-		if err := verifyOwnerOnly(filepath.Join(keyDir, jwtKeyFilename), false); err != nil {
+		if err := verifyOwnerOnly(filepath.Join(keyDir, "secret.key"), false); err != nil {
 			failures = append(failures, err)
 		}
 		if configPath := isolationConfigPath(keyDir); configPath != "" {
@@ -64,6 +71,74 @@ func scrubStartupSecretEnv() {
 
 func allowUnisolated() bool {
 	return strings.TrimSpace(os.Getenv(allowUnisolatedEnv)) == "1"
+}
+
+// VerifyPBDataIsolation checks that pb_data stays owner-only, has no symlinks,
+// and allows only the 0600 local admin socket as a non-regular entry.
+func VerifyPBDataIsolation(pbDataDir string) error {
+	pbDataDir = strings.TrimSpace(pbDataDir)
+	if pbDataDir == "" {
+		return nil
+	}
+	info, err := os.Lstat(pbDataDir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing symlink pb_data: %s", pbDataDir)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("pb_data is not a directory: %s", pbDataDir)
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s permissions %04o are group/world writable", pbDataDir, info.Mode().Perm())
+	}
+
+	var failures []error
+	walkErr := filepath.WalkDir(pbDataDir, func(entryPath string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if entryPath == pbDataDir {
+			return nil
+		}
+		relative, relErr := filepath.Rel(pbDataDir, entryPath)
+		if relErr != nil {
+			relative = entryPath
+		}
+		entryInfo, statErr := os.Lstat(entryPath)
+		if statErr != nil {
+			failures = append(failures, statErr)
+			return nil
+		}
+		mode := entryInfo.Mode()
+		switch {
+		case mode&os.ModeSymlink != 0:
+			failures = append(failures, fmt.Errorf("refusing symlink in pb_data: %s", relative))
+		case mode&os.ModeSocket != 0:
+			if filepath.Base(entryPath) != db.AdminSocketFileName || mode.Perm() != 0o600 {
+				failures = append(failures, fmt.Errorf("unsafe socket in pb_data: %s (%04o)", relative, mode.Perm()))
+			}
+		case entryInfo.IsDir():
+			if mode.Perm()&0o022 != 0 {
+				failures = append(failures, fmt.Errorf("%s permissions %04o are group/world writable", relative, mode.Perm()))
+			}
+		case mode.IsRegular():
+			if mode.Perm()&^os.FileMode(0o600) != 0 {
+				failures = append(failures, fmt.Errorf("%s permissions %04o are not owner-only (want at most 0600)", relative, mode.Perm()))
+			}
+		default:
+			failures = append(failures, fmt.Errorf("unsupported entry in pb_data: %s (%s)", relative, mode.Type()))
+		}
+		return nil
+	})
+	if walkErr != nil {
+		failures = append(failures, walkErr)
+	}
+	return errors.Join(failures...)
 }
 
 func isolationConfigPath(keyDir string) string {

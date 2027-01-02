@@ -21,7 +21,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { LOCALE_OPTIONS, en, type Locale } from "@/i18n/en";
+import { en, LOCALE_OPTIONS, type Locale } from "@/i18n/en";
 import { api, http } from "@/lib/api";
 import { CHAT_SEND_MODE_OPTIONS, type ChatSendMode, setChatSendMode, useChatSendMode } from "@/lib/chat-send-mode";
 import { getLocalStorageValue, setLocalStorageValue } from "@/lib/local-storage.client";
@@ -159,7 +159,7 @@ export default function SystemSettingsPage() {
         apply(s);
         toast.success("Worker agent concurrency saved (applies to tasks started later)");
       })
-      .catch((e) => toast.error("Save failed: " + (e as Error).message))
+      .catch((e) => toast.error(`Save failed: ${(e as Error).message}`))
       .finally(() => setSavingWorkers(false));
   };
 
@@ -171,7 +171,7 @@ export default function SystemSettingsPage() {
         apply(s);
         toast.success("Python interpreter saved");
       })
-      .catch((e) => toast.error("Save failed: " + (e as Error).message))
+      .catch((e) => toast.error(`Save failed: ${(e as Error).message}`))
       .finally(() => setSaving(false));
   };
   const detectPython = () => {
@@ -203,7 +203,7 @@ export default function SystemSettingsPage() {
         return loadNoiseStatus();
       })
       .catch((e) => {
-        toast.error("Save failed: " + (e as Error).message);
+        toast.error(`Save failed: ${(e as Error).message}`);
         return api
           .settings()
           .then(apply)
@@ -249,7 +249,7 @@ export default function SystemSettingsPage() {
         apply(s);
         toast.success(days > 0 ? `Traffic retention set to ${days} days` : "Traffic retention disabled (keep forever)");
       })
-      .catch((e) => toast.error("Save failed: " + (e as Error).message))
+      .catch((e) => toast.error(`Save failed: ${(e as Error).message}`))
       .finally(() => setSavingRetention(false));
   };
 
@@ -270,7 +270,7 @@ export default function SystemSettingsPage() {
             : "No traffic records were older than the retention window",
         );
       })
-      .catch((e) => toast.error("Prune failed: " + (e as Error).message))
+      .catch((e) => toast.error(`Prune failed: ${(e as Error).message}`))
       .finally(() => setPruningRetention(false));
   };
 
@@ -304,7 +304,11 @@ export default function SystemSettingsPage() {
       .setSettings({ noa_compaction: v })
       .then((s) => {
         apply(s);
-        toast.success(v ? "noa context compaction enabled (applies to runs started later)" : "noa context compaction disabled (built-in compaction restored)");
+        toast.success(
+          v
+            ? "noa context compaction enabled (applies to runs started later)"
+            : "noa context compaction disabled (built-in compaction restored)",
+        );
       })
       .catch((e) => {
         setNoaCompaction(!v); // revert on failure
@@ -322,7 +326,7 @@ export default function SystemSettingsPage() {
         toast.success("Web search config saved");
       })
       .catch((e) => {
-        toast.error("Save failed: " + (e as Error).message);
+        toast.error(`Save failed: ${(e as Error).message}`);
         api
           .settings()
           .then(apply)
@@ -340,7 +344,7 @@ export default function SystemSettingsPage() {
         setBraveKeyInput("");
         toast.success("Brave API key saved");
       })
-      .catch((e) => toast.error("Save failed: " + (e as Error).message))
+      .catch((e) => toast.error(`Save failed: ${(e as Error).message}`))
       .finally(() => setSavingKey(false));
   };
 
@@ -353,7 +357,7 @@ export default function SystemSettingsPage() {
         setTavilyKeyInput("");
         toast.success("Tavily API key saved");
       })
-      .catch((e) => toast.error("Save failed: " + (e as Error).message))
+      .catch((e) => toast.error(`Save failed: ${(e as Error).message}`))
       .finally(() => setSavingTavilyKey(false));
   };
 
@@ -365,7 +369,7 @@ export default function SystemSettingsPage() {
         apply(s);
         toast.success(proxyInput.trim() ? "Egress proxy saved" : "Egress proxy cleared (direct connection)");
       })
-      .catch((e) => toast.error("Save failed: " + (e as Error).message))
+      .catch((e) => toast.error(`Save failed: ${(e as Error).message}`))
       .finally(() => setSavingProxy(false));
   };
 
@@ -377,7 +381,7 @@ export default function SystemSettingsPage() {
         apply(s);
         toast.success(globalProxyInput.trim() ? "Global proxy saved" : "Global proxy cleared (direct connection)");
       })
-      .catch((e) => toast.error("Save failed: " + (e as Error).message))
+      .catch((e) => toast.error(`Save failed: ${(e as Error).message}`))
       .finally(() => setSavingGlobalProxy(false));
   };
 
@@ -394,9 +398,9 @@ export default function SystemSettingsPage() {
       })
       .then((r) => {
         if (r.ok) toast.success(`Search test succeeded · ${r.backend} returned ${r.count} results`);
-        else toast.error("Search test failed: " + (r.error || "unknown error"));
+        else toast.error(`Search test failed: ${r.error || "unknown error"}`);
       })
-      .catch((e) => toast.error("Search test failed: " + (e as Error).message))
+      .catch((e) => toast.error(`Search test failed: ${(e as Error).message}`))
       .finally(() => setTesting(false));
   };
 
@@ -406,7 +410,7 @@ export default function SystemSettingsPage() {
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div>
-        <h1 className="text-xl font-semibold tracking-tight">System settings</h1>
+        <h1 className="font-semibold text-xl tracking-tight">System settings</h1>
         <p className="text-muted-foreground text-sm">Global runtime switches</p>
       </div>
 
@@ -426,16 +430,19 @@ export default function SystemSettingsPage() {
               Traffic capture
             </CardTitle>
             <CardDescription>
-              When on, all agents' HTTP traffic is fully stored through the recording proxy, and the traffic_search / traffic_get
-              tools plus the proxy config are injected into agents (the prompt includes proxy instructions).
+              When on, all agents' HTTP traffic is fully stored through the recording proxy, and the traffic_search /
+              traffic_get tools plus the proxy config are injected into agents (the prompt includes proxy instructions).
               <br />
               When off (default) no traffic is recorded: agents do
-              <b>not</b> get the proxy config or traffic tools, and the prompt contains <b>no</b> proxy-related content. Toggling rebuilds the agents immediately.
+              <b>not</b> get the proxy config or traffic tools, and the prompt contains <b>no</b> proxy-related content.
+              Toggling rebuilds the agents immediately.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="traffic-capture" className="text-sm font-normal text-muted-foreground">
-              {trafficCapture ? "On · recording traffic and injecting the proxy" : "Off · no recording, no proxy injection"}
+            <Label htmlFor="traffic-capture" className="font-normal text-muted-foreground text-sm">
+              {trafficCapture
+                ? "On · recording traffic and injecting the proxy"
+                : "Off · no recording, no proxy injection"}
             </Label>
             <Switch
               id="traffic-capture"
@@ -453,15 +460,17 @@ export default function SystemSettingsPage() {
               Target noise
             </CardTitle>
             <CardDescription>
-              Shared per-host pacing for WebFetch, custom HTTP tools, enrichment probes, and marked Bash proxy traffic. <b>Off</b> is a zero-overhead
-              passthrough. Higher profiles slow requests, add jitter, and cap in-flight traffic; the governor also retries ordinary 429/503 responses and
-              aborts immediately on Cloudflare/Vercel/AWS WAF JavaScript checkpoints (use browser tooling instead of retrying). The runtime setting takes
-              precedence over <code>IMTREX_NOISE_PROFILE</code>, and the active limits are injected into agent prompts.
+              Shared per-host pacing for WebFetch, custom HTTP tools, enrichment probes, and marked Bash proxy traffic.{" "}
+              <b>Off</b> is a zero-overhead passthrough. Higher profiles slow requests, add jitter, and cap in-flight
+              traffic; the governor also retries ordinary 429/503 responses and aborts immediately on
+              Cloudflare/Vercel/AWS WAF JavaScript checkpoints (use browser tooling instead of retrying). The runtime
+              setting takes precedence over <code>IMTREX_NOISE_PROFILE</code>, and the active limits are injected into
+              agent prompts.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="noise-profile" className="text-sm font-normal text-muted-foreground">
+              <Label htmlFor="noise-profile" className="font-normal text-muted-foreground text-sm">
                 Noise profile
               </Label>
               <Select value={noiseProfile} disabled={!loaded || savingNoise} onValueChange={saveNoiseProfile}>
@@ -490,13 +499,16 @@ export default function SystemSettingsPage() {
                 Refresh counters
               </Button>
             </div>
-            <div className="border-border/60 rounded-md border">
+            <div className="rounded-md border border-border/60">
               {(noiseStatus?.hosts ?? []).length === 0 ? (
-                <p className="text-muted-foreground p-3 text-xs">No governed hosts yet</p>
+                <p className="p-3 text-muted-foreground text-xs">No governed hosts yet</p>
               ) : (
                 <div className="divide-y">
                   {(noiseStatus?.hosts ?? []).map((host) => (
-                    <div key={host.host} className="grid grid-cols-1 gap-1 p-3 text-xs md:grid-cols-[2fr_repeat(6,minmax(0,1fr))]">
+                    <div
+                      key={host.host}
+                      className="grid grid-cols-1 gap-1 p-3 text-xs md:grid-cols-[2fr_repeat(6,minmax(0,1fr))]"
+                    >
                       <span className="truncate font-mono">{host.host}</span>
                       <span className="text-muted-foreground">requests {host.requests}</span>
                       <span className="text-muted-foreground">delayed {host.delayed}</span>
@@ -519,13 +531,13 @@ export default function SystemSettingsPage() {
               Traffic retention
             </CardTitle>
             <CardDescription>
-              Automatically prune recorded traffic older than this many days during the hourly sweep. <b>0</b> keeps traffic forever (the default). Finding
-              evidence snapshots bound to a finding live in a separate store and are never deleted by traffic retention. Manual pruning also reclaims blob
-              and SQLite index space.
+              Automatically prune recorded traffic older than this many days during the hourly sweep. <b>0</b> keeps
+              traffic forever (the default). Finding evidence snapshots bound to a finding live in a separate store and
+              are never deleted by traffic retention. Manual pruning also reclaims blob and SQLite index space.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-2">
-            <Label htmlFor="traffic-retention-days" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="traffic-retention-days" className="font-normal text-muted-foreground text-sm">
               Retention days (0 = keep forever)
             </Label>
             <div className="flex items-center gap-2">
@@ -565,15 +577,17 @@ export default function SystemSettingsPage() {
               Agent automatic traffic binding
             </CardTitle>
             <CardDescription id="agent-traffic-binding-description">
-              Off by default. When on, the report agent triggered by a new finding checks existing HTTP requests/responses and binds the matching traffic before writing the report.
+              Off by default. When on, the report agent triggered by a new finding checks existing HTTP
+              requests/responses and binds the matching traffic before writing the report.
               <b>Inspecting packets and the extra tool calls increase token usage.</b>
               <br />
-              TCP, uncaptured or non-matching traffic can still be reported normally. This switch does not affect traffic capture, manual binding or viewing saved evidence. It applies to the next agent
-              run; when turned off, new automatic bindings are rejected immediately.
+              TCP, uncaptured or non-matching traffic can still be reported normally. This switch does not affect
+              traffic capture, manual binding or viewing saved evidence. It applies to the next agent run; when turned
+              off, new automatic bindings are rejected immediately.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="agent-traffic-binding" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="agent-traffic-binding" className="font-normal text-muted-foreground text-sm">
               {agentTrafficBinding ? "On · increases token usage" : "Off · manual binding still available"}
             </Label>
             <Switch
@@ -593,19 +607,21 @@ export default function SystemSettingsPage() {
               Global proxy
             </CardTitle>
             <CardDescription>
-              All agents' <b>target traffic</b> egresses through this proxy (hides the source IP / hops through a pivot). Supports <b>http / https / socks5</b>, optionally with{" "}
-              <code>user:pass</code> auth. Empty = direct.
+              All agents' <b>target traffic</b> egresses through this proxy (hides the source IP / hops through a
+              pivot). Supports <b>http / https / socks5</b>, optionally with <code>user:pass</code> auth. Empty =
+              direct.
               <br />
-              With <b>traffic capture</b> on, it acts as the <b>upstream</b> of the recording proxy (traffic is still fully stored, then egresses through this proxy); with capture off, it is injected directly
-              into the agent's bash / WebFetch egress. Independent of the web-search proxy and the LLM proxy.
+              With <b>traffic capture</b> on, it acts as the <b>upstream</b> of the recording proxy (traffic is still
+              fully stored, then egresses through this proxy); with capture off, it is injected directly into the
+              agent's bash / WebFetch egress. Independent of the web-search proxy and the LLM proxy.
               <br />
-              <b>Note</b>: with capture <b>off</b>, socks5 relies on each CLI tool supporting <code>ALL_PROXY</code> (curl
-              works; some tools may ignore it); if you mainly use socks5, prefer enabling traffic capture — that path is dialed by the MITM
-              proxy itself, invisible to the tools and reliable.
+              <b>Note</b>: with capture <b>off</b>, socks5 relies on each CLI tool supporting <code>ALL_PROXY</code>{" "}
+              (curl works; some tools may ignore it); if you mainly use socks5, prefer enabling traffic capture — that
+              path is dialed by the MITM proxy itself, invisible to the tools and reliable.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-2">
-            <Label htmlFor="global-proxy" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="global-proxy" className="font-normal text-muted-foreground text-sm">
               Proxy address
             </Label>
             <div className="flex items-center gap-2">
@@ -622,7 +638,9 @@ export default function SystemSettingsPage() {
               </Button>
             </div>
             <p className="text-muted-foreground text-xs">
-              {globalProxyInput.trim() ? "Configured · all target traffic egresses through this proxy" : "Not configured · target traffic egresses directly"}
+              {globalProxyInput.trim()
+                ? "Configured · all target traffic egresses through this proxy"
+                : "Not configured · target traffic egresses directly"}
             </p>
           </CardContent>
         </Card>
@@ -636,16 +654,18 @@ export default function SystemSettingsPage() {
               Operation constraint injection
             </CardTitle>
             <CardDescription>
-              When on, each task's <b>operation constraints</b> (the allow/deny entries maintained under "Operation constraints" in the task overview) are appended to the corresponding agent's
-              system prompt to frame the exploration boundary (e.g. "only test the current port", "no brute force").
+              When on, each task's <b>operation constraints</b> (the allow/deny entries maintained under "Operation
+              constraints" in the task overview) are appended to the corresponding agent's system prompt to frame the
+              exploration boundary (e.g. "only test the current port", "no brute force").
               <br />
-              Injection into the <b>planner</b> and the <b>worker</b> can be controlled
-              separately; both default to on. Toggling takes effect immediately (read on the next round), no agent rebuild needed. Once off, that agent no longer sees the constraints.
+              Injection into the <b>planner</b> and the <b>worker</b> can be controlled separately; both default to on.
+              Toggling takes effect immediately (read on the next round), no agent rebuild needed. Once off, that agent
+              no longer sees the constraints.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="inject-planner" className="text-sm font-normal text-muted-foreground">
+              <Label htmlFor="inject-planner" className="font-normal text-muted-foreground text-sm">
                 Inject into planner{injectPlanner ? " · on" : " · off"}
               </Label>
               <Switch
@@ -656,7 +676,7 @@ export default function SystemSettingsPage() {
               />
             </div>
             <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="inject-worker" className="text-sm font-normal text-muted-foreground">
+              <Label htmlFor="inject-worker" className="font-normal text-muted-foreground text-sm">
                 Inject into worker{injectWorker ? " · on" : " · off"}
               </Label>
               <Switch
@@ -676,16 +696,18 @@ export default function SystemSettingsPage() {
               Experimental features
             </CardTitle>
             <CardDescription>
-              Mechanisms still under validation, off by default. They may change agent behavior or affect stability; enable them only after understanding the impact.
+              Mechanisms still under validation, off by default. They may change agent behavior or affect stability;
+              enable them only after understanding the impact.
               <br />
-              <b>noa context compaction</b>: the model actively compacts long conversation history (norma v0.4.0). When on, the four agent types on the platform (
-              <b>planner / worker / main agent / chat</b>) hand context over to noa instead of the built-in compaction,
-              and the compacted originals are archived under the task working directory for later review. Toggling takes effect immediately (for runs started later), no agent rebuild needed;
-              turning it off restores built-in compaction right away.
+              <b>noa context compaction</b>: the model actively compacts long conversation history (norma v0.4.0). When
+              on, the four agent types on the platform (<b>planner / worker / main agent / chat</b>) hand context over
+              to noa instead of the built-in compaction, and the compacted originals are archived under the task working
+              directory for later review. Toggling takes effect immediately (for runs started later), no agent rebuild
+              needed; turning it off restores built-in compaction right away.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="noa-compaction" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="noa-compaction" className="font-normal text-muted-foreground text-sm">
               noa context compaction{noaCompaction ? " · on" : " · off"}
             </Label>
             <Switch
@@ -705,17 +727,18 @@ export default function SystemSettingsPage() {
             </CardTitle>
             <CardDescription>
               This is the <b>master switch + source config</b> for web search. Only when on can you individually enable
-              <b>web_search</b> in <b>each agent's config</b> (it returns titles/links/snippets only, no page fetching; fetching is WebFetch's job). Web search does <b>not</b> go through the
-              recording proxy; it is independent of traffic capture.
+              <b>web_search</b> in <b>each agent's config</b> (it returns titles/links/snippets only, no page fetching;
+              fetching is WebFetch's job). Web search does <b>not</b> go through the recording proxy; it is independent
+              of traffic capture.
               <br />
               Sources: <b>DuckDuckGo (ddgs)</b> (no key), <b>Brave (free tier)</b> (requires a Brave API key),{" "}
-              <b>Tavily</b> (requires a Tavily API key) or <b>DeepSeek</b> (reuses the current LLM profile). When the master switch is off, the per-agent
-              web search switches are unavailable.
+              <b>Tavily</b> (requires a Tavily API key) or <b>DeepSeek</b> (reuses the current LLM profile). When the
+              master switch is off, the per-agent web search switches are unavailable.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="web-search" className="text-sm font-normal text-muted-foreground">
+              <Label htmlFor="web-search" className="font-normal text-muted-foreground text-sm">
                 {webSearch ? "Master switch on · can be enabled per agent" : "Off · agents cannot enable web search"}
               </Label>
               <Switch
@@ -731,7 +754,7 @@ export default function SystemSettingsPage() {
 
             {webSearch && (
               <div className="flex items-center justify-between gap-4">
-                <Label className="text-sm font-normal text-muted-foreground">Search source</Label>
+                <Label className="font-normal text-muted-foreground text-sm">Search source</Label>
                 <Select
                   value={backend}
                   disabled={!loaded || saving}
@@ -754,29 +777,32 @@ export default function SystemSettingsPage() {
             )}
 
             {webSearch && backend === "deepseek" && (
-              <div className="border-border/60 bg-muted/30 flex flex-col gap-2 rounded-md border p-3">
-                <p className="text-sm font-medium">DeepSeek official web search</p>
+              <div className="flex flex-col gap-2 rounded-md border border-border/60 bg-muted/30 p-3">
+                <p className="font-medium text-sm">DeepSeek official web search</p>
                 <p className="text-muted-foreground text-xs leading-relaxed">
                   This source directly reuses the <b>currently active LLM profile</b>. It therefore
-                  <b>only supports official DeepSeek models</b>, and the profile <b>must use the anthropic protocol</b>
-                  — DeepSeek's OpenAI-protocol endpoint does not support server-side search. Switching the LLM profile may break this source.
+                  <b>only supports official DeepSeek models</b>, and the profile <b>must use the anthropic protocol</b>—
+                  DeepSeek's OpenAI-protocol endpoint does not support server-side search. Switching the LLM profile may
+                  break this source.
                 </p>
                 <p className="text-muted-foreground text-xs leading-relaxed">
-                  Unlike other sources, the search is <b>executed by DeepSeek's server</b>: each search costs an extra model call (token
-                  fees), the search request <b>does not go through the egress proxy above</b> and <b>is not recorded as traffic</b>; results contain <b>only titles and links</b>
+                  Unlike other sources, the search is <b>executed by DeepSeek's server</b>: each search costs an extra
+                  model call (token fees), the search request <b>does not go through the egress proxy above</b> and{" "}
+                  <b>is not recorded as traffic</b>; results contain <b>only titles and links</b>
                   (no snippets), and the body is fetched by WebFetch when needed.
                 </p>
                 <p className="text-muted-foreground text-xs leading-relaxed">
-                  Whether these conditions are met is up to you to confirm; the system does not enforce them. Use the "Test search" button below to verify with a real run.
+                  Whether these conditions are met is up to you to confirm; the system does not enforce them. Use the
+                  "Test search" button below to verify with a real run.
                 </p>
               </div>
             )}
 
             {webSearch && backend === "brave-free" && (
               <div className="flex flex-col gap-2">
-                <Label htmlFor="brave-key" className="text-sm font-normal text-muted-foreground">
+                <Label htmlFor="brave-key" className="font-normal text-muted-foreground text-sm">
                   Brave Search API Key
-                  {braveKeySet && <span className="ml-2 text-xs text-emerald-500">Configured</span>}
+                  {braveKeySet && <span className="ml-2 text-emerald-500 text-xs">Configured</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
@@ -797,7 +823,7 @@ export default function SystemSettingsPage() {
                   </Button>
                 </div>
                 {braveNeedsKey && (
-                  <p className="text-xs text-amber-500">
+                  <p className="text-amber-500 text-xs">
                     Brave is selected but no key is configured — the search tool stays off until a key is saved.
                   </p>
                 )}
@@ -809,16 +835,18 @@ export default function SystemSettingsPage() {
 
             {webSearch && backend === "tavily" && (
               <div className="flex flex-col gap-2">
-                <Label htmlFor="tavily-key" className="text-sm font-normal text-muted-foreground">
+                <Label htmlFor="tavily-key" className="font-normal text-muted-foreground text-sm">
                   Tavily Search API Key
-                  {tavilyKeySet && <span className="ml-2 text-xs text-emerald-500">Configured</span>}
+                  {tavilyKeySet && <span className="ml-2 text-emerald-500 text-xs">Configured</span>}
                 </Label>
                 <div className="flex items-center gap-2">
                   <Input
                     id="tavily-key"
                     type="password"
                     autoComplete="off"
-                    placeholder={tavilyKeySet ? "Configured (leave empty to keep)" : "Enter the Tavily API key (tvly-…)"}
+                    placeholder={
+                      tavilyKeySet ? "Configured (leave empty to keep)" : "Enter the Tavily API key (tvly-…)"
+                    }
                     value={tavilyKeyInput}
                     disabled={!loaded || savingTavilyKey}
                     onChange={(e) => setTavilyKeyInput(e.target.value)}
@@ -832,7 +860,7 @@ export default function SystemSettingsPage() {
                   </Button>
                 </div>
                 {webSearch && backend === "tavily" && !tavilyKeySet && (
-                  <p className="text-xs text-amber-500">
+                  <p className="text-amber-500 text-xs">
                     Tavily is selected but no key is configured — the search tool stays off until a key is saved.
                   </p>
                 )}
@@ -842,7 +870,7 @@ export default function SystemSettingsPage() {
 
             {webSearch && (
               <div className="flex flex-col gap-2">
-                <Label htmlFor="ws-proxy" className="text-sm font-normal text-muted-foreground">
+                <Label htmlFor="ws-proxy" className="font-normal text-muted-foreground text-sm">
                   Egress proxy (optional)
                 </Label>
                 <div className="flex items-center gap-2">
@@ -859,7 +887,8 @@ export default function SystemSettingsPage() {
                   </Button>
                 </div>
                 <p className="text-muted-foreground text-xs">
-                  Standalone egress proxy used only to reach the search endpoint (VPN/SOCKS, etc.). Unrelated to the MITM traffic-recording proxy; use it when the search endpoint is unreachable directly.
+                  Standalone egress proxy used only to reach the search endpoint (VPN/SOCKS, etc.). Unrelated to the
+                  MITM traffic-recording proxy; use it when the search endpoint is unreachable directly.
                 </p>
               </div>
             )}
@@ -890,8 +919,8 @@ export default function SystemSettingsPage() {
               Custom scripts · Python interpreter
             </CardTitle>
             <CardDescription>
-              Custom <b>script</b>-type tools use it to run Python. It is auto-detected at startup (python3 preferred); enter the absolute path of a venv /
-              specific version here, or leave empty to auto-detect at runtime.
+              Custom <b>script</b>-type tools use it to run Python. It is auto-detected at startup (python3 preferred);
+              enter the absolute path of a venv / specific version here, or leave empty to auto-detect at runtime.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
@@ -920,7 +949,8 @@ export default function SystemSettingsPage() {
               Work concurrency · worker agents
             </CardTitle>
             <CardDescription>
-              Number of worker agents running concurrently per task (default 3). Higher values mean more parallel probing and higher usage. Changes
+              Number of worker agents running concurrently per task (default 3). Higher values mean more parallel
+              probing and higher usage. Changes
               <b>apply to tasks started later</b>; running tasks are unaffected.
             </CardDescription>
           </CardHeader>
@@ -949,13 +979,15 @@ export default function SystemSettingsPage() {
               Chat composer send key
             </CardTitle>
             <CardDescription>
-              Shared by the chat page and the main-agent composer in task details; takes effect immediately, no save needed.
+              Shared by the chat page and the main-agent composer in task details; takes effect immediately, no save
+              needed.
               <br />
-              This preference is <b>stored only in this browser</b> and not synced with your account; switching browsers or clearing site data resets it.
+              This preference is <b>stored only in this browser</b> and not synced with your account; switching browsers
+              or clearing site data resets it.
             </CardDescription>
           </CardHeader>
           <CardContent className="flex items-center justify-between gap-4">
-            <Label htmlFor="chat-send-mode" className="text-sm font-normal text-muted-foreground">
+            <Label htmlFor="chat-send-mode" className="font-normal text-muted-foreground text-sm">
               Send behavior
             </Label>
             <Select value={sendMode} onValueChange={(v) => setChatSendMode(v as ChatSendMode)}>
@@ -983,7 +1015,7 @@ export default function SystemSettingsPage() {
           </CardHeader>
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center justify-between gap-4">
-              <Label htmlFor="theme-preset" className="text-sm font-normal text-muted-foreground">
+              <Label htmlFor="theme-preset" className="font-normal text-muted-foreground text-sm">
                 {en.settings.themePresetLabel}
               </Label>
               <Select value={themePreset} onValueChange={changeThemePreset}>
@@ -998,7 +1030,10 @@ export default function SystemSettingsPage() {
             </div>
             <div className="flex items-center justify-between gap-4">
               <div className="flex min-w-0 flex-col gap-0.5">
-                <Label htmlFor="ui-locale" className="flex items-center gap-1.5 text-sm font-normal text-muted-foreground">
+                <Label
+                  htmlFor="ui-locale"
+                  className="flex items-center gap-1.5 font-normal text-muted-foreground text-sm"
+                >
                   <LanguagesIcon className="size-3.5" />
                   {en.settings.localeLabel}
                 </Label>

@@ -1,4 +1,4 @@
-import { mergeActivities } from "./activity-merge.ts";
+import { lastActivitySeq, mergeActivities } from "./activity-merge.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -51,4 +51,16 @@ test("merging does not mutate either response and keeps distinct IDs", () => {
   );
   assert.equal(first.length, 1);
   assert.equal(second.length, 2);
+});
+
+test("reconnect reconciliation fills missed seq values in monotonic order once", () => {
+  const live = [activity(199), activity(204)];
+  const missed = [activity(200), activity(201), activity(202), activity(203), activity(204)];
+  const merged = mergeActivities(live, missed);
+  assert.deepEqual(
+    merged.map((item) => item.seq),
+    [199, 200, 201, 202, 203, 204],
+  );
+  assert.equal(lastActivitySeq(merged), 204);
+  assert.equal(lastActivitySeq([]), 0);
 });

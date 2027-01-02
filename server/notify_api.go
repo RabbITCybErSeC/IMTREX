@@ -24,7 +24,7 @@ const (
 // The frontend submitting a masked value back verbatim means "this field was not changed", and the server keeps the stored value accordingly
 // (see notify.MergeConfig).
 type notifyChannelDTO struct {
-	ID         int64          `json:"id"`
+	ID         string         `json:"id"`
 	Name       string         `json:"name"`
 	Kind       string         `json:"kind"`
 	Enabled    bool           `json:"enabled"`
@@ -41,10 +41,10 @@ type notifyChannelDTO struct {
 
 // notifyDeliveryDTO is a delivery history entry's external representation.
 type notifyDeliveryDTO struct {
-	ID          int64      `json:"id"`
-	FindingID   int64      `json:"finding_id,string"`
+	ID          string     `json:"id"`
+	FindingID   string     `json:"finding_id"`
 	EventKind   string     `json:"event_kind"`
-	ChannelID   int64      `json:"channel_id"`
+	ChannelID   string     `json:"channel_id"`
 	ChannelName string     `json:"channel_name"`
 	ChannelKind string     `json:"channel_kind"`
 	State       string     `json:"state"`
@@ -117,7 +117,7 @@ func toNotifyDeliveryDTO(dl *db.NotificationDelivery) notifyDeliveryDTO {
 func notifyTestMessage(baseURL string) notify.Message {
 	return notify.Message{
 		Items: []notify.Item{{
-			FindingID: 0,
+			FindingID: "",
 			Name:      "Test message - the channel configuration works",
 			VulnClass: "connectivity test",
 			Severity:  "low",

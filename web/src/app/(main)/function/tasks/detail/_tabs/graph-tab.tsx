@@ -2,9 +2,9 @@
 
 import * as React from "react";
 
-import { Card, CardContent } from "@/components/ui/card";
 import { ExplorationGraph } from "@/components/exploration-graph";
-import { api } from "@/lib/api";
+import { Card, CardContent } from "@/components/ui/card";
+import { api, watchTaskRecords } from "@/lib/api";
 import type { Edge, TaskNode } from "@/lib/types";
 
 export function GraphTab({ taskId }: { taskId: string }) {
@@ -38,10 +38,20 @@ export function GraphTab({ taskId }: { taskId: string }) {
         });
     };
     load();
-    const timer = setInterval(load, 20000);
+    let stop: (() => void) | undefined;
+    watchTaskRecords(taskId, (kind) => {
+      if (kind === "nodes" || kind === "task") load();
+    })
+      .then((cleanup) => {
+        if (cancelled) cleanup();
+        else stop = cleanup;
+      })
+      .catch(() => {
+        // Keep the initial graph when realtime is unavailable.
+      });
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      stop?.();
     };
   }, [taskId]);
 

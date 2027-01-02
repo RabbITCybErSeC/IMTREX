@@ -179,7 +179,7 @@ func tidyText(text string) string {
 
 // CreateApprovalButtons generates one random nonce, stores only its SHA-256
 // hash, and returns Allow/Deny inline buttons sharing that one-time nonce.
-func CreateApprovalButtons(ctx context.Context, store ApprovalStore, config BridgeConfig, approvalID int64, expiresAt time.Time) ([]ApprovalButton, error) {
+func CreateApprovalButtons(ctx context.Context, store ApprovalStore, config BridgeConfig, approvalID string, expiresAt time.Time) ([]ApprovalButton, error) {
 	if store == nil {
 		return nil, errors.New("approval store is not configured")
 	}
@@ -237,17 +237,17 @@ func parseApprovalCallback(callbackData string) (nonce string, decision string, 
 // ConsumeApproval hashes the callback nonce and atomically settles the stored
 // approval row. A false consumed result means replay, expiry, bridge mismatch,
 // or a config_version change that revoked the button.
-func ConsumeApproval(ctx context.Context, store ApprovalStore, bridgeID int64, configVersion int64, callbackData string) (approvalID int64, decision string, consumed bool, err error) {
+func ConsumeApproval(ctx context.Context, store ApprovalStore, bridgeID string, configVersion int64, callbackData string) (approvalID string, decision string, consumed bool, err error) {
 	nonce, decision, ok := parseApprovalCallback(callbackData)
 	if !ok {
-		return 0, "", false, nil
+		return "", "", false, nil
 	}
 	if store == nil {
-		return 0, "", false, errors.New("approval store is not configured")
+		return "", "", false, errors.New("approval store is not configured")
 	}
 	approvalID, consumed, err = store.ConsumeApproval(ctx, bridgeID, HashNonce(nonce), configVersion)
 	if err != nil || !consumed {
-		return 0, "", false, err
+		return "", "", false, err
 	}
 	return approvalID, decision, true, nil
 }

@@ -13,25 +13,11 @@ import { Label } from "@/components/ui/label";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
-import { http } from "@/lib/api";
-
-interface ChatBridge {
-  id: number;
-  kind: string;
-  name: string;
-  enabled: boolean;
-  bot_token: string;
-  has_bot_token: boolean;
-  allowed_chat_ids: string[];
-  allowed_user_ids: string[];
-  share_text: boolean;
-  config_version: number;
-  created_at: string;
-  updated_at: string;
-}
+import { api } from "@/lib/api";
+import type { ChatBridge } from "@/lib/types";
 
 interface ChatBridgeForm {
-  id: number | null;
+  id: string | null;
   name: string;
   enabled: boolean;
   botToken: string;
@@ -70,9 +56,10 @@ export default function ChatBridgePage() {
   const [saving, setSaving] = React.useState(false);
 
   const load = React.useCallback(() => {
-    http<{ bridges: ChatBridge[] }>("/chat-bridges")
-      .then((response) => setBridges(response.bridges ?? []))
-      .catch((error) => toast.error("Failed to load chat bridges: " + (error as Error).message))
+    api
+      .chatBridges()
+      .then(setBridges)
+      .catch((error) => toast.error(`Failed to load chat bridges: ${(error as Error).message}`))
       .finally(() => setLoading(false));
   }, []);
 
@@ -113,34 +100,27 @@ export default function ChatBridgePage() {
     }
     setSaving(true);
     try {
-      const payload: Record<string, unknown> = {
-        kind: "telegram",
+      const payload = {
         name: form.name.trim(),
         enabled: form.enabled,
         allowed_chat_ids: parseIDs(form.allowedChatIDs),
         allowed_user_ids: parseIDs(form.allowedUserIDs),
         share_text: form.shareText,
       };
-      if (form.botToken.trim()) {
-        payload.bot_token = form.botToken.trim();
-      }
       if (form.id) {
-        await http<ChatBridge>(`/chat-bridges/${form.id}`, {
-          method: "PATCH",
-          body: JSON.stringify(payload),
+        await api.updateChatBridge(form.id, {
+          ...payload,
+          ...(form.botToken.trim() ? { botToken: form.botToken.trim() } : {}),
         });
         toast.success("Chat bridge saved");
       } else {
-        await http<ChatBridge>("/chat-bridges", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
+        await api.createChatBridge({ ...payload, botToken: form.botToken.trim() });
         toast.success("Chat bridge added");
       }
       setOpen(false);
       load();
     } catch (error) {
-      toast.error("Save failed: " + (error as Error).message);
+      toast.error(`Save failed: ${(error as Error).message}`);
     } finally {
       setSaving(false);
     }
@@ -148,33 +128,30 @@ export default function ChatBridgePage() {
 
   async function toggleEnabled(bridge: ChatBridge) {
     try {
-      await http<ChatBridge>(`/chat-bridges/${bridge.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ enabled: !bridge.enabled }),
-      });
+      await api.updateChatBridge(bridge.id, { enabled: !bridge.enabled });
       load();
     } catch (error) {
-      toast.error("Operation failed: " + (error as Error).message);
+      toast.error(`Operation failed: ${(error as Error).message}`);
     }
   }
 
   async function removeBridge(bridge: ChatBridge) {
     try {
-      await http<{ ok: boolean }>(`/chat-bridges/${bridge.id}`, { method: "DELETE" });
-      toast.success("Chat bridge deleted: " + bridge.name);
+      await api.deleteChatBridge(bridge.id);
+      toast.success(`Chat bridge deleted: ${bridge.name}`);
       load();
     } catch (error) {
-      toast.error("Delete failed: " + (error as Error).message);
+      toast.error(`Delete failed: ${(error as Error).message}`);
     }
   }
 
-  const editing = form.id ? bridges.find((bridge) => bridge.id === form.id) ?? null : null;
+  const editing = form.id ? (bridges.find((bridge) => bridge.id === form.id) ?? null) : null;
 
   return (
     <div className="flex flex-1 flex-col gap-4 md:gap-6">
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Chat Bridge</h1>
+          <h1 className="font-semibold text-xl tracking-tight">Chat Bridge</h1>
           <p className="text-muted-foreground text-sm">
             Run task commands, chat with the Main Agent, and approve interception or target-gate requests from Telegram.
           </p>
@@ -189,7 +166,7 @@ export default function ChatBridgePage() {
         <p className="text-muted-foreground text-sm">Loading chat bridges...</p>
       ) : bridges.length === 0 ? (
         <Card>
-          <CardContent className="text-muted-foreground flex flex-col items-center gap-2 py-10 text-sm">
+          <CardContent className="flex flex-col items-center gap-2 py-10 text-muted-foreground text-sm">
             <BotIcon className="size-8" />
             <p>No Telegram chat bridges configured yet.</p>
             <Button onClick={openCreate} variant="outline">
@@ -204,7 +181,7 @@ export default function ChatBridgePage() {
             <Card key={bridge.id} className="gap-3">
               <CardHeader>
                 <div className="flex items-center gap-2">
-                  <BotIcon className="text-muted-foreground size-4 shrink-0" />
+                  <BotIcon className="size-4 shrink-0 text-muted-foreground" />
                   <CardTitle className="truncate text-base">{bridge.name}</CardTitle>
                   <div className="ml-auto flex items-center gap-2">
                     <Switch
@@ -237,12 +214,14 @@ export default function ChatBridgePage() {
                   <Badge variant="outline">{bridge.share_text ? "Share text" : "Excerpts hidden"}</Badge>
                   <Badge variant="outline">v{bridge.config_version}</Badge>
                 </div>
-                <div className="text-muted-foreground grid gap-1">
+                <div className="grid gap-1 text-muted-foreground">
                   <div>
                     {bridge.allowed_chat_ids.length} allowed chat{bridge.allowed_chat_ids.length === 1 ? "" : "s"} ·{" "}
                     {bridge.allowed_user_ids.length} allowed user{bridge.allowed_user_ids.length === 1 ? "" : "s"}
                   </div>
-                  <div className="truncate font-mono text-xs">Token: {bridge.bot_token || "not set"}</div>
+                  <div className="truncate font-mono text-xs">
+                    Token: {bridge.bot_token_masked || (bridge.has_bot_token ? "__masked__" : "not set")}
+                  </div>
                 </div>
               </CardContent>
             </Card>
@@ -277,7 +256,9 @@ export default function ChatBridgePage() {
                   id="cb-token"
                   type="password"
                   autoComplete="off"
-                  placeholder={editing?.bot_token ? `Current: ${editing.bot_token}` : "123456:ABC-DEF..."}
+                  placeholder={
+                    editing?.has_bot_token ? "A token is stored; leave empty to keep it" : "123456:ABC-DEF..."
+                  }
                   value={form.botToken}
                   onChange={(event) => updateForm({ botToken: event.target.value })}
                 />
@@ -313,7 +294,9 @@ export default function ChatBridgePage() {
               <div className="flex items-center justify-between gap-4 rounded-lg border p-3">
                 <div>
                   <Label htmlFor="cb-enabled">Enabled</Label>
-                  <p className="text-muted-foreground text-xs">The bridge ignores all commands and callbacks while disabled.</p>
+                  <p className="text-muted-foreground text-xs">
+                    The bridge ignores all commands and callbacks while disabled.
+                  </p>
                 </div>
                 <Switch
                   id="cb-enabled"
@@ -326,8 +309,8 @@ export default function ChatBridgePage() {
                 <div>
                   <Label htmlFor="cb-share">Share text excerpts</Label>
                   <p className="text-muted-foreground text-xs">
-                    Off by default. When enabled, fenced excerpts are kept in replies and tool input is shown on approval
-                    requests; secrets are still scrubbed.
+                    Off by default. When enabled, fenced excerpts are kept in replies and tool input is shown on
+                    approval requests; secrets are still scrubbed.
                   </p>
                 </div>
                 <Switch

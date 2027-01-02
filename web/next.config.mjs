@@ -32,10 +32,15 @@ const nextConfig = {
           images: { unoptimized: true },
         }
       : {
-          // Development: proxy /api/* to the Go backend (:8787 by default, override with IMTREX_API).
+          // Development: proxy /api/* and /pb/* to the Go backend (:8787 by default,
+          // override with IMTREX_API). If the dev proxy buffers /pb/api/realtime SSE,
+          // point the browser directly at the backend with NEXT_PUBLIC_PB_URL.
           async rewrites() {
             const backend = process.env.IMTREX_API ?? "http://localhost:8787";
-            return [{ source: "/api/:path*", destination: `${backend}/api/:path*` }];
+            return [
+              { source: "/api/:path*", destination: `${backend}/api/:path*` },
+              { source: "/pb/:path*", destination: `${backend}/pb/:path*` },
+            ];
           },
         }),
 };

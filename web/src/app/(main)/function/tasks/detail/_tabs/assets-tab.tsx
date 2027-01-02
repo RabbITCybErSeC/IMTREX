@@ -133,7 +133,10 @@ function Chips({ items, mono }: { items: string[]; mono?: boolean }) {
 
 function SourceCell({ asset }: { asset: Asset }) {
   const source = firstText([asset.task_source], "legacy");
-  const summary = firstText([asset.task_source_summary], "Migrated from a historical task asset link; no more detailed origin is available");
+  const summary = firstText(
+    [asset.task_source_summary],
+    "Migrated from a historical task asset link; no more detailed origin is available",
+  );
   return (
     <Tooltip>
       <TooltipTrigger asChild>
@@ -309,7 +312,8 @@ function AddTaskAssetsSheet({
         <SheetHeader>
           <SheetTitle>Add test assets</SheetTitle>
           <SheetDescription>
-            Enter the test scope directly. Domains and IPs create or reuse a global asset; CIDRs, ICP numbers and keywords serve as scope context for the agent.
+            Enter the test scope directly. Domains and IPs create or reuse a global asset; CIDRs, ICP numbers and
+            keywords serve as scope context for the agent.
           </SheetDescription>
         </SheetHeader>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-4">
@@ -547,7 +551,10 @@ export function AssetsTab({ taskId }: { taskId: string }) {
         </TabsContent>
 
         <TabsContent value="subdomain" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <AssetCard cols={["Domain", "Root domain", "Record type", "Record value", "Origin", "Actions"]} {...commonCardProps}>
+          <AssetCard
+            cols={["Domain", "Root domain", "Record type", "Record value", "Origin", "Actions"]}
+            {...commonCardProps}
+          >
             {rows.map((asset) => (
               <TableRow key={asset.id}>
                 <TableCell className="font-medium font-mono text-xs">{asset.domain}</TableCell>
@@ -566,7 +573,10 @@ export function AssetsTab({ taskId }: { taskId: string }) {
         </TabsContent>
 
         <TabsContent value="app" className="mt-0 flex min-h-0 flex-1 flex-col">
-          <AssetCard cols={["App", "Address", "Category", "Title", "Fingerprint", "Origin", "Actions"]} {...commonCardProps}>
+          <AssetCard
+            cols={["App", "Address", "Category", "Title", "Fingerprint", "Origin", "Actions"]}
+            {...commonCardProps}
+          >
             {rows.map((asset) => (
               <TableRow key={asset.id}>
                 <TableCell className="max-w-48 truncate font-medium text-xs">{asset.app_name || "—"}</TableCell>
@@ -589,7 +599,16 @@ export function AssetsTab({ taskId }: { taskId: string }) {
 
         <TabsContent value="service" className="mt-0 flex min-h-0 flex-1 flex-col">
           <AssetCard
-            cols={["Address / service", "Status code", "Title", "Response length", "Fingerprint", "Auth", "Origin", "Actions"]}
+            cols={[
+              "Address / service",
+              "Status code",
+              "Title",
+              "Response length",
+              "Fingerprint",
+              "Auth",
+              "Origin",
+              "Actions",
+            ]}
             {...commonCardProps}
           >
             {rows.map((asset) => {

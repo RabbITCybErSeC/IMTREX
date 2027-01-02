@@ -13,8 +13,8 @@ type Filter struct {
 	// MinSeverity is the minimum severity threshold (low/medium/high/critical); empty means no threshold.
 	MinSeverity string `json:"min_severity"`
 	// Empty TaskIDs / AssetIDs arrays mean unrestricted; non-empty requires the event to intersect them.
-	TaskIDs  []int64 `json:"task_ids"`
-	AssetIDs []int64 `json:"asset_ids"`
+	TaskIDs  []string `json:"task_ids"`
+	AssetIDs []string `json:"asset_ids"`
 	// An empty VulnClassInclude accepts everything; non-empty requires the vulnclass to match one of the keywords.
 	// Matching any VulnClassExclude keyword excludes the event (exclude wins over include).
 	// Matching is case-insensitive substring matching -- safer than a regex: a user's broken regex cannot silently disable the channel.
@@ -84,7 +84,7 @@ func Match(f Filter, s Snapshot) bool {
 	if len(f.TaskIDs) > 0 && !slices.Contains(f.TaskIDs, s.TaskID) {
 		return false
 	}
-	if len(f.AssetIDs) > 0 && !intersectsInt(f.AssetIDs, s.AssetIDs) {
+	if len(f.AssetIDs) > 0 && !intersectsString(f.AssetIDs, s.AssetIDs) {
 		return false
 	}
 	// Exclude wins: matching any exclude keyword drops the event, even if it also matches the include list.
@@ -97,11 +97,9 @@ func Match(f Filter, s Snapshot) bool {
 	return true
 }
 
-func intersectsInt(a, b []int64) bool {
-	// A linear scan over a small set is fine; both sides are of the order "a few dozen hand-picked entries",
-	// so building a map would cost more than it saves.
-	for _, v := range b {
-		if slices.Contains(a, v) {
+func intersectsString(left, right []string) bool {
+	for _, value := range right {
+		if slices.Contains(left, value) {
 			return true
 		}
 	}

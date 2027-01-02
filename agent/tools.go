@@ -40,8 +40,8 @@ func wrapTargetGateHooks(gate *intercept.TargetGate, scope intercept.TargetScope
 	return targetGateHookRunner{gate: gate, scope: scope, inner: inner}
 }
 
-func targetGateForTask(as *db.AssetStore, taskID int64) (*intercept.TargetGate, intercept.TargetScope) {
-	if as == nil || taskID <= 0 {
+func targetGateForTask(as *db.AssetStore, taskID string) (*intercept.TargetGate, intercept.TargetScope) {
+	if as == nil || taskID == "" {
 		return nil, intercept.TargetScope{}
 	}
 	database := as.TargetGateDatabase()
@@ -270,7 +270,7 @@ type AskOperatorFunc func(ctx context.Context, request AskOperatorRequest) (stri
 // upstream nodes it derived from: facts/intents/findings) and yields (the facts/
 // findings it produced) — without pulling full payloads. parentsOf/yieldsOf are
 // built from the exploration edges in graph_overview.
-func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[int64][]int64) []map[string]any {
+func compactIntents(ns []*db.Node, parentsOf, yieldsOf map[string][]string) []map[string]any {
 	out := make([]map[string]any, 0, len(ns))
 	for _, n := range ns {
 		var p map[string]any
@@ -321,7 +321,7 @@ func normalizeDirectionKey(summary string) string {
 // stagnationWarning inspects persisted finished intents: repeated unproductive
 // directions (same normalized summary with zero yields) and a run of recent
 // finished intents yielding nothing both trigger a planner/worker warning.
-func stagnationWarning(intents []*db.Node, yieldsOf map[int64][]int64) string {
+func stagnationWarning(intents []*db.Node, yieldsOf map[string][]string) string {
 	if len(intents) == 0 {
 		return ""
 	}
@@ -372,7 +372,7 @@ type ToolSet struct {
 	cs              *db.CompanyStore // company store (optional)
 	ts              *db.ExplorationStore
 	worker          string
-	taskID          int64 // PG tasks.id; 0 when unknown (tests / orchestrator cross-task reads)
+	taskID          string // task id; empty when unknown (tests / orchestrator cross-task reads)
 	// coverageDisabled mirrors tasks.coverage_enabled=false. Stored inverted so the
 	// zero value (all existing ToolSet constructions) means ENABLED — matching the
 	// DB default (true). When true: graphOverviewData drops the coverage block, the
@@ -382,17 +382,17 @@ type ToolSet struct {
 	// ownerNode is the exploration node that writes attach to: assets this run
 	// touches get anchored to it as lineage/provenance (NOT visibility — the asset
 	// graph is global and shared). Worker = its claimed intent; planner = begin root.
-	ownerNode int64
+	ownerNode string
 	GoalMet   bool
 	Reason    string
 	writes    WriteCounts
 	// killWork, if set, terminates a running work by intent id (engine callback,
 	// wired by the planner). nil = the kill_work tool reports unavailable.
-	killWork func(intentID int64) error
+	killWork func(intentID string) error
 	// steerWork, if set, queues a mid-run course-correction for the work running an
 	// intent id (engine callback, wired by the planner): the worker injects it before
 	// its next tool call and re-plans, without being killed. nil = tool unavailable.
-	steerWork func(intentID int64, msg string) error
+	steerWork func(intentID string, msg string) error
 	// enrich, if set, receives async auto-completion triggers (DNS resolve for a
 	// domain, HTTP probe for a site). nil = no engine enrichment.
 	enrich EnrichTrigger
@@ -403,7 +403,7 @@ type ToolSet struct {
 	// notifyFinding, if set, wakes the task's planner when this run reports a finding,
 	// carrying (intentID, summary) so the round can spell out which intent found what.
 	// Wired for workers; nil elsewhere → falls back to notify (bare wake).
-	notifyFinding func(intentID int64, summary string)
+	notifyFinding func(intentID string, summary string)
 	// resumeTask, if set, revives the task after a graph change that should make a
 	// stopped task run again (currently: set_goals adds a goal). It flips a terminal/
 	// paused task back to running and (re)starts the engine loops — a plain notify()
@@ -552,7 +552,7 @@ func (t *ToolSet) canResumeTask() bool {
 	if t.resumeTask == nil {
 		return false
 	}
-	if t.ts == nil || t.taskID <= 0 {
+	if t.ts == nil || t.taskID == "" {
 		return true
 	}
 	allowed, err := t.ts.TaskAllowsAutomaticRevival(t.taskID)
@@ -567,7 +567,7 @@ func (t *ToolSet) canResumeTask() bool {
 func (t *ToolSet) SetNotify(fn func()) { t.notify = fn }
 
 // SetNotifyFinding wires the finding-wake callback (see ToolSet.notifyFinding).
-func (t *ToolSet) SetNotifyFinding(fn func(int64, string)) { t.notifyFinding = fn }
+func (t *ToolSet) SetNotifyFinding(fn func(string, string)) { t.notifyFinding = fn }
 
 // SetAskOperator wires the operator prompt callback used by ask_operator.
 func (t *ToolSet) SetAskOperator(fn AskOperatorFunc) { t.askOperatorFn = fn }
@@ -575,8 +575,8 @@ func (t *ToolSet) SetAskOperator(fn AskOperatorFunc) { t.askOperatorFn = fn }
 // EnrichTrigger is the enrichment engine seen from the tool layer (see package
 // enrich). Kept as an interface here to avoid coupling agent → enrich.
 type EnrichTrigger interface {
-	ResolveDomain(id int64, host string)
-	ProbeSite(id int64, url string)
+	ResolveDomain(id string, host string)
+	ProbeSite(id string, url string)
 }
 
 // WriteCounts breaks down what a worker persisted this run, by node kind, so the
@@ -609,7 +609,7 @@ func NewToolSet(ts *db.ExplorationStore, worker string) *ToolSet {
 
 // SetTaskID sets the PG task id on this ToolSet so that report_finding can
 // dual-write to the standalone findings table (which survives task deletion).
-func (t *ToolSet) SetTaskID(id int64) { t.taskID = id }
+func (t *ToolSet) SetTaskID(id string) { t.taskID = id }
 
 // SetCoverageEnabled records whether this task has the asset-coverage feature on
 // (default enabled). Passing false makes graphOverviewData omit the coverage block
@@ -666,39 +666,32 @@ func (t *ToolSet) SetEnrich(e EnrichTrigger) { t.enrich = e }
 // SetOwnerNode sets the exploration node that writes anchor to (worker: its
 // intent node; planner/main: the begin root). Assets created/referenced while
 // ownerNode is set are anchored to it as lineage (not visibility).
-func (t *ToolSet) SetOwnerNode(id int64) { t.ownerNode = id }
+func (t *ToolSet) SetOwnerNode(id string) { t.ownerNode = id }
 
 // anchorOwner records a lineage edge from this run's owner node to an asset
 // (no-op if unset). Provenance only — the asset graph is global and shared, so
 // this no longer affects which assets a task can read.
-func (t *ToolSet) anchorOwner(assetID int64) {
-	if t.ts != nil && t.ownerNode > 0 && assetID > 0 {
+func (t *ToolSet) anchorOwner(assetID string) {
+	if t.ts != nil && t.ownerNode != "" && assetID != "" {
 		_ = t.ts.Anchor(t.ownerNode, assetID)
 	}
 }
 
-// pid parses an id that may arrive as a JSON number or string ("" / 0 → 0).
-func pid(raw json.RawMessage) int64 {
+func pid(raw json.RawMessage) string {
 	if len(raw) == 0 {
-		return 0
+		return ""
 	}
-	var n int64
-	if json.Unmarshal(raw, &n) == nil {
-		return n
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return strings.TrimSpace(text)
 	}
-	var s string
-	if json.Unmarshal(raw, &s) == nil {
-		v, _ := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
-		return v
-	}
-	return 0
+	return strings.TrimSpace(strings.Trim(string(raw), "\""))
 }
 
-// pidList parses a list of ids (number|string), dropping zeros/invalids.
-func pidList(raw []json.RawMessage) []int64 {
-	var out []int64
+func pidList(raw []json.RawMessage) []string {
+	var out []string
 	for _, r := range raw {
-		if v := pid(r); v > 0 {
+		if v := pid(r); v != "" {
 			out = append(out, v)
 		}
 	}
@@ -717,7 +710,7 @@ func intp(desc string) map[string]any {
 	return map[string]any{"type": "integer", "description": desc}
 }
 func idp(desc string) map[string]any {
-	return map[string]any{"type": "integer", "description": desc}
+	return map[string]any{"type": "string", "description": desc}
 }
 
 func readTool(name, desc string, schema map[string]any, run func(context.Context, json.RawMessage) (actool.Result, error)) actool.CoreTool {
@@ -824,9 +817,9 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// facts/findings it produced). factFrom maps a fact → the intent that
 	// produced it. This is the relationship layer the flat lists lacked.
 	edges, _ := t.ts.Edges(5000)
-	parentsOf := map[int64][]int64{}
-	yieldsOf := map[int64][]int64{}
-	factFrom := map[int64]int64{}
+	parentsOf := map[string][]string{}
+	yieldsOf := map[string][]string{}
+	factFrom := map[string]string{}
 	for _, e := range edges {
 		switch e.Rel {
 		case db.RelDerivedFrom, db.RelSpawns: // upstream: derived_from (fact/finding/intent→intent) or spawns (origin fact→goal, legacy begin→intent)
@@ -846,11 +839,11 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// §6 revival check: a covered member that revived (now hot) must NOT stay folded
 	// — hidden() only folds a member out when it is covered AND still cold. Computed
 	// every round (cheap for real graph sizes); nil map degrades safely.
-	var hotAtRender map[int64]bool
+	var hotAtRender map[string]bool
 	if cg, _, err := loadColdGraph(t.ts); err == nil {
 		hotAtRender = cg.hotSet()
 	}
-	hidden := func(id int64) bool { _, c := covered[id]; return c && !hotAtRender[id] }
+	hidden := func(id string) bool { _, c := covered[id]; return c && !hotAtRender[id] }
 	const openIntentsCap = 30
 	fr, _ := t.ts.Frontier(openIntentsCap) // priority DESC, id ASC -- the top N by priority; see frontier_open for the real total
 	out["open_intents"] = compactIntents(fr, parentsOf, yieldsOf)
@@ -903,7 +896,7 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 		var fp map[string]any
 		_ = json.Unmarshal(n.Payload, &fp)
 		m := map[string]any{"id": n.ID, "summary": fp["summary"]}
-		if from := factFrom[n.ID]; from > 0 {
+		if from := factFrom[n.ID]; from != "" {
 			m["from_intent"] = from // which intent produced this finding
 		}
 		findingList = append(findingList, m)
@@ -923,7 +916,7 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 			continue // already folded into a digest and still cold -- see cold_digests
 		}
 		m := compactNode(n)
-		if from := factFrom[n.ID]; from > 0 {
+		if from := factFrom[n.ID]; from != "" {
 			m["from_intent"] = from // which intent produced this fact
 		}
 		// confidence is carried into the overview so the planner can see at a glance which conclusions are
@@ -970,7 +963,7 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	// When the asset coverage feature is off (coverageDisabled): only host_count is kept (awareness of how
 	// many target hosts there are) and denominator/tested/pct/by_type/note are dropped, so the context is not
 	// polluted and the hidden add_task_scope/list_untested_assets are not advertised.
-	if t.ts != nil && t.taskID > 0 {
+	if t.ts != nil && t.taskID != "" {
 		m := map[string]any{}
 		if t.as != nil {
 			if !t.coverageDisabled {
@@ -1006,7 +999,7 @@ func (t *ToolSet) graphOverviewData() map[string]any {
 	return out
 }
 
-func inheritedMap(m map[string]any, sourceTaskID int64) map[string]any {
+func inheritedMap(m map[string]any, sourceTaskID string) map[string]any {
 	m["source_task_id"] = sourceTaskID
 	m["inherited"] = true
 	return m
@@ -1105,7 +1098,7 @@ func recentTerminalIntents(store *db.ExplorationStore, limit int) []*db.Node {
 		if !more {
 			break
 		}
-		cursor = page[len(page)-1].ID
+		cursor = page[len(page)-1].Seq
 	}
 	return out
 }
@@ -1141,9 +1134,9 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		stats, statsErr := ts.Stats()
 
 		edges, _ := ts.Edges(5000)
-		parentsOf := map[int64][]int64{}
-		yieldsOf := map[int64][]int64{}
-		factFrom := map[int64]int64{}
+		parentsOf := map[string][]string{}
+		yieldsOf := map[string][]string{}
+		factFrom := map[string]string{}
 		for _, edge := range edges {
 			switch edge.Rel {
 			case db.RelDerivedFrom, db.RelSpawns:
@@ -1179,7 +1172,7 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 		facts, _ := ts.ListByKind(db.KindFact, relatedOverviewMaxFactsPerSource)
 		findings, _ := ts.ListByKind(db.KindFinding, relatedOverviewMaxFindingsPerTask)
 		intentNodes, _ := ts.ListByKind(db.KindIntent, 300)
-		terminalIntent := make(map[int64]bool, len(intentNodes))
+		terminalIntent := make(map[string]bool, len(intentNodes))
 		for _, intent := range intentNodes {
 			terminalIntent[intent.ID] = inheritedIntentSummaryState(intent.State)
 		}
@@ -1207,7 +1200,7 @@ func (t *ToolSet) relatedTaskOverviews() []map[string]any {
 			}
 			m := inheritedMap(compactNode(fact), source.Task.TaskID)
 			m["summary"] = budget.take(m["summary"], 400)
-			if from := factFrom[fact.ID]; from > 0 && terminalIntent[from] {
+			if from := factFrom[fact.ID]; from != "" && terminalIntent[from] {
 				m["from_intent"] = from
 			}
 			var payload map[string]any
@@ -1371,13 +1364,13 @@ func (t *ToolSet) listFindings() actool.CoreTool {
 			}
 			intentOf, _ := t.ts.FindingIntentsWithSources() // finding id -> the intent that produced it
 			taskID := t.taskID
-			if taskID <= 0 {
+			if taskID == "" {
 				taskID, _ = t.ts.TaskID()
 			}
 			out := make([]map[string]any, 0, len(f))
 			for _, n := range f {
 				m := compactFinding(n)
-				if n.FindingID > 0 {
+				if n.FindingID != "" {
 					m["finding_id"], m["finding_node_id"], m["traffic_count"] = n.FindingID, n.ID, n.TrafficCount
 				}
 				if n.Inherited {
@@ -1461,7 +1454,7 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 			}
 			_ = json.Unmarshal(in, &a)
 			id := pid(a.ID)
-			if id <= 0 {
+			if id == "" {
 				return actool.Errorf("id is required"), nil
 			}
 			n, err := t.ts.GetNodeWithSources(id)
@@ -1469,7 +1462,7 @@ func (t *ToolSet) nodeDetail() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			if n == nil {
-				return actool.Errorf(fmt.Sprintf("exploration node %d was not found. If you meant an asset, use list_assets / asset_neighbors (assets and exploration nodes are different id spaces, and an asset id cannot be passed to node_detail).", id)), nil
+				return actool.Errorf(fmt.Sprintf("exploration node %s was not found. If you meant an asset, use list_assets / asset_neighbors (assets and exploration nodes are different id spaces, and an asset id cannot be passed to node_detail).", id)), nil
 			}
 			if err := t.ts.PopulateFindingTrafficIDs([]*db.Node{n}); err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -1493,19 +1486,19 @@ type intentItem struct {
 // existing fact/finding node (it cannot hang off another intent/goal/hint). A brand new top-level
 // direction leaves parent_ids empty and falls back to the origin fact.
 // That enforces "every intent connects to a fact node and is discovery-driven rather than planned out of thin air" at the creation path.
-func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
+func (t *ToolSet) addOneIntent(it intentItem) (string, error) {
 	if strings.TrimSpace(it.Summary) == "" {
-		return 0, fmt.Errorf("summary must not be empty")
+		return "", fmt.Errorf("summary must not be empty")
 	}
 	// Validate the anchors first (before creating the node, so a bad anchor leaves no orphan intent).
 	parents := pidList(it.ParentIDs)
 	for _, pidv := range parents {
 		n, err := t.ts.GetNodeWithSources(pidv)
 		if err != nil || n == nil {
-			return 0, fmt.Errorf("parent_id %d does not exist in this task or a directly linked task: parent_ids must be ids of existing [fact/finding] nodes; leave parent_ids empty for a brand new top-level direction", pidv)
+			return "", fmt.Errorf("parent_id %s does not exist in this task or a directly linked task: parent_ids must be ids of existing [fact/finding] nodes; leave parent_ids empty for a brand new top-level direction", pidv)
 		}
 		if n.Kind != db.KindFact && n.Kind != db.KindFinding {
-			return 0, fmt.Errorf("parent_id %d is a %q node and cannot anchor an intent: an intent can only be anchored to a confirmed [fact/finding], not to an intent/goal/hint; leave parent_ids empty for a brand new top-level direction", pidv, n.Kind)
+			return "", fmt.Errorf("parent_id %s is a %q node and cannot anchor an intent: an intent can only be anchored to a confirmed [fact/finding], not to an intent/goal/hint; leave parent_ids empty for a brand new top-level direction", pidv, n.Kind)
 		}
 	}
 	priority := it.Priority
@@ -1517,7 +1510,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	if t.as != nil && len(anchors) > 0 {
 		hits, err := t.as.CheckAssetsIntercept(t.taskID, anchors)
 		if err != nil {
-			return 0, fmt.Errorf("asset interception check failed: %w", err)
+			return "", fmt.Errorf("asset interception check failed: %w", err)
 		}
 		if len(hits) > 0 {
 			var b strings.Builder
@@ -1525,7 +1518,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 			for _, h := range hits {
 				fmt.Fprintf(&b, "\n - %s", h.Describe())
 			}
-			return 0, fmt.Errorf("%s", b.String())
+			return "", fmt.Errorf("%s", b.String())
 		}
 	}
 	payload := map[string]any{"summary": it.Summary}
@@ -1534,7 +1527,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	}
 	id, err := t.ts.AddIntent(payload, priority, anchors, "planner")
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	// upstream lineage: link each (validated) fact/finding parent → this intent, so
 	// "multiple facts combine into one new intent" is expressible.
@@ -1545,7 +1538,7 @@ func (t *ToolSet) addOneIntent(it intentItem) (int64, error) {
 	// intent still traces back to a fact node — at task start the only fact is the
 	// origin, and the first intents derive from it.
 	if len(parents) == 0 {
-		if origin, _ := t.ts.OriginFactID(); origin > 0 {
+		if origin, _ := t.ts.OriginFactID(); origin != "" {
 			_ = t.ts.Link(origin, db.RelDerivedFrom, id)
 		}
 	}
@@ -1558,8 +1551,8 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 		obj(map[string]any{
 			"intents":    map[string]any{"type": "array", "description": "[prefer this] the array of exploration directions to add, processed in order. Each element has the same fields as the top-level ones below (summary/asset_ids/parent_ids/priority). The returned ids have the same length and order as this array.", "items": map[string]any{"type": "object"}},
 			"summary":    str("[single] one sentence describing this exploration direction: what to do and why. Stating the direction clearly is enough; it does not depend on asset ids."),
-			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the [target asset ids] this direction will test/attack (**pass them whenever possible**, 0/1/many; these are asset ids returned by list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this exploration direction targets. Whenever the direction revolves around specific assets, pass them -- it is the structured marker of \"which targets this exploration hits\", used for coverage deduplication and for wiring the intent into the asset chain. Leave it empty only for purely global recon with no specific target asset."},
-			"parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed facts/findings] this direction was derived from. **Only ids of existing fact/finding nodes are accepted, not intents/goals/hints** -- an intent must be anchored to confirmed knowledge and be discovery-driven rather than planned out of thin air. When several facts jointly produce one new intent, pass them all; leave it empty for a brand new top-level recon direction (it is attached to the task's origin fact automatically)."},
+			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "the [target asset ids] this direction will test/attack (**pass them whenever possible**, 0/1/many; these are asset ids returned by list_assets, not exploration node ids): which assets (sites/endpoints/parameters/hosts etc.) this exploration direction targets. Whenever the direction revolves around specific assets, pass them -- it is the structured marker of \"which targets this exploration hits\", used for coverage deduplication and for wiring the intent into the asset chain. Leave it empty only for purely global recon with no specific target asset."},
+			"parent_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "upstream anchor ids (optional, 0/1/many): which [confirmed facts/findings] this direction was derived from. **Only ids of existing fact/finding nodes are accepted, not intents/goals/hints** -- an intent must be anchored to confirmed knowledge and be discovery-driven rather than planned out of thin air. When several facts jointly produce one new intent, pass them all; leave it empty for a brand new top-level recon direction (it is attached to the task's origin fact automatically)."},
 			"priority":   intp("priority 0-10, default 5"),
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
@@ -1574,7 +1567,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				items = []intentItem{a.intentItem}
 			}
 
-			ids := make([]int64, len(items))
+			ids := make([]string, len(items))
 			errs := map[string]string{}
 			createdAny := false
 			for i, it := range items {
@@ -1600,7 +1593,7 @@ func (t *ToolSet) addIntent() actool.CoreTool {
 				if e, bad := errs["0"]; bad {
 					return actool.Errorf(e), nil
 				}
-				return actool.Text(fmt.Sprintf("intent created: %d", ids[0])), nil
+				return actool.Text(fmt.Sprintf("intent created: %s", ids[0])), nil
 			}
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
@@ -1634,7 +1627,7 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 			}
 			_ = json.Unmarshal(in, &a)
 			goal, ev := pid(a.GoalID), pid(a.EvidenceID)
-			if goal == 0 || ev == 0 {
+			if goal == "" || ev == "" {
 				return actool.Errorf("goal_id and evidence_id are required"), nil
 			}
 			goalNode, err := t.ts.GetNode(goal)
@@ -1667,11 +1660,11 @@ func (t *ToolSet) proveGoal() actool.CoreTool {
 				}
 				if allMet {
 					t.GoalMet = true
-					t.Reason = fmt.Sprintf("all %d goals are met (the last one triggered by goal %d)", len(goals), goal)
-					return actool.Text(fmt.Sprintf("goal %d marked met; every goal of this task is achieved, so the task is automatically judged complete", goal)), nil
+					t.Reason = fmt.Sprintf("all %d goals are met (the last one triggered by goal %s)", len(goals), goal)
+					return actool.Text(fmt.Sprintf("goal %s marked met; every goal of this task is achieved, so the task is automatically judged complete", goal)), nil
 				}
 			}
-			return actool.Text(fmt.Sprintf("goal %d marked met", goal)), nil
+			return actool.Text(fmt.Sprintf("goal %s marked met", goal)), nil
 		})
 }
 
@@ -1682,7 +1675,7 @@ func (t *ToolSet) verifyGoalEvidence(evidenceNode *db.Node) error {
 	case db.KindFinding:
 		return t.verifyGoalFinding(evidenceNode)
 	}
-	return fmt.Errorf("evidence #%d is neither a fact nor a finding", evidenceNode.ID)
+	return fmt.Errorf("evidence #%s is neither a fact nor a finding", evidenceNode.ID)
 }
 
 func (t *ToolSet) verifyGoalFact(factNode *db.Node) error {
@@ -1693,17 +1686,17 @@ func (t *ToolSet) verifyGoalFact(factNode *db.Node) error {
 		ToolResultID string `json:"provenance_tool_result_id"`
 	}
 	if err := json.Unmarshal(factNode.Payload, &payload); err != nil {
-		return fmt.Errorf("fact #%d has unreadable payload: %v", factNode.ID, err)
+		return fmt.Errorf("fact #%s has unreadable payload: %v", factNode.ID, err)
 	}
 	if !strings.EqualFold(strings.TrimSpace(payload.Confidence), "observed") {
-		return fmt.Errorf("fact #%d cannot prove a goal: confidence must be observed (got %q)", factNode.ID, payload.Confidence)
+		return fmt.Errorf("fact #%s cannot prove a goal: confidence must be observed (got %q)", factNode.ID, payload.Confidence)
 	}
 	verified := factNode.Verified || payload.Verified
 	if !verified {
 		if strings.TrimSpace(factNode.VerificationNote) != "" {
-			return fmt.Errorf("fact #%d is not verified (%s) and cannot prove a goal", factNode.ID, factNode.VerificationNote)
+			return fmt.Errorf("fact #%s is not verified (%s) and cannot prove a goal", factNode.ID, factNode.VerificationNote)
 		}
-		return fmt.Errorf("fact #%d is not verified and cannot prove a goal", factNode.ID)
+		return fmt.Errorf("fact #%s is not verified and cannot prove a goal", factNode.ID)
 	}
 	toolResultID := factNode.ProvenanceToolResultID
 	if toolResultID == "" {
@@ -1711,11 +1704,11 @@ func (t *ToolSet) verifyGoalFact(factNode *db.Node) error {
 	}
 	calls, err := t.toolCallRecordsForNode(factNode)
 	if err != nil {
-		return fmt.Errorf("fact #%d could not be re-verified: %v", factNode.ID, err)
+		return fmt.Errorf("fact #%s could not be re-verified: %v", factNode.ID, err)
 	}
 	result := verifyEvidenceAgainstResult(payload.Evidence, calls, toolResultID)
 	if !result.Verified {
-		return fmt.Errorf("fact #%d failed anti-echo re-verification: %s", factNode.ID, result.Note)
+		return fmt.Errorf("fact #%s failed anti-echo re-verification: %s", factNode.ID, result.Note)
 	}
 	return nil
 }
@@ -1723,16 +1716,16 @@ func (t *ToolSet) verifyGoalFact(factNode *db.Node) error {
 func (t *ToolSet) verifyGoalFinding(findingNode *db.Node) error {
 	status, err := t.ts.FindingStatusForNode(findingNode.ID)
 	if err != nil {
-		return fmt.Errorf("finding #%d disposition could not be checked: %v", findingNode.ID, err)
+		return fmt.Errorf("finding #%s disposition could not be checked: %v", findingNode.ID, err)
 	}
 	if blockedFindingDisposition(status) {
-		return fmt.Errorf("finding #%d cannot prove a goal: its disposition is %q", findingNode.ID, status)
+		return fmt.Errorf("finding #%s cannot prove a goal: its disposition is %q", findingNode.ID, status)
 	}
 	var payload map[string]any
 	if json.Unmarshal(findingNode.Payload, &payload) == nil {
 		for _, key := range []string{"status", "verification_status", "report_state", "disposition"} {
 			if value, ok := payload[key].(string); ok && blockedFindingDisposition(value) {
-				return fmt.Errorf("finding #%d cannot prove a goal: %s is %q", findingNode.ID, key, value)
+				return fmt.Errorf("finding #%s cannot prove a goal: %s is %q", findingNode.ID, key, value)
 			}
 		}
 	}
@@ -1787,7 +1780,7 @@ func (t *ToolSet) goalMet() actool.CoreTool {
 func (t *ToolSet) addFinding() actool.CoreTool {
 	return writeTool("report_finding", "Record a confirmed finding, using evidence to supply verifiable proof such as command output or logs. In task context, pass the current intent_id. The returned finding_id is the standalone finding record ID and finding_node_id is the exploration node ID (the first line keeps that node number).", obj(map[string]any{
 		"vulnclass": str("the vulnerability class"), "name": str("the finding name"), "severity": str("critical|high|medium|low"), "summary": str("a summary of the finding"),
-		"intent_id": idp("the current task's intent id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the affected asset ids"},
+		"intent_id": idp("the current task's intent id"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "the affected asset ids"},
 		"evidence":         str("the evidence / PoC text"),
 		"evidence_hint_id": idp("optional: the id of the hint node in this task corresponding to this finding, which automatically carries its structured traffic_refs; an inherited hint or another finding's hint cannot be referenced"),
 		"traffic_refs": map[string]any{"type": "array", "description": "optional; for an HTTP/HTTPS finding, first search and verify entry by entry that the request/response really supports the conclusion, then fill in the real IDs in reproduction order. For a non-HTTP finding such as TCP, or when nothing was captured or no exact record matches, omit it or pass [] -- that does not block reporting; state the reason in evidence and supply other verifiable proof. Do not guess IDs, do not infer a link from the domain/time, and do not re-probe just to produce a capture. Roles: baseline (a normal control) / proof (proof of the vulnerability) / verification (supplementary verification) / supporting (supporting evidence).",
@@ -1814,7 +1807,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		if !findingTrafficBindingEnabled() {
 			a.TrafficRefs, a.EvidenceHintID = nil, nil
 		}
-		if len(a.EvidenceHintID) > 0 && pid(a.EvidenceHintID) <= 0 {
+		if len(a.EvidenceHintID) > 0 && pid(a.EvidenceHintID) == "" {
 			return actool.Errorf("evidence_hint_id must be a valid hint node ID; omit it when there is no handover hint"), nil
 		}
 		refs, err := t.findingRefsFromHint(pid(a.EvidenceHintID), a.TrafficRefs)
@@ -1835,7 +1828,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 		}
 		if t.notifyFinding != nil {
 			iid := input.IntentID
-			if iid <= 0 {
+			if iid == "" {
 				iid = t.ownerNode
 			}
 			t.notifyFinding(iid, a.Summary)
@@ -1861,7 +1854,7 @@ func (t *ToolSet) addFinding() actool.CoreTool {
 			}
 		}
 		raw, _ := json.Marshal(result)
-		return actool.Text(fmt.Sprintf("finding recorded: %d\n%s", recorded.NodeID, raw)), nil
+		return actool.Text(fmt.Sprintf("finding recorded: %s\n%s", recorded.NodeID, raw)), nil
 	})
 }
 
@@ -1883,13 +1876,13 @@ type factItem struct {
 
 // recordOneFact writes a fact node and links it to the intent (intent->yields->fact). defaultIntent is
 // the batch default (used when an entry gives no intent_id).
-func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error) {
+func (t *ToolSet) recordOneFact(it factItem, defaultIntent string) (string, error) {
 	if strings.TrimSpace(it.Summary) == "" {
-		return 0, fmt.Errorf("summary must not be empty")
+		return "", fmt.Errorf("summary must not be empty")
 	}
 	source, err := ParseFactSource(it.Source)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	evidence := strings.TrimSpace(it.Evidence)
 	toolResultID, verified, note := factVerification(t.ts, source, evidence)
@@ -1904,13 +1897,13 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 		payload["confidence"] = c
 	}
 	intent := pid(it.IntentID)
-	if intent <= 0 {
+	if intent == "" {
 		intent = defaultIntent
 	}
-	if intent > 0 {
+	if intent != "" {
 		node, err := t.ts.GetNode(intent)
 		if err != nil || node == nil || node.Kind != db.KindIntent {
-			return 0, fmt.Errorf("intent_id must be an intent of this task (a linked task's intents are read-only)")
+			return "", fmt.Errorf("intent_id must be an intent of this task (a linked task's intents are read-only)")
 		}
 	}
 	// a fact is its OWN node kind (distinct from a vuln finding).
@@ -1923,9 +1916,9 @@ func (t *ToolSet) recordOneFact(it factItem, defaultIntent int64) (int64, error)
 	}
 	id, err := t.ts.AddFactNode(payload, 5, "confirmed", pidList(it.AssetIDs), provenance)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
-	if intent > 0 {
+	if intent != "" {
 		_ = t.ts.Link(intent, db.RelYields, id) // chain: intent -> fact
 	}
 	t.writes.Facts++
@@ -1949,7 +1942,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			"evidence":   str("verbatim output lines only, one per line (<=20 non-blank lines): do not include the command or prose. A line under 12 characters must match a whole output line. Put the commands in detail."),
 			"confidence": str("observed (seen directly in the output) | inferred (deduced from symptoms). Label a negative conclusion honestly."),
 			"source":     map[string]any{"type": "string", "enum": []string{string(FactSourceToolOutput), string(FactSourceTraffic), string(FactSourceInference), string(FactSourceOperator)}, "default": string(FactSourceInference), "description": "how this fact was obtained: tool_output (observed in recorded tool output; anti-echo verified from evidence lines), traffic (observed in captured traffic), inference (deduced), operator (provided by the human operator). Defaults to inference."},
-			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the related asset ids (optional, 0/1/many) used as anchors only: which assets this fact concerns; this tool never creates assets"},
+			"asset_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "the related asset ids (optional, 0/1/many) used as anchors only: which assets this fact concerns; this tool never creates assets"},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -1964,7 +1957,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 			}
 			defaultIntent := pid(a.factItem.IntentID) // the top-level intent_id = the batch default
 
-			ids := make([]int64, len(items))
+			ids := make([]string, len(items))
 			errs := map[string]string{}
 			for i, it := range items {
 				id, err := t.recordOneFact(it, defaultIntent)
@@ -1979,7 +1972,7 @@ func (t *ToolSet) recordFact() actool.CoreTool {
 				if e, bad := errs["0"]; bad {
 					return actool.Errorf(e), nil
 				}
-				return actool.Text(fmt.Sprintf("fact recorded: %d", ids[0])), nil
+				return actool.Text(fmt.Sprintf("fact recorded: %s", ids[0])), nil
 			}
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
@@ -1996,22 +1989,22 @@ type hintItem struct {
 }
 
 // addOneHint attaches one hint node (active/human) to the exploration graph, optionally anchored to assets, and returns the id.
-func (t *ToolSet) addOneHint(it hintItem) (int64, error) {
+func (t *ToolSet) addOneHint(it hintItem) (string, error) {
 	if len(it.TrafficRefs) > 0 && !findingTrafficBindingEnabled() {
-		return 0, fmt.Errorf("automatic traffic binding by the agent is off, so a hint carrying traffic_refs was not saved; enable it in the system settings, or hand over text only")
+		return "", fmt.Errorf("automatic traffic binding by the agent is off, so a hint carrying traffic_refs was not saved; enable it in the system settings, or hand over text only")
 	}
 	if strings.TrimSpace(it.Text) == "" {
-		return 0, fmt.Errorf("text must not be empty")
+		return "", fmt.Errorf("text must not be empty")
 	}
-	var anchors []int64
+	var anchors []string
 	for _, raw := range it.AssetIDs {
-		if tid := pid(raw); tid > 0 {
+		if tid := pid(raw); tid != "" {
 			anchors = append(anchors, tid)
 		}
 	}
 	refs, err := db.NormalizeTrafficRefs(it.TrafficRefs)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
 	payload := map[string]any{"text": it.Text}
 	if len(refs) > 0 {
@@ -2031,10 +2024,10 @@ type goalItem struct {
 // origin comes from t.worker (defaulting to system): what the goal decomposer writes is recorded as
 // "goals", and what the main agent writes at runtime as "human". Waking the planner is done once by
 // setGoals after the whole batch is written (see below); this only persists.
-func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
+func (t *ToolSet) addOneGoal(it goalItem) (string, error) {
 	text := strings.TrimSpace(it.Text)
 	if text == "" {
-		return 0, fmt.Errorf("text must not be empty")
+		return "", fmt.Errorf("text must not be empty")
 	}
 	payload := map[string]any{"text": text}
 	if vc := strings.TrimSpace(it.VulnClass); vc != "" {
@@ -2046,9 +2039,9 @@ func (t *ToolSet) addOneGoal(it goalItem) (int64, error) {
 	}
 	id, err := t.ts.AddNode(db.KindGoal, payload, 0, "open", origin, nil)
 	if err != nil {
-		return 0, err
+		return "", err
 	}
-	if of, _ := t.ts.OriginFactID(); of > 0 && id > 0 {
+	if of, _ := t.ts.OriginFactID(); of != "" && id != "" {
 		_ = t.ts.Link(of, db.RelSpawns, id) // goals descend from the task root (origin fact)
 	}
 	return id, nil
@@ -2082,7 +2075,7 @@ func (t *ToolSet) setGoals() actool.CoreTool {
 				items = []goalItem{a.goalItem}
 			}
 
-			ids := make([]int64, len(items))
+			ids := make([]string, len(items))
 			errs := map[string]string{}
 			var addedTexts []string
 			for i, it := range items {
@@ -2116,7 +2109,7 @@ func (t *ToolSet) setGoals() actool.CoreTool {
 				if e, bad := errs["0"]; bad {
 					return actool.Errorf(e), nil
 				}
-				return actool.Text(fmt.Sprintf("goal added: %d", ids[0])), nil
+				return actool.Text(fmt.Sprintf("goal added: %s", ids[0])), nil
 			}
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
@@ -2133,17 +2126,17 @@ type constraintItem struct {
 
 // addOneConstraint persists one operating constraint into task_constraints. origin comes from t.worker
 // (defaulting to system): the decomposer writes "goals" and the main agent writes "human".
-func (t *ToolSet) addOneConstraint(it constraintItem) (int64, error) {
+func (t *ToolSet) addOneConstraint(it constraintItem) (string, error) {
 	text := strings.TrimSpace(it.Text)
 	if text == "" {
-		return 0, fmt.Errorf("text must not be empty")
+		return "", fmt.Errorf("text must not be empty")
 	}
 	kind := strings.TrimSpace(strings.ToLower(it.Type))
 	if kind == "" {
 		kind = "deny" // default to forbidding: more conservative when the type is not stated
 	}
 	if kind != "allow" && kind != "deny" {
-		return 0, fmt.Errorf("type must be allow or deny")
+		return "", fmt.Errorf("type must be allow or deny")
 	}
 	return t.ts.AddConstraint(kind, text, t.worker)
 }
@@ -2177,7 +2170,7 @@ func (t *ToolSet) setConstraints() actool.CoreTool {
 			if !batch {
 				items = []constraintItem{a.constraintItem}
 			}
-			ids := make([]int64, len(items))
+			ids := make([]string, len(items))
 			errs := map[string]string{}
 			for i, it := range items {
 				id, err := t.addOneConstraint(it)
@@ -2191,7 +2184,7 @@ func (t *ToolSet) setConstraints() actool.CoreTool {
 				if e, bad := errs["0"]; bad {
 					return actool.Errorf(e), nil
 				}
-				return actool.Text(fmt.Sprintf("constraint added: %d", ids[0])), nil
+				return actool.Text(fmt.Sprintf("constraint added: %s", ids[0])), nil
 			}
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
@@ -2205,10 +2198,10 @@ func (t *ToolSet) addHint() actool.CoreTool {
 	return t.writeExpTool("add_hint", "Attach a strategic hint from the human / main agent to the exploration graph; the planner reads it the next time it generates intents.\n"+
 		"* Prefer batching: put several hints into the hints array and submit them at once (fewer round trips than calling one at a time). It returns an ids array of the same length and order as hints (a failed entry has id=0, with details in errors). For a single one, omit hints and give the top-level text directly.",
 		obj(map[string]any{
-			"hints":        map[string]any{"type": "array", "description": "[prefer this] the array of hints to add, processed in order. Each element has the same fields as the top-level ones below (text/asset_ids/traffic_refs). The returned ids have the same length and order as this array.", "items": obj(map[string]any{"text": str("the hint content"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}}, "traffic_refs": HintTrafficSchema()})},
+			"hints":        map[string]any{"type": "array", "description": "[prefer this] the array of hints to add, processed in order. Each element has the same fields as the top-level ones below (text/asset_ids/traffic_refs). The returned ids have the same length and order as this array.", "items": obj(map[string]any{"text": str("the hint content"), "asset_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}}, "traffic_refs": HintTrafficSchema()})},
 			"text":         str("[single] the hint content, e.g. 'focus on post-authentication endpoints'"),
 			"traffic_refs": HintTrafficSchema(),
-			"asset_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the anchored asset ids (optional, 0/1/many)"},
+			"asset_ids":    map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "the anchored asset ids (optional, 0/1/many)"},
 		}),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
 			var a struct {
@@ -2222,7 +2215,7 @@ func (t *ToolSet) addHint() actool.CoreTool {
 				items = []hintItem{a.hintItem}
 			}
 
-			ids := make([]int64, len(items))
+			ids := make([]string, len(items))
 			errs := map[string]string{}
 			var addedTexts []string
 			for i, it := range items {
@@ -2251,7 +2244,7 @@ func (t *ToolSet) addHint() actool.CoreTool {
 				if e, bad := errs["0"]; bad {
 					return actool.Errorf(e), nil
 				}
-				return actool.Text(fmt.Sprintf("hint added: %d", ids[0])), nil
+				return actool.Text(fmt.Sprintf("hint added: %s", ids[0])), nil
 			}
 			out := map[string]any{"ids": ids}
 			if len(errs) > 0 {
@@ -2274,7 +2267,7 @@ func (t *ToolSet) killWorkTool() actool.CoreTool {
 			}
 			_ = json.Unmarshal(in, &a)
 			id := pid(a.IntentID)
-			if id <= 0 {
+			if id == "" {
 				return actool.Errorf("intent_id is required"), nil
 			}
 			node, err := t.ts.GetNode(id)
@@ -2284,7 +2277,7 @@ func (t *ToolSet) killWorkTool() actool.CoreTool {
 			if err := t.killWork(id); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			return actool.Text(fmt.Sprintf("a stop signal was sent to the work of intent %d", id)), nil
+			return actool.Text(fmt.Sprintf("a stop signal was sent to the work of intent %s", id)), nil
 		})
 }
 
@@ -2308,7 +2301,7 @@ func (t *ToolSet) steerWorkTool() actool.CoreTool {
 			}
 			_ = json.Unmarshal(in, &a)
 			id := pid(a.IntentID)
-			if id <= 0 {
+			if id == "" {
 				return actool.Errorf("intent_id is required"), nil
 			}
 			node, err := t.ts.GetNode(id)
@@ -2321,7 +2314,7 @@ func (t *ToolSet) steerWorkTool() actool.CoreTool {
 			if err := t.steerWork(id, a.Message); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
-			return actool.Text(fmt.Sprintf("a course correction was injected into the work of intent %d (effective from its next step)", id)), nil
+			return actool.Text(fmt.Sprintf("a course correction was injected into the work of intent %s (effective from its next step)", id)), nil
 		})
 }
 
@@ -2335,7 +2328,7 @@ func (t *ToolSet) getWorkerOutput() actool.CoreTool {
 			}
 			_ = json.Unmarshal(in, &a)
 			id := pid(a.IntentID)
-			if id <= 0 {
+			if id == "" {
 				return actool.Errorf("intent_id is required"), nil
 			}
 			intentNode, err := t.ts.GetNodeWithSources(id)
@@ -2417,7 +2410,7 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 		obj(map[string]any{
 			"intent_id": idp("the intent id (= the work handle)"),
 			"q":         str("a keyword: return only steps whose summary/full output matches it (optional; mutually exclusive with step_ids)"),
-			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "integer"}, "description": "the step_ids whose full content to fetch (from (1)/(2)); at most 5 per call, beyond which only the first 5 are returned and the rest are listed in omitted_step_ids"},
+			"step_ids":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "the step_ids whose full content to fetch (from (1)/(2)); at most 5 per call, beyond which only the first 5 are returned and the rest are listed in omitted_step_ids"},
 			"limit":     intp("the cap on returned summaries/search results (optional)"),
 		}, "intent_id"),
 		func(_ context.Context, in json.RawMessage) (actool.Result, error) {
@@ -2432,7 +2425,7 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 				a.Limit = maxAgentListLimit
 			}
 			id := pid(a.IntentID)
-			if id <= 0 {
+			if id == "" {
 				return actool.Errorf("intent_id is required"), nil
 			}
 			intentNode, nodeErr := t.ts.GetNodeWithSources(id)
@@ -2450,15 +2443,15 @@ func (t *ToolSet) getWorkerTrace() actool.CoreTool {
 				// tell the model exactly which ids were deferred, instead of erroring
 				// and forcing it to re-plan the call.
 				const maxStepIDs = 5
-				var ids []int64
-				seen := make(map[int64]bool)
+				var ids []string
+				seen := make(map[string]bool)
 				for _, raw := range a.StepIDs {
-					if v := pid(raw); v > 0 && !seen[v] {
+					if v := pid(raw); v != "" && !seen[v] {
 						seen[v] = true
 						ids = append(ids, v)
 					}
 				}
-				var omitted []int64
+				var omitted []string
 				if len(ids) > maxStepIDs {
 					omitted = append(omitted, ids[maxStepIDs:]...)
 					ids = ids[:maxStepIDs]
@@ -2544,7 +2537,7 @@ func (t *ToolSet) searchAllWorkerTraces() actool.CoreTool {
 			}
 			hits := make([]map[string]any, 0, len(acts))
 			for i := range acts {
-				var intent int64
+				var intent string
 				if acts[i].NodeID != nil {
 					intent = *acts[i].NodeID
 				}
